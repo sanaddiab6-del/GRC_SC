@@ -336,3 +336,11 @@ urlpatterns += [
     path('workforce/assistant/pre-assessment/commit/', PreAssessmentCommitView.as_view(),
          name='sico-ai-pre-assessment-commit'),
 ]
+
+# SICO AI case plan: assets named in the objective (one model call, quotes verified by
+# code) and the number of drafts per activity. No database write.
+from .case_plan_views import CasePlanAssetsView
+urlpatterns += [
+    path('workforce/assistant/case-plan/assets/', CasePlanAssetsView.as_view(),
+         name='sico-ai-case-plan-assets'),
+]
