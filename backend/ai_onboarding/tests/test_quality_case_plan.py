@@ -1,0 +1,236 @@
+"""Offline tests: quality drafts that follow the case plan (subject, quote, one parent).
+
+Without plan fields the draft request, prompt and links are exactly as before. With a plan,
+the subject and its verified quote go to the model, the only allowed link is the parent,
+and the draft must name its subject. No DB, Docker or model calls.
+"""
+from __future__ import annotations
+
+import copy
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from ai_onboarding.tests import test_quality_evidence_requests as fixtures  # configures Django if needed
+from ai_onboarding.tests.test_quality_threats import threat_output
+from ai_onboarding import quality_sico_drafts_v5 as quality
+from ai_onboarding import sico_ai_case_quality_views as views
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+PETRA = (
+    "We are an online store in Amman selling electronics. Customers pay by card on our website and we also have "
+    "3 shops with card machines. Our website runs on a hosting company server and the developer still uses the "
+    "same admin password since 2022."
+)
+CARD_SENTENCE = ("Customers pay by card on our website and we also have 3 shops with card machines.")
+
+
+def asset_draft(ref, title):
+    return {'draft_reference': ref, 'record_type': 'Asset', 'title': title,
+            'content': 'Previously accepted asset draft retained in the browser checkpoint.'}
+
+
+CONTEXT = [asset_draft('draft-04-01', 'Asset: Online store website'),
+           asset_draft('draft-04-02', 'Asset: Card machines in three shops')]
+
+
+def card_threat(parent='draft-04-02'):
+    output = threat_output()
+    output['title'] = 'Threat hypothesis: Conditional skimming of the card machines in the shops'
+    output['content'] = (
+        'A potential criminal actor could tamper with the card machines in the three shops to capture card data. '
+        'If device inspection were weak, altered terminals might expose payments. This is an unverified '
+        'hypothesis; confirm device checks and scope with the owner before assessing any weakness.'
+    )
+    output['attributes']['asset_reference'] = parent
+    output['related_draft_references'] = [parent]
+    return output
+
+
+def asset_output(title='Asset: Card machines used in the three shops'):
+    return {
+        'title': title,
+        'content': ('The card machines in the three shops take customer card payments for the store. This asset '
+                    'record proposes an owner, classification and purpose to confirm with the business; no '
+                    'configuration, serial numbers or security state are claimed as facts.'),
+        'attributes': {
+            'asset_type': 'Payment device (card machine) in three shops; count to confirm.',
+            'business_purpose': 'Proposed: take in-store card payments for customers.',
+            'owner_role': 'Proposed shop operations manager; to confirm.',
+            'information_classification': 'Proposed confidential (payment data); to confirm.',
+        },
+        'evidence_request': 'Request the list of card machines per shop with supplier and model, confirmed by the owner.',
+        'verification_question': 'Which card machines are used in each shop and who is responsible for them?',
+        'related_draft_references': [],
+    }
+
+
+class FakeProvider:
+    def __init__(self, output):
+        self.output = output
+        self.calls = []
+
+    def generate_structured(self, **kwargs):
+        self.calls.append(kwargs)
+        return copy.deepcopy(self.output)
+
+
+def selection(output):
+    return SimpleNamespace(provider=FakeProvider(output), config=SimpleNamespace(
+        model='offline-qwen-fixture', timeout_seconds=60, max_output_tokens=1200))
+
+
+def generate(sel, **changes):
+    args = dict(organization='Petra Online Store', framework='PCI DSS', objective=PETRA,
+                phase=4, draft_index=1, prior_drafts=[], case_context=CONTEXT)
+    args.update(changes)
+    return quality.generate_quality_draft(sel, **args)
+
+
+class LegacyBehaviourTests(unittest.TestCase):
+    def test_without_a_plan_the_request_is_unchanged(self):
+        sel = selection(card_threat())
+        result = generate(sel)
+        call = sel.provider.calls[0]
+        self.assertEqual(call['system_prompt'], quality.LEGACY_SYSTEM_PROMPT)
+        payload = call['user_payload']
+        for key in ('planned_subject_from_objective', 'objective_quote_VERIFIED', 'mandatory_parent_reference'):
+            self.assertNotIn(key, payload)
+        self.assertEqual(payload['specific_subject_to_develop'], quality.FOCUS['threats'][0])
+        # Both assets stay linkable, as before.
+        self.assertEqual(sorted(call['json_schema']['properties']['related_draft_references']['items']['enum']),
+                         ['draft-04-01', 'draft-04-02'])
+        self.assertNotIn('planned', result)
+
+    def test_legacy_prompt_text_is_the_old_one(self):
+        self.assertTrue(quality.LEGACY_SYSTEM_PROMPT.startswith(
+            'Generate ONE new, specific, hypothetical UNSAVED GRC draft for the existing SICO model.'))
+        self.assertIn('invent organizational facts', quality.LEGACY_SYSTEM_PROMPT)
+
+
+class PlannedDraftTests(unittest.TestCase):
+    def test_threat_links_only_its_parent_asset(self):
+        sel = selection(card_threat())
+        result = generate(sel, planned_subject='Card machines', planned_quote=CARD_SENTENCE,
+                          parent_reference='draft-04-02')
+        call = sel.provider.calls[0]
+        schema = call['json_schema']
+        self.assertEqual(schema['properties']['related_draft_references']['items']['enum'], ['draft-04-02'])
+        self.assertEqual(schema['properties']['attributes']['properties']['asset_reference']['enum'], ['draft-04-02'])
+        payload = call['user_payload']
+        self.assertEqual(payload['planned_subject_from_objective'], 'Card machines')
+        self.assertEqual(payload['objective_quote_VERIFIED'], CARD_SENTENCE)
+        self.assertEqual(payload['mandatory_parent_reference'], 'draft-04-02')
+        self.assertEqual(payload['specific_subject_to_develop'], 'Card machines')
+        self.assertEqual([d['draft_reference'] for d in payload['allowed_linked_drafts']], ['draft-04-02'])
+        self.assertEqual(call['system_prompt'], quality.PLANNED_SYSTEM_PROMPT)
+        self.assertEqual(result['draft']['related_draft_references'], ['draft-04-02'])
+        self.assertEqual(result['planned'], {'subject': 'Card machines', 'quote': CARD_SENTENCE,
+                                             'parent_reference': 'draft-04-02'})
+
+    def test_parent_missing_from_the_checkpoint_stops_before_the_model(self):
+        sel = selection(card_threat())
+        with self.assertRaisesRegex(ValueError, 'planned_parent_not_available'):
+            generate(sel, planned_subject='Card machines', parent_reference='draft-04-05')
+        self.assertEqual(sel.provider.calls, [])
+
+    def test_parent_of_an_unrelated_activity_is_refused(self):
+        context = CONTEXT + [{'draft_reference': 'draft-07-01', 'record_type': 'AppliedControl',
+                              'title': 'Applied control: Proposed card machine inspection',
+                              'content': 'Previously accepted control.'}]
+        sel = selection(card_threat())
+        with self.assertRaisesRegex(ValueError, 'planned_parent_not_available'):
+            generate(sel, case_context=context, planned_subject='Card machines', parent_reference='draft-07-01')
+        self.assertEqual(sel.provider.calls, [])
+
+    def test_draft_about_another_subject_is_rejected(self):
+        output = card_threat()
+        output['title'] = 'Threat hypothesis: Conditional phishing of employee mailboxes'
+        output['content'] = (
+            'A potential external actor could send phishing messages to employee mailboxes to steal credentials. '
+            'If awareness were weak, accounts might be misused. This is an unverified hypothesis; confirm '
+            'protections and scope with the owner before assessing any weakness or incident.'
+        )
+        with self.assertRaisesRegex(ValueError, 'planned_subject_missing'):
+            generate(selection(output), planned_subject='Card machines', planned_quote=CARD_SENTENCE,
+                     parent_reference='draft-04-02')
+
+    def test_asset_draft_must_name_its_asset_in_the_title(self):
+        ok = generate(selection(asset_output()), phase=3, case_context=[],
+                      planned_subject='Card machines', planned_quote=CARD_SENTENCE)
+        self.assertEqual(ok['draft']['title'], 'Asset: Card machines used in the three shops')
+        with self.assertRaisesRegex(ValueError, 'planned_subject_missing'):
+            generate(selection(asset_output('Asset: Employee endpoint fleet for the shops')), phase=3,
+                     case_context=[], planned_subject='Card machines', planned_quote=CARD_SENTENCE)
+
+    def test_duplicate_gate_is_unchanged_for_planned_drafts(self):
+        prior = [{'draft_reference': 'draft-05-01', 'title': card_threat()['title'],
+                  'content': card_threat()['content']}]
+        with self.assertRaisesRegex(ValueError, 'repeated_or_near_duplicate'):
+            generate(selection(card_threat()), draft_index=2, prior_drafts=prior,
+                     planned_subject='Card machines', planned_quote=CARD_SENTENCE, parent_reference='draft-04-02')
+
+    def test_new_rejection_codes_have_server_hints(self):
+        for code in ('planned_subject_missing', 'planned_parent_not_linked'):
+            self.assertIn(code, quality.REJECTION_HINTS)
+            self.assertEqual(quality.rejection_hint('threats', code), quality.REJECTION_HINTS[code])
+
+
+class PlannedEndpointTests(unittest.TestCase):
+    def post(self, **extra):
+        meta = {'status': 'matched', 'framework_id': '00000000-0000-0000-0000-000000000001'}
+        rows = [{'reference': 'OFFLINE-REQ', 'requirement_id': 'offline-source-only'}]
+        body = {'organization_name': 'Petra Online Store', 'framework_name': 'PCI DSS', 'problem': PETRA,
+                'activity_number': 5, 'draft_index': 1, 'source_digest': 'a' * 64,
+                'previous_drafts': CONTEXT}
+        body.update(extra)
+        request = APIRequestFactory().post('/api/ai/workforce/assistant/case-draft/quality-one/', body, format='json')
+        force_authenticate(request, user=SimpleNamespace(pk='offline-user', is_active=True, is_authenticated=True))
+        captured = {}
+
+        def fake_generate(sel, **kwargs):
+            captured.update(kwargs)
+            return {'activity_number': 5, 'draft': {'draft_reference': 'draft-05-01'},
+                    'quality_contract_checked': True, 'business_records_written': False}
+        with patch.object(views, '_load_authorized_requirements', return_value=(meta, rows)), \
+             patch.object(views, '_page_and_digest', return_value=(rows, 114, 'a' * 64)), \
+             patch.object(views, 'resolve_advisory_capability_config'), \
+             patch.object(views, 'get_advisory_provider_selection', return_value=None), \
+             patch.object(views, 'generate_quality_draft', side_effect=fake_generate):
+            response = views.SicoQualityDraftOneView.as_view()(request)
+        return response, captured
+
+    def test_plan_fields_reach_the_generator_with_the_full_sentence(self):
+        response, captured = self.post(planned_subject='Card machines', planned_quote='3 shops with card machines',
+                                       parent_reference='draft-04-02')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(captured['planned_subject'], 'Card machines')
+        self.assertEqual(captured['planned_quote'], CARD_SENTENCE)
+        self.assertEqual(captured['parent_reference'], 'draft-04-02')
+
+    def test_without_plan_fields_the_generator_gets_empty_plan(self):
+        response, captured = self.post()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((captured['planned_subject'], captured['planned_quote'], captured['parent_reference']),
+                         ('', '', ''))
+
+    def test_quote_not_in_the_objective_is_refused(self):
+        response, captured = self.post(planned_subject='Firewall', planned_quote='our firewall blocks all traffic')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('planned_quote', response.data)
+        self.assertEqual(captured, {})
+
+    def test_parent_not_in_the_checkpoint_is_refused(self):
+        response, captured = self.post(planned_subject='Card machines', parent_reference='draft-04-03')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('parent_reference', response.data)
+        self.assertEqual(captured, {})
+
+    def test_parent_of_an_activity_this_one_does_not_use_is_refused(self):
+        response, captured = self.post(planned_subject='Card machines', parent_reference='draft-07-01')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(captured, {})
+
+
+if __name__ == '__main__':
+    unittest.main()

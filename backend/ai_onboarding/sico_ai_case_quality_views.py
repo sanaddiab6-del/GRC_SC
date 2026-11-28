@@ -19,6 +19,7 @@ from .llm_errors import AiProviderError
 from .sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from .sico_ai_framework_batch_v3 import _load_authorized_requirements, _page_and_digest
 from .quality_sico_drafts_v5 import CONTRACTS, generate_quality_draft, rejection_hint
+from .pre_assessment_service import verify_quote
 
 # Accept an intentionally small amount of untrusted case context. All drafts
 # are unsaved client-side objects and cannot grant access to SICO records.
@@ -53,6 +54,10 @@ class QualityDraftInput(serializers.Serializer):
     previous_drafts = PreviousDraft(many=True, required=False)
     focus_attempt = serializers.IntegerField(required=False, min_value=0, max_value=30, default=0)
     previous_rejection = PreviousRejection(required=False, allow_null=True)
+    # Case plan (optional). Without these three fields the draft is made exactly as before.
+    planned_subject = serializers.CharField(required=False, allow_blank=True, max_length=120, default='')
+    planned_quote = serializers.CharField(required=False, allow_blank=True, max_length=600, default='')
+    parent_reference = serializers.CharField(required=False, allow_blank=True, max_length=12, default='')
 
     def validate_previous_drafts(self, rows):
         if len(rows) > MAX_CONTEXT:
@@ -73,6 +78,20 @@ class QualityDraftInput(serializers.Serializer):
             raise serializers.ValidationError('This draft already exists in the checkpoint.')
         if values.get('requirement_reference') and step != 10:
             raise serializers.ValidationError('Requirement selection is only for requirement reviews.')
+        # Case plan: the quote must be in the objective (same check as the plan), and the
+        # parent must be an earlier draft of an activity this one depends on.
+        quote = values.get('planned_quote', '')
+        if quote:
+            verified = verify_quote(quote, values['problem'])
+            if verified is None:
+                raise serializers.ValidationError({'planned_quote': 'The planned quote is not in the objective.'})
+            values['planned_quote'] = verified.sentence
+        parent = values.get('parent_reference', '')
+        if parent:
+            if not DRAFT_REF.fullmatch(parent) or int(parent[6:8]) not in DRAFT_ACTIVITIES[step-1][4]:
+                raise serializers.ValidationError({'parent_reference': 'Not a draft this activity can link to.'})
+            if parent not in {row['draft_reference'] for row in values.get('previous_drafts', [])}:
+                raise serializers.ValidationError({'parent_reference': 'The parent draft is not in the checkpoint.'})
         return values
 
 # Full framework coverage is tracked independently. A selected record is only
@@ -140,6 +159,9 @@ class SicoQualityDraftOneView(APIView):
                 chosen_requirement=chosen,
                 focus_attempt=values['focus_attempt'],
                 rejection_feedback=(hint,) if hint else (),
+                planned_subject=values.get('planned_subject', ''),
+                planned_quote=values.get('planned_quote', ''),
+                parent_reference=values.get('parent_reference', ''),
             )
         except (AiProviderError, JsonSchemaError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             # No secret provider URLs or sensitive prompts in the response.
