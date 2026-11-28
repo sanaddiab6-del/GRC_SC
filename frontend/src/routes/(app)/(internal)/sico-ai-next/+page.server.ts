@@ -150,8 +150,15 @@ export const actions = {
             requirement_reference: String(form.get('requirement_reference') ?? '').trim(),
             previous_drafts,
             focus_attempt: Number(form.get('focus_attempt') ?? 0),
-            previous_rejection: parsePreviousRejection(form.get('previous_rejection'))
+            previous_rejection: parsePreviousRejection(form.get('previous_rejection')),
+            // Case plan (optional): the backend verifies the quote and the parent again.
+            planned_subject: String(form.get('planned_subject') ?? '').trim().slice(0, 120),
+            planned_quote: String(form.get('planned_quote') ?? '').trim().slice(0, 600),
+            parent_reference: String(form.get('parent_reference') ?? '').trim()
         };
+        if (payload.parent_reference && !CASE_PLAN_REF.test(payload.parent_reference)) {
+            return fail(400, { case_draft_error: 'Invalid planned parent draft.' });
+        }
         if (payload.organization_name.length < 2 || payload.organization_name.length > 150 ||
             payload.framework_name.length < 2 || payload.framework_name.length > 150 ||
             payload.problem.length < 20 || payload.problem.length > 4000 ||
@@ -751,7 +758,67 @@ export const actions = {
             return fail(502, { pre_assessment_error: 'The pre-assessment could not be saved. Nothing was saved.' });
         }
     },
+    // Case plan: assets named in the objective and the number of drafts per activity.
+    // One model call in the backend; the code there verifies quotes and counts. No write.
+    case_plan_assets: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { case_draft_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        const payload = {
+            framework_id: String(form.get('framework_id') ?? ''),
+            organization_name: String(form.get('organization_name') ?? '').trim(),
+            objective: String(form.get('objective') ?? '').trim()
+        };
+        if (!PRE_ASSESSMENT_UUID.test(payload.framework_id) || payload.organization_name.length < 2 ||
+            payload.organization_name.length > 150 || payload.objective.length < 20 || payload.objective.length > 4000) {
+            return fail(400, { case_draft_error: 'Enter organization, framework and objective first.' });
+        }
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/assistant/case-plan/assets/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { case_draft_error: preAssessmentMessage(data) });
+            const plan = casePlanFrom(data);
+            if (data.business_records_written !== false || !plan) {
+                return fail(502, { case_draft_error: 'SICO could not verify the draft plan.' });
+            }
+            return { case_plan: plan };
+        } catch {
+            return fail(502, { case_draft_error: 'The draft plan could not be read from the objective.' });
+        }
+    },
 } satisfies Actions;
+
+const CASE_PLAN_REF = /^draft-(?:0[1-9]|1[0-6])-(?:0[1-9]|1[0-2])$/;
+
+// Only the plan fields the page uses, checked against the backend's limits.
+function casePlanFrom(data: Record<string, any>): Record<string, unknown> | null {
+    if (!Array.isArray(data?.slots) || !Array.isArray(data?.assets) || typeof data?.activity_counts !== 'object') return null;
+    const slots = data.slots.slice(0, 40).map((s: any) => ({
+        activity: Number(s?.activity), index: Number(s?.index),
+        draft_reference: String(s?.draft_reference ?? ''),
+        subject: s?.subject ? String(s.subject).slice(0, 120) : null,
+        quote: s?.quote ? String(s.quote).slice(0, 600) : null,
+        parent_reference: s?.parent_reference ? String(s.parent_reference) : null
+    }));
+    const valid = slots.every((s: any) => Number.isInteger(s.activity) && s.activity >= 4 && s.activity <= 16 &&
+        Number.isInteger(s.index) && s.index >= 1 && s.index <= 12 &&
+        s.draft_reference === `draft-${String(s.activity).padStart(2, '0')}-${String(s.index).padStart(2, '0')}` &&
+        (s.parent_reference === null || CASE_PLAN_REF.test(s.parent_reference)));
+    if (!valid || slots.length !== data.slots.length) return null;
+    const counts: Record<string, number> = {};
+    for (let n = 4; n <= 16; n++) {
+        const value = Number(data.activity_counts[String(n)] ?? 0);
+        if (!Number.isInteger(value) || value < 0 || value > 12) return null;
+        counts[String(n)] = value;
+    }
+    return {
+        counts,
+        total: slots.length,
+        slots,
+        assets: data.assets.slice(0, 6).map((a: any) => ({
+            name: String(a?.name ?? '').slice(0, 80), quote: String(a?.quote ?? '').slice(0, 300)
+        }))
+    };
+}
 
 const PRE_ASSESSMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

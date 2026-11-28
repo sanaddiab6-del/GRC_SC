@@ -61,6 +61,62 @@
     let preAssessStep = $state(0);
     let preAssessSteps = $state(0);
     let preAssessResult = $state<Record<string, any> | null>(null);
+    // Case plan: how many drafts each activity gets, decided by the backend from the
+    // objective (assets with verified quotes, stated deficiencies). Without a plan (older
+    // checkpoints, or the plan could not be read) the page makes one draft per activity.
+    type PlanSlot = { activity: number; index: number; draft_reference: string; subject: string | null;
+        quote: string | null; parent_reference: string | null };
+    type CasePlan = { counts: Record<string, number>; total: number; slots: PlanSlot[];
+        assets: { name: string; quote: string }[] };
+    let casePlan = $state<CasePlan | null>(null);
+    let casePlanNote = $state('');
+    const ACTIVITY_LABELS: Record<number, string> = {
+        4: 'Assets', 5: 'Threats', 6: 'Risk scenarios', 7: 'Applied controls', 8: 'Policies',
+        9: 'Evidence requests', 10: 'Requirement reviews', 11: 'Audit findings', 12: 'Remediation',
+        13: 'Control tests', 14: 'Human review', 15: 'Residual risk', 16: 'Reports'
+    };
+    const PLAN_REF = /^draft-(?:0[1-9]|1[0-6])-(?:0[1-9]|1[0-2])$/;
+    // A checkpoint file is untrusted: keep a plan only if every slot is well formed.
+    function safeCasePlan(source: any): CasePlan | null {
+        if (!source || !Array.isArray(source.slots) || !Array.isArray(source.assets) ||
+            typeof source.counts !== 'object' || source.slots.length > 40) return null;
+        const slots: PlanSlot[] = source.slots.map((s: any) => ({
+            activity: Number(s?.activity), index: Number(s?.index), draft_reference: String(s?.draft_reference ?? ''),
+            subject: s?.subject ? String(s.subject).slice(0, 120) : null,
+            quote: s?.quote ? String(s.quote).slice(0, 600) : null,
+            parent_reference: s?.parent_reference ? String(s.parent_reference) : null
+        }));
+        const ok = slots.every((s) => Number.isInteger(s.activity) && s.activity >= 4 && s.activity <= 16 &&
+            Number.isInteger(s.index) && s.index >= 1 && s.index <= 12 &&
+            s.draft_reference === `draft-${String(s.activity).padStart(2, '0')}-${String(s.index).padStart(2, '0')}` &&
+            (s.parent_reference === null || PLAN_REF.test(s.parent_reference)));
+        if (!ok) return null;
+        const counts: Record<string, number> = {};
+        for (let n = 4; n <= 16; n++) counts[String(n)] = slots.filter((s) => s.activity === n).length;
+        return { counts, total: slots.length, slots,
+            assets: source.assets.slice(0, 6).map((a: any) => ({ name: String(a?.name ?? '').slice(0, 80),
+                quote: String(a?.quote ?? '').slice(0, 300) })) };
+    }
+    function planDoneCount(): number {
+        if (!casePlan) return 0;
+        const done = new Set(qualityDrafts.map((r) => r.draft.draft_reference));
+        return casePlan.slots.filter((s) => done.has(s.draft_reference)).length;
+    }
+    async function loadCasePlan() {
+        casePlanNote = '';
+        try {
+            const response = await sicoPostAction('case_plan_assets', {
+                framework_id: String(authorizedFrameworkSource?.framework_id ?? ''),
+                organization_name: organization.trim(), objective: instruction.trim()
+            });
+            casePlan = safeCasePlan((response.data as Record<string, any>)?.case_plan);
+            if (!casePlan) throw new Error('The draft plan could not be verified.');
+        } catch (error) {
+            if ((error as { sessionExpired?: boolean })?.sessionExpired) throw error;
+            casePlan = null;
+            casePlanNote = 'The number of drafts could not be read from the objective, so one draft per activity is made.';
+        }
+    }
 
     // Framework picker: lists every framework in SICO's Libraries and narrows the
     // list on every keystroke. Picking a loaded framework only fills the field with
@@ -300,6 +356,7 @@
             if (attemptHistory.length) { const last = attemptHistory[attemptHistory.length - 1]; lastAttemptInfo = `Last request: activity ${last.activity}, ${last.outcome} after ${last.elapsed_seconds}s.`; }
             targetDraftsPerActivity = Math.max(1, Math.min(12, ...generationOrder.map(step =>
                 cp.items.filter((r: any) => r.activity_number === step).length)));
+            casePlan = safeCasePlan(cp.case_plan);
             draftedCaseScope = qualityScopeKey();
             localCheckpointInfo = 'Recovered drafts from this browser tab. Load framework access again before resuming.';
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
@@ -315,6 +372,7 @@
             source: authorizedFrameworkSource,
             items: qualityDrafts,
             target_per_activity: targetDraftsPerActivity,
+            case_plan: casePlan,
             issues: qualityIssues,
             attempt_counters: nextAttemptBySlot,
             attempt_history: attemptHistory.slice(-20),
@@ -369,6 +427,9 @@
             if (new Set(items.map((r: any) => r.draft.draft_reference)).size !== items.length)
                 throw new Error('Checkpoint contains duplicate draft references.');
             qualityDrafts = items;
+            // Older checkpoints have no plan and keep one draft per activity.
+            casePlan = parsed?.schema === 'sico-authenticated-quality-drafts-v7' ? safeCasePlan(parsed.case_plan) : null;
+            casePlanNote = '';
             targetDraftsPerActivity = parsed?.schema === 'sico-authenticated-quality-drafts-v7'
                 ? Math.max(1, Math.min(12, Number(parsed.target_per_activity) || 1))
                 : Math.max(1, Math.min(12, ...generationOrder.map(step => items.filter(r => r.activity_number === step).length)));
@@ -387,7 +448,17 @@
         } catch (error) { draftedCaseError = error instanceof Error ? error.message : 'Checkpoint could not be loaded.'; }
         finally { input.value = ''; }
     }
-    function nextQualitySlot(): { step: number, index: number } | null {
+    function nextQualitySlot(): { step: number, index: number, plan?: PlanSlot } | null {
+        if (casePlan) {
+            // Follow the plan in order; a draft waits until its parent draft exists.
+            const done = new Set(qualityDrafts.map((r) => r.draft.draft_reference));
+            for (const plan of casePlan.slots) {
+                if (done.has(plan.draft_reference)) continue;
+                if (plan.parent_reference && !done.has(plan.parent_reference)) continue;
+                return { step: plan.activity, index: plan.index, plan };
+            }
+            return null;
+        }
         for (const step of generationOrder) {
             const existing = qualityDrafts.filter((r) => r.activity_number === step);
             if (existing.length < targetDraftsPerActivity) {
@@ -414,6 +485,7 @@
             draftedCaseStages = []; draftedCaseScope = qualityScopeKey();
             authorizedFrameworkSource = null; authorizedSourceRows = []; frameworkSourceSummary = '';
             preAssessResult = null; preAssessError = '';
+            casePlan = null; casePlanNote = '';
         } else if (draftedCaseScope !== qualityScopeKey()) {
             draftedCaseError = 'The three inputs changed. Restore original inputs or start a new draft case.';
             return;
@@ -421,9 +493,21 @@
         draftedCaseBusy = true; draftedCaseError=''; draftedCaseNotice=''; stopAfterPhase=false;
         try {
             if (!authorizedFrameworkSource) await loadSicoAuthorizedFrameworkSource();
+            // A new case reads its plan once; a case that already has drafts without a plan
+            // (an older checkpoint) keeps one draft per activity.
+            if (!casePlan && qualityDrafts.length === 0) {
+                draftedCaseNotice = 'Reading the objective to plan how many drafts each activity needs…';
+                await loadCasePlan();
+                saveLocalDraftCheckpoint();
+            }
             while (!stopAfterPhase && qualityScopeKey() === draftedCaseScope) {
                 const slot = nextQualitySlot();
-                if (!slot) { draftedCaseNotice = 'First pass complete. Review the drafts; framework assessment is not complete.'; break; }
+                if (!slot) {
+                    draftedCaseNotice = casePlan && planDoneCount() < casePlan.total
+                        ? 'Some planned drafts wait for an earlier draft that was not accepted. Resume to try again.'
+                        : 'First pass complete. Review the drafts; framework assessment is not complete.';
+                    break;
+                }
                 currentGeneratingActivity = slot.step;
                 const dependencyMap: Record<number, number[]> = {
                     4: [2, 3], 5: [4], 6: [4, 5], 7: [3, 4, 6], 8: [2, 7],
@@ -438,6 +522,16 @@
                     record_type: r.draft.record_type,
                     content: String(r.draft.content || '').slice(0, 220)
                 }));
+                // A planned draft always sends its parent, even if it is older than the last 45.
+                const parentRef = slot.plan?.parent_reference ?? '';
+                if (parentRef && !previous.some((p) => p.draft_reference === parentRef)) {
+                    const parent = qualityDrafts.find((r) => r.draft.draft_reference === parentRef);
+                    if (parent) {
+                        if (previous.length >= 45) previous.shift();
+                        previous.push({ draft_reference: parent.draft.draft_reference, title: parent.draft.title,
+                            record_type: parent.draft.record_type, content: String(parent.draft.content || '').slice(0, 220) });
+                    }
+                }
                 // Only a source-backed SICO reference is selected; the backend
                 // independently rechecks authorization before using it.
                 const chosenRef = slot.step === 10 ? String(authorizedSourceRows[(slot.index - 1) % authorizedSourceRows.length]?.reference ?? '') : '';
@@ -446,7 +540,9 @@
                 // response is visible immediately; Resume rotates the focus.
                 const attempt = Math.min(30, nextAttemptBySlot[key] ?? 0);
                 const started = Date.now();
-                draftedCaseNotice = `Generating activity ${slot.step} of 16, draft ${slot.index}. One request at a time; accepted drafts are preserved.`;
+                draftedCaseNotice = casePlan
+                    ? `Generating draft ${planDoneCount() + 1} of ${casePlan.total} (${ACTIVITY_LABELS[slot.step] ?? 'activity ' + slot.step}${slot.plan?.subject ? ': ' + slot.plan.subject : ''}). One request at a time; accepted drafts are preserved.`
+                    : `Generating activity ${slot.step} of 16, draft ${slot.index}. One request at a time; accepted drafts are preserved.`;
                 try {
                     const response = await sicoPostAction('quality_draft_one', {
                         organization_name: organization.trim(), framework_name: frameworkSearch.trim(),
@@ -454,7 +550,10 @@
                         draft_index: String(slot.index), source_digest: String(authorizedFrameworkSource?.source_digest ?? ''),
                         requirement_reference: chosenRef, previous_drafts: JSON.stringify(previous),
                         focus_attempt: String(attempt),
-                        previous_rejection: JSON.stringify(lastRejectionBySlot[key] ?? null)
+                        previous_rejection: JSON.stringify(lastRejectionBySlot[key] ?? null),
+                        planned_subject: slot.plan?.subject ?? '',
+                        planned_quote: slot.plan?.quote ?? '',
+                        parent_reference: parentRef
                     });
                     const item = (response.data as Record<string, any>)?.quality_draft_one;
                     if (!item || item.quality_contract_checked !== true || item.business_records_written !== false ||
@@ -1273,21 +1372,42 @@
                     </div>
                     <p class="source-note">{frameworkSourceSummary || 'Framework catalog not loaded yet.'}</p>
                     <p class="footnote">Framework, assessment charter and business scope are inputs to confirm, not model-generated assessment results.</p>
-                    <div class="framework-meter"><div class="framework-meter-fill" style={`width: ${Math.round(generationOrder.filter(n => qualityDrafts.some(r => r.activity_number === n)).length / firstPassTarget * 100)}%`}></div></div>
-                    <p class="footnote">First-pass areas with drafts: {generationOrder.filter(n => qualityDrafts.some(r => r.activity_number === n)).length}/{firstPassTarget}. This does not indicate framework requirement coverage.</p>
+                    {#if casePlan}
+                        <div class="case-plan" aria-label="Draft plan from the objective">
+                            <p class="footnote">Draft plan from the objective: {casePlan.total} drafts. Every asset below is quoted from the objective; the code counts, not the model.</p>
+                            {#if casePlan.assets.length}
+                                <ul class="case-plan-assets">
+                                    {#each casePlan.assets as asset}<li>{asset.name} — “{asset.quote}”</li>{/each}
+                                </ul>
+                            {:else}
+                                <p class="footnote">No asset is named in the objective.</p>
+                            {/if}
+                            <ul class="case-plan-counts">
+                                {#each generationOrder as n}
+                                    <li>{ACTIVITY_LABELS[n]}: {casePlan.counts[String(n)] ?? 0}{(casePlan.counts[String(n)] ?? 0) === 0 ? ' — nothing stated in the objective' : ''}</li>
+                                {/each}
+                            </ul>
+                        </div>
+                        <div class="framework-meter"><div class="framework-meter-fill" style={`width: ${casePlan.total ? Math.round(planDoneCount() / casePlan.total * 100) : 100}%`}></div></div>
+                        <p class="footnote">Planned drafts done: {planDoneCount()}/{casePlan.total}. This does not indicate framework requirement coverage.</p>
+                    {:else}
+                        {#if casePlanNote}<p class="footnote" role="status">{casePlanNote}</p>{/if}
+                        <div class="framework-meter"><div class="framework-meter-fill" style={`width: ${Math.round(generationOrder.filter(n => qualityDrafts.some(r => r.activity_number === n)).length / firstPassTarget * 100)}%`}></div></div>
+                        <p class="footnote">First-pass areas with drafts: {generationOrder.filter(n => qualityDrafts.some(r => r.activity_number === n)).length}/{firstPassTarget}. This does not indicate framework requirement coverage.</p>
+                    {/if}
                     <div class="framework-actions">
                         {#if draftedCaseBusy}
-                            <span class="footnote">Generating activity {currentGeneratingActivity} of 16 · Reviewing each draft individually.</span>
+                            <span class="footnote">{casePlan ? `Draft ${Math.min(planDoneCount() + 1, casePlan.total)} of ${casePlan.total}` : `Generating activity ${currentGeneratingActivity} of 16`} · Reviewing each draft individually.</span>
                             <button type="button" onclick={() => { stopAfterPhase = true; }}>Pause after current request</button>
                         {:else}
-                            {#if generationOrder.some(n => !qualityDrafts.some(r => r.activity_number === n))}
+                            {#if casePlan ? planDoneCount() < casePlan.total : generationOrder.some(n => !qualityDrafts.some(r => r.activity_number === n))}
                                 <button type="button" onclick={() => void generateNewCaseDrafts(false)}>Resume automatic generation</button>
                             {/if}
                             <button type="button" onclick={() => void generateNewCaseDrafts(true)}>Start a new case</button>
                         {/if}
                         {#if qualityDrafts.length}
                             <button type="button" onclick={downloadQualityCheckpoint}>Download checkpoint</button>
-                            {#if !draftedCaseBusy && generationOrder.every(n => qualityDrafts.filter(r => r.activity_number === n).length >= targetDraftsPerActivity) && targetDraftsPerActivity < 12}
+                            {#if !casePlan && !draftedCaseBusy && generationOrder.every(n => qualityDrafts.filter(r => r.activity_number === n).length >= targetDraftsPerActivity) && targetDraftsPerActivity < 12}
                                 <button type="button" onclick={() => { targetDraftsPerActivity += 1; saveLocalDraftCheckpoint(); void generateNewCaseDrafts(false); }}>Generate more across all activities</button>
                             {/if}
                         {/if}
@@ -1350,6 +1470,9 @@
     .framework-coverage { margin:20px 0 16px; padding:16px; border:1px solid rgba(134,185,174,.25); border-radius:12px; }
     .framework-coverage-title { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
     .pre-assessment { display:grid; gap:8px; }
+    .case-plan { margin: 8px 0; }
+    .case-plan-assets, .case-plan-counts { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; line-height: 1.5; color: #c9dbe8; }
+    .case-plan-counts { columns: 2; }
     .framework-meter { height:12px; border-radius:99px; background:rgba(150,170,185,.23); overflow:hidden; }
     .framework-meter-fill { height:100%; background:#61d8bc; border-radius:99px; transition:width .25s ease; }
     .review-more{margin-top:14px;border:1px solid #46637a;background:#172d42;color:#e6f3fd;padding:12px 16px;border-radius:9px;cursor:pointer}

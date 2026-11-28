@@ -170,8 +170,46 @@ class PlannedDraftTests(unittest.TestCase):
             generate(selection(card_threat()), draft_index=2, prior_drafts=prior,
                      planned_subject='Card machines', planned_quote=CARD_SENTENCE, parent_reference='draft-04-02')
 
+    def test_weakness_of_another_asset_is_not_borrowed(self):
+        # Petra measurement: "Stale card machine credentials" took the website/server admin
+        # password weakness and gave it to the card machines.
+        output = card_threat()
+        output['title'] = 'Threat hypothesis: Stale card machine credentials enable unauthorized transactions'
+        sel = selection(output)
+        with self.assertRaisesRegex(ValueError, 'borrowed_deficiency'):
+            generate(sel, planned_subject='Card machines', planned_quote=CARD_SENTENCE, parent_reference='draft-04-02')
+        self.assertEqual(sel.provider.calls[0]['user_payload']['weaknesses_the_text_states_for_this_subject'], [])
+
+    def test_weakness_named_with_the_subject_may_be_used(self):
+        admin = [asset_draft('draft-04-01', 'Asset: Hosting company server admin account')]
+        output = card_threat('draft-04-01')
+        output['title'] = 'Threat hypothesis: Misuse of the admin account unchanged since 2022'
+        output['content'] = (
+            'The developer still uses the same admin password since 2022 on the hosting company server, so a '
+            'potential attacker who learned it could misuse the admin account. This is an unverified hypothesis; '
+            'confirm account controls and scope with the owner before assessing any weakness.'
+        )
+        sel = selection(output)
+        result = generate(sel, case_context=admin, planned_subject='Admin account',
+                          planned_quote='the developer still uses the same admin password since 2022',
+                          parent_reference='draft-04-01')
+        self.assertEqual(result['draft']['related_draft_references'], ['draft-04-01'])
+        own = sel.provider.calls[0]['user_payload']['weaknesses_the_text_states_for_this_subject']
+        self.assertEqual(len(own), 1)
+        self.assertIn('same admin password since 2022', own[0])
+
+    def test_typical_threat_for_the_kind_of_asset_is_accepted(self):
+        result = generate(selection(card_threat()), planned_subject='Card machines', planned_quote=CARD_SENTENCE,
+                          parent_reference='draft-04-02')
+        self.assertIn('skimming', result['draft']['title'])
+
+    def test_legacy_drafts_are_not_checked_for_borrowed_weaknesses(self):
+        output = card_threat('draft-04-01')
+        output['title'] = 'Threat hypothesis: Stale admin password on the proposed directory'
+        self.assertEqual(generate(selection(output))['draft']['title'], output['title'])
+
     def test_new_rejection_codes_have_server_hints(self):
-        for code in ('planned_subject_missing', 'planned_parent_not_linked'):
+        for code in ('planned_subject_missing', 'planned_parent_not_linked', 'borrowed_deficiency'):
             self.assertIn(code, quality.REJECTION_HINTS)
             self.assertEqual(quality.rejection_hint('threats', code), quality.REJECTION_HINTS[code])
 
