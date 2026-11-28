@@ -158,7 +158,7 @@ class PlannedDraftTests(unittest.TestCase):
     def test_asset_draft_must_name_its_asset_in_the_title(self):
         ok = generate(selection(asset_output()), phase=3, case_context=[],
                       planned_subject='Card machines', planned_quote=CARD_SENTENCE)
-        self.assertEqual(ok['draft']['title'], 'Asset: Card machines used in the three shops')
+        self.assertEqual(ok['draft']['title'], 'Asset: Card machines — used in the three shops')
         with self.assertRaisesRegex(ValueError, 'planned_subject_missing'):
             generate(selection(asset_output('Asset: Employee endpoint fleet for the shops')), phase=3,
                      case_context=[], planned_subject='Card machines', planned_quote=CARD_SENTENCE)
@@ -207,6 +207,43 @@ class PlannedDraftTests(unittest.TestCase):
         output = card_threat('draft-04-01')
         output['title'] = 'Threat hypothesis: Stale admin password on the proposed directory'
         self.assertEqual(generate(selection(output))['draft']['title'], output['title'])
+
+    def test_planned_title_starts_with_its_subject(self):
+        sel = selection(card_threat())
+        result = generate(sel, planned_subject='card machines', planned_quote=CARD_SENTENCE,
+                          parent_reference='draft-04-02')
+        self.assertEqual(result['draft']['title'],
+                         'Threat hypothesis: Card machines — Conditional skimming of the card machines in the shops')
+        self.assertEqual(sel.provider.calls[0]['user_payload']['title_must_start_with'],
+                         'Threat hypothesis: Card machines — ')
+
+    def test_subject_is_not_repeated_when_the_model_already_wrote_it(self):
+        self.assertEqual(quality.subject_title('Risk scenario:', 'Website', 'Risk scenario: Website - admin panel misuse'),
+                         'Risk scenario: Website — admin panel misuse')
+        self.assertEqual(quality.subject_title('Risk scenario:', 'Website', 'Risk scenario: Website'),
+                         'Risk scenario: Website')
+
+    def test_long_titles_stay_within_the_schema_limit(self):
+        long_rest = ' '.join(['unauthorized access to the administration panel'] * 4)
+        title = quality.subject_title('Risk scenario:', 'Online store website', 'Risk scenario: ' + long_rest)
+        self.assertLessEqual(len(title), quality.TITLE_MAX_CHARS)
+        self.assertTrue(title.startswith('Risk scenario: Online store website — unauthorized'))
+        self.assertFalse(title.endswith(' '))
+
+    def test_measured_false_duplicates_are_no_longer_alike(self):
+        # Petra full run: risk 06-03 (website) was rejected as a near duplicate of 06-01
+        # (hosting server), similarity 0.86. With the subject first the gate (0.84, unchanged)
+        # sees two different titles.
+        from difflib import SequenceMatcher
+        before = SequenceMatcher(None, quality.canonical_title('Risk scenario: Unauthorized access to website admin panel'),
+                                 quality.canonical_title('Risk scenario: Unauthorized access to hosting server admin panel')).ratio()
+        a = quality.subject_title('Risk scenario:', 'Online store website',
+                                  'Risk scenario: Unauthorized access to website admin panel')
+        b = quality.subject_title('Risk scenario:', 'Hosting company server',
+                                  'Risk scenario: Unauthorized access to hosting server admin panel')
+        after = SequenceMatcher(None, quality.canonical_title(a), quality.canonical_title(b)).ratio()
+        self.assertGreaterEqual(before, 0.84)
+        self.assertLess(after, 0.84)
 
     def test_new_rejection_codes_have_server_hints(self):
         for code in ('planned_subject_missing', 'planned_parent_not_linked', 'borrowed_deficiency'):

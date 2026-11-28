@@ -486,6 +486,31 @@ _SUBJECT_STOPWORDS = frozenset('the our their its and for with all any are was w
                                'into company organization business'.split())
 
 
+TITLE_MAX_CHARS = 110  # the schema's title maxLength
+
+
+def subject_title(prefix, subject, title):
+    """'Risk scenario: <Subject> — <rest of the model's title>', at most 110 characters."""
+    subject = re.sub(r'\s+', ' ', str(subject)).strip()
+    subject = subject[:1].upper() + subject[1:]
+    rest = title[len(prefix):].strip() if title.startswith(prefix) else title.strip()
+    if rest.casefold().startswith(subject.casefold()):
+        rest = rest[len(subject):]
+    rest = rest.lstrip(' —-:,')
+    head = f'{prefix} {subject}'
+    if not rest:
+        return head[:TITLE_MAX_CHARS]
+    full = f'{head} — {rest}'
+    if len(full) <= TITLE_MAX_CHARS:
+        return full
+    room = TITLE_MAX_CHARS - len(head) - 3
+    cut = rest[:room]
+    if ' ' in cut and len(rest) > room:
+        cut = cut[:cut.rfind(' ')]
+    cut = cut.rstrip(' ,;:-')
+    return f'{head} — {cut}' if cut else head[:TITLE_MAX_CHARS]
+
+
 def _subject_named(subject, text):
     """At least one meaningful word of the planned subject is in the text (plural or not)."""
     words = lambda s: re.findall(r'[a-z0-9]+', str(s).casefold())
@@ -605,6 +630,8 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         prompt_payload['objective_quote_VERIFIED'] = planned_quote or None
         prompt_payload['mandatory_parent_reference'] = parent_reference or None
         prompt_payload['weaknesses_the_text_states_for_this_subject'] = own_weaknesses
+        if planned_subject:
+            prompt_payload['title_must_start_with'] = subject_title(prefix, planned_subject, '') + ' — '
     output = selection.provider.generate_structured(
         capability=CAPABILITY_GRC_CAPABILITY_SELECTION,
         model=selection.config.model,
@@ -633,6 +660,12 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         {'field': field, 'proposed_value': output['attributes'][field]}
         for field in fields
     ]}
+    # A planned draft's title starts with its subject ("Risk scenario: Website — ..."), so two
+    # drafts about different assets no longer look alike to the unchanged duplicate gates.
+    # The subject check below still reads the model's own title.
+    model_title = d['title']
+    if planned_subject:
+        d['title'] = subject_title(prefix, planned_subject, model_title)
     validate_draft(code,d,earlier_same=prior_drafts,prior_records=allowed_context,
                    allowed_requirements=allowed_requirement_list if code=='requirement_reviews' else ())
     if code=='requirement_reviews' and chosen_requirement:
@@ -644,7 +677,7 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     if planned_subject:
         # An asset draft must name its asset in the title; a later draft in the chain must
         # name its subject in the title or content, so it stays about what the text says.
-        where = d['title'] if code == 'assets' else d['title'] + ' ' + d['content']
+        where = model_title if code == 'assets' else model_title + ' ' + d['content']
         if not _subject_named(planned_subject, where):
             raise ValueError('planned_subject_missing')
         # A weakness belongs to the subject the text names it with (same principle as the
