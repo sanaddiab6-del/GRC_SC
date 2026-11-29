@@ -187,6 +187,7 @@ class RequirementCandidate:
     order: int = 0  # position in the framework, used only to break ties
     conditional: bool = False  # the description starts with "If ..." / "Where ..."
     subject: str = ""  # requirement name + description words before its first verb
+    stands_alone: bool = False  # a parent whose own text is a requirement (PCI 9.5.1.2)
 
 
 @dataclass
@@ -194,6 +195,16 @@ class _Indexed:
     candidate: RequirementCandidate
     text: str
     context: str
+
+
+def _own_requirement_text(description: str | None) -> bool:
+    """A parent whose description is itself a requirement ("POI device surfaces are
+    periodically inspected to detect tampering"), not an introduction to its children
+    ("... must include at least the following:")."""
+    text = _fold(description or "").strip()
+    if len(text) < 40 or text.endswith(":") or "following" in text[-40:]:
+        return False
+    return True
 
 
 def build_candidates(nodes: Iterable[dict]) -> list[RequirementCandidate]:
@@ -211,6 +222,11 @@ def build_candidates(nodes: Iterable[dict]) -> list[RequirementCandidate]:
         parent = n.get("parent_urn")
         if parent and n.get("assessable"):
             has_assessable_child.add(parent)
+    # Parents of plain requirements (assessable nodes with no assessable children). A parent is
+    # a requirement of its own only at that level: PCI 9.5.1.2 sits beside 9.5.1.1 and 9.5.1.3;
+    # section nodes such as 1.1 or 9.5 do not.
+    leaf_parents = {n.get("parent_urn") for n in nodes
+                    if n.get("assessable") and n.get("urn") not in has_assessable_child and n.get("parent_urn")}
 
     candidates: list[RequirementCandidate] = []
     for order, n in enumerate(nodes):
@@ -230,6 +246,8 @@ def build_candidates(nodes: Iterable[dict]) -> list[RequirementCandidate]:
                 text=" ".join(filter(None, [n.get("name"), n.get("description")])),
                 context=" ".join(context_parts),
                 has_assessable_children=n.get("urn") in has_assessable_child,
+                stands_alone=(n.get("urn") in has_assessable_child and n.get("parent_urn") in leaf_parents
+                              and _own_requirement_text(n.get("description"))),
                 order=order,
                 conditional=is_conditional_requirement(n.get("description") or ""),
                 subject=requirement_subject(n.get("name"), n.get("description")),
@@ -273,7 +291,7 @@ def shortlist_requirements(
     indexed = [
         _Indexed(c, _fold(c.text), _fold(c.context))
         for c in candidates
-        if not c.has_assessable_children
+        if not c.has_assessable_children or c.stands_alone
     ]
     if not indexed:
         return []
@@ -373,6 +391,7 @@ _DEFICIENCY = re.compile(
     r"not|no|never|without|nobody|nothing|none|neither|nor|no one|no longer"
     r"|lack|lacks|lacking|lacked|missing|absent|unable|cannot|only one"
     r"|still|same|shared|share|shares|sharing"
+    r"|full\s+card\s+numbers?|plain\s*text|clear\s*text|unencrypted|unmasked"
     r"|dont|doesnt|didnt|havent|hasnt|hadnt|isnt|arent|wasnt|werent|cant|wont|wouldnt"
     r"|shouldnt|couldnt|mustnt|neednt"
     r")(?![a-z0-9])"

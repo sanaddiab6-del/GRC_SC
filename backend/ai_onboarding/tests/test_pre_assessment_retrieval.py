@@ -131,3 +131,23 @@ class ShortListBehaviourTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(LIBRARIES.is_dir(), "framework libraries are not available")
+class StandAloneParentTests(unittest.TestCase):
+    """Sahara holdout (2026-11-29): PCI 9.5.1.2 ("POI device surfaces are periodically inspected
+    to detect tampering") has a child, 9.5.1.2.1, and was never offered."""
+
+    def test_requirement_level_parents_are_candidates(self):
+        candidates, _ = _load("pcidss-4_0.yaml")
+        alone = {c.ref_id for c in candidates if c.stands_alone}
+        self.assertTrue({"9.5.1.2", "3.3.1", "8.3.10", "12.6.3"} <= alone)
+        self.assertFalse({"1.1", "9.5", "9.5.1", "12.8"} & alone)  # sections stay out
+        short = shortlist_requirements(candidates, ["payment_terminals"],
+                                       "Our POS terminals have never been inspected for tampering")
+        self.assertEqual(short[0].ref_id, "9.5.1.2")
+
+    def test_iso_and_ecc_are_unchanged(self):
+        for name in ("iso27001-2022.yaml", "ecc-1.yaml"):
+            candidates, _ = _load(name)
+            self.assertEqual([c.ref_id for c in candidates if c.stands_alone], [])

@@ -178,6 +178,13 @@ class FactTests(unittest.TestCase):
         self.assertEqual(len(facts), 2)
         self.assertEqual(dropped, [])
 
+    def test_data_shown_without_protection_states_a_deficiency(self):
+        # Sahara holdout (2026-11-29): "show the full card number" had no deficiency word.
+        for text in ("Card receipts printed at the branches show the full card number",
+                     "Passwords are stored in plain text", "Backups are unencrypted",
+                     "Card numbers are unmasked on screen", "Card data travels in cleartext"):
+            self.assertTrue(states_deficiency(text), text)
+
     def test_sharing_one_account_states_a_deficiency(self):
         self.assertTrue(states_deficiency("The finance team of 5 people shares one mailbox and one password"))
         self.assertTrue(states_deficiency("Staff share the admin login"))
