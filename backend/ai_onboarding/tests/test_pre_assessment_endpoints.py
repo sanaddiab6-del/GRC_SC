@@ -239,3 +239,18 @@ class ImplementationGroupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommitInputTests(unittest.TestCase):
+    def test_judgement_without_ref_id_or_relation_does_not_refuse_the_commit(self):
+        # Seen in the browser (2026-11-29): the model left ref_id empty on one judgement and
+        # the whole commit got 400. Such an item is ignored later by plan_fact_results.
+        form = views.CommitInput(data={
+            "framework_id": FRAMEWORK.id, "organization_name": "Najd Water Services", "objective": NAJD,
+            "facts": [{"quote": "We do not have a documented cybersecurity strategy", "claim_en": "",
+                       "topics": ["governance_policy"], "uncertain": False}],
+            "judgements": [{"fact_index": 0, "items": [
+                {"ref_id": "", "relation": "related_unknown", "violated_clause": ""},
+                {"ref_id": "1-1-1", "relation": "", "violated_clause": ""}]}],
+        })
+        self.assertTrue(form.is_valid(), form.errors)

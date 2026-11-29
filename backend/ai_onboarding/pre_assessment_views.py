@@ -148,8 +148,11 @@ class JudgeInput(serializers.Serializer):
 
 
 class JudgementItem(serializers.Serializer):
-    ref_id = serializers.CharField(max_length=40)
-    relation = serializers.CharField(max_length=40)
+    # The model sometimes leaves ref_id or relation empty; such an item is ignored by
+    # plan_fact_results (ref_not_in_short_list / unknown_relation), it must not refuse the
+    # whole commit.
+    ref_id = serializers.CharField(max_length=40, allow_blank=True)
+    relation = serializers.CharField(max_length=40, allow_blank=True)
     violated_clause = serializers.CharField(required=False, allow_blank=True, max_length=600, default="")
 
 
