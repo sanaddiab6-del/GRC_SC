@@ -129,10 +129,15 @@ class ExtractTests(_Base):
         self.assertEqual(provider.calls[0]["schema_name"], "sico_ai_pre_assessment_facts_v1")
         self.assertIn(NAJD, provider.calls[0]["user_payload"].values())
         quotes = [f["quote"] for f in reply.data["facts"]]
+        # The safety net adds the stated weakness the model left out (its whole sentence);
+        # stated weaknesses come first, the uncertain fact after them.
         self.assertEqual(quotes, ["We do not have a documented cybersecurity strategy",
+                                  "Employees have never received any security awareness training",
                                   "We are not sure if our vendor uses MFA"])
-        self.assertTrue(reply.data["facts"][1]["uncertain"])
-        self.assertEqual(reply.data["dropped"][0]["reason"], "quote_not_in_objective")
+        self.assertTrue(reply.data["facts"][2]["uncertain"])
+        reasons = [d["reason"] for d in reply.data["dropped"]]
+        self.assertEqual(reasons[0], "quote_not_in_objective")
+        self.assertIn("weakness_added_by_code", reasons)
         self.assertFalse(reply.data["business_records_written"])
 
     def test_unreadable_framework_is_refused_before_any_model_call(self):
@@ -254,3 +259,13 @@ class CommitInputTests(unittest.TestCase):
                 {"ref_id": "1-1-1", "relation": "", "violated_clause": ""}]}],
         })
         self.assertTrue(form.is_valid(), form.errors)
+
+    def test_up_to_ten_facts_reach_the_commit(self):
+        fact = {"quote": "We do not have a documented cybersecurity strategy", "claim_en": "",
+                "topics": ["governance_policy"], "uncertain": False}
+        body = {"framework_id": FRAMEWORK.id, "organization_name": "Najd Water Services", "objective": NAJD}
+        ten = views.CommitInput(data={**body, "facts": [fact] * 10,
+                                      "judgements": [{"fact_index": 9, "items": []}]})
+        self.assertTrue(ten.is_valid(), ten.errors)
+        eleven = views.CommitInput(data={**body, "facts": [fact] * 11})
+        self.assertFalse(eleven.is_valid())

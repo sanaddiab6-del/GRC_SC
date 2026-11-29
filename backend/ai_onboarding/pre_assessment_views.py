@@ -24,8 +24,10 @@ from .llm_errors import AiProviderError
 from .llm_provider import get_advisory_provider_selection
 from .pre_assessment_llm import extract_facts, judge_fact
 from .pre_assessment_service import (
+    MAX_FACTS,
     PreAssessmentRefused,
     commit_pre_assessment,
+    extracted_facts,
     item_fields,
     plan_fact_results,
     plan_run,
@@ -143,7 +145,7 @@ class FactInput(serializers.Serializer):
 class JudgeInput(serializers.Serializer):
     framework_id = serializers.UUIDField()
     objective = serializers.CharField(min_length=20, max_length=4000)
-    fact_index = serializers.IntegerField(min_value=0, max_value=5)
+    fact_index = serializers.IntegerField(min_value=0, max_value=MAX_FACTS - 1)
     fact = FactInput()
 
 
@@ -157,7 +159,7 @@ class JudgementItem(serializers.Serializer):
 
 
 class FactJudgements(serializers.Serializer):
-    fact_index = serializers.IntegerField(min_value=0, max_value=5)
+    fact_index = serializers.IntegerField(min_value=0, max_value=MAX_FACTS - 1)
     items = serializers.ListField(child=JudgementItem(), max_length=12)
 
 
@@ -165,8 +167,8 @@ class CommitInput(serializers.Serializer):
     framework_id = serializers.UUIDField()
     organization_name = serializers.CharField(min_length=2, max_length=150)
     objective = serializers.CharField(min_length=20, max_length=4000)
-    facts = serializers.ListField(child=FactInput(), min_length=1, max_length=6)
-    judgements = serializers.ListField(child=FactJudgements(), max_length=6, required=False, default=list)
+    facts = serializers.ListField(child=FactInput(), min_length=1, max_length=MAX_FACTS)
+    judgements = serializers.ListField(child=FactJudgements(), max_length=MAX_FACTS, required=False, default=list)
 
 
 class PreAssessmentExtractView(APIView):
@@ -196,7 +198,7 @@ class PreAssessmentExtractView(APIView):
         except (AiProviderError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             return _refused("The AI model could not read the objective. Nothing was saved.",
                             _failure_reason(exc), 503)
-        facts, dropped = verify_facts(raw_facts, values["objective"])
+        facts, dropped = extracted_facts(raw_facts, values["objective"])
         return Response({
             "framework_id": str(framework.id),
             "facts": [
@@ -308,7 +310,7 @@ class PreAssessmentCommitView(APIView):
         facts, _dropped = verify_facts(
             [{"quote": f["quote"], "claim_en": f.get("claim_en", ""), "topics": f["topics"],
               "certainty": "uncertain" if f["uncertain"] else "stated"} for f in sent_facts],
-            values["objective"],
+            values["objective"], keep_order=True,
         )
         if len(facts) != len(sent_facts):
             return _refused("A fact is not quoted from the objective. Nothing was saved.", "fact_not_in_objective", 400)

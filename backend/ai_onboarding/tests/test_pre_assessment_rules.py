@@ -109,14 +109,78 @@ class FactTests(unittest.TestCase):
         )
         self.assertTrue(facts[0].uncertain)
 
-    def test_at_most_six_facts_and_no_duplicates(self):
-        objective = ". ".join(f"Finding number {i} is about our backups" for i in range(10)) + "."
+    def test_at_most_max_facts_and_no_duplicates(self):
+        objective = ". ".join(f"Finding number {i} is about our backups" for i in range(14)) + "."
         raw = [{"quote": f"Finding number {i} is about our backups", "topics": ["backup_continuity"],
-                "certainty": "stated"} for i in range(10)]
+                "certainty": "stated"} for i in range(14)]
         raw.append(dict(raw[0]))
         facts, dropped = rules.verify_facts(raw, objective)
+        self.assertEqual(rules.MAX_FACTS, 10)
         self.assertEqual(len(facts), rules.MAX_FACTS)
+        self.assertEqual([f.index for f in facts], list(range(rules.MAX_FACTS)))
         self.assertTrue(any(d["reason"] == "too_many_facts" for d in dropped))
+        self.assertTrue(any(d["reason"] == "duplicate_fact" for d in dropped))
+
+    def test_stated_weaknesses_are_never_the_facts_left_out(self):
+        # Masar Logistics (2026-11-29): 3 stated weaknesses were never checked because the
+        # model listed neutral facts first and only 6 were kept.
+        neutral = [f"Office number {i} is in Amman" for i in range(10)]
+        weak = ["Backups go to a NAS in the same office", "Our IT policy has never been reviewed"]
+        objective = ". ".join(neutral + weak + ["We think the vendor may still have access"]) + "."
+        raw = [{"quote": q, "topics": ["governance_policy"], "certainty": "stated"} for q in neutral]
+        raw += [{"quote": "We think the vendor may still have access", "topics": ["third_party_providers"],
+                 "certainty": "uncertain"}]
+        raw += [{"quote": q, "topics": ["backup_continuity"], "certainty": "stated"} for q in weak]
+        facts, dropped = rules.verify_facts(raw, objective)
+        self.assertEqual(len(facts), rules.MAX_FACTS)
+        self.assertEqual([f.quote for f in facts[:2]], weak)
+        self.assertTrue(facts[2].uncertain)
+        self.assertEqual(sum(d["reason"] == "too_many_facts" for d in dropped), 3)
+
+    def test_commit_keeps_the_order_the_page_sent(self):
+        objective = "Office number 1 is in Amman. Backups go to a NAS in the same office."
+        raw = [{"quote": "Office number 1 is in Amman", "topics": ["governance_policy"], "certainty": "stated"},
+               {"quote": "Backups go to a NAS in the same office", "topics": ["backup_continuity"], "certainty": "stated"}]
+        self.assertEqual([f.quote for f in rules.verify_facts(raw, objective, keep_order=True)[0]],
+                         ["Office number 1 is in Amman", "Backups go to a NAS in the same office"])
+
+    def test_certainty_words(self):
+        objective = "Backups go to a NAS in the same office. The company has offices in Amman, Zarqa and Irbid."
+        for word, uncertain in (("stated", False), ("certain", False), ("Confirmed", False), ("", True),
+                                ("probable", True)):
+            facts, _ = rules.verify_facts([{"quote": "Backups go to a NAS in the same office",
+                                            "topics": ["backup_continuity"], "certainty": word}], objective)
+            self.assertEqual(facts[0].uncertain, uncertain, word)
+        facts, _ = rules.verify_facts([{"quote": "we are not sure if backups run", "topics": ["backup_continuity"],
+                                        "certainty": "stated"}], "We are not sure if backups run. The company has offices in Amman and Zarqa.")
+        self.assertTrue(facts[0].uncertain)  # the sentence says so, whatever the model says
+
+    def test_safety_net_adds_a_stated_weakness_no_fact_covers(self):
+        # Masar (2026-11-29): the model wrote "the warehouse Wi-Fi password", so the quote was
+        # dropped and the weakness was never judged.
+        objective = ("The warehouse uses handheld scanners connected to the warehouse Wi-Fi, and the Wi-Fi password "
+                     "has not been changed since 2021. We think the ERP vendor still has remote access, but we are not "
+                     "sure. MFA is enabled on our AWS root account.")
+        raw = [{"quote": "the warehouse Wi-Fi password has not been changed since 2021",
+                "topics": ["authentication_passwords"], "certainty": "stated"}]
+        facts, dropped = rules.extracted_facts(raw, objective)
+        self.assertEqual(len(facts), 1)
+        self.assertTrue(facts[0].quote.startswith("The warehouse uses handheld scanners"))
+        self.assertIn("authentication_passwords", facts[0].topics)
+        self.assertFalse(facts[0].uncertain)
+        self.assertEqual([d["reason"] for d in dropped], ["quote_not_in_objective", "weakness_added_by_code"])
+
+    def test_safety_net_does_not_repeat_a_covered_sentence(self):
+        objective = "Backups go to a NAS in the same office. Our IT policy has never been reviewed."
+        raw = [{"quote": "Backups go to a NAS in the same office", "topics": ["backup_continuity"], "certainty": "stated"},
+               {"quote": "Our IT policy has never been reviewed", "topics": ["governance_policy"], "certainty": "stated"}]
+        facts, dropped = rules.extracted_facts(raw, objective)
+        self.assertEqual(len(facts), 2)
+        self.assertEqual(dropped, [])
+
+    def test_sharing_one_account_states_a_deficiency(self):
+        self.assertTrue(states_deficiency("The finance team of 5 people shares one mailbox and one password"))
+        self.assertTrue(states_deficiency("Staff share the admin login"))
 
     def test_topic_copied_with_its_meaning_is_read_as_the_bare_name(self):
         # Seen with qwen3:4b-instruct: it returned the whole hint line as the topic.
@@ -233,9 +297,12 @@ class DetectorTests(unittest.TestCase):
               "topics": ["authentication_passwords"], "certainty": "stated"}],
             PETRA,
         )
-        self.assertEqual(facts[0].sentence, facts[1].sentence)
-        self.assertFalse(facts[0].states_deficiency)
-        self.assertTrue(facts[1].states_deficiency)
+        by_quote = {f.quote: f for f in facts}  # stated weaknesses are ordered first
+        hosting = by_quote["Our website runs on a hosting company server"]
+        password = by_quote["the developer still uses the same admin password since 2022"]
+        self.assertEqual(hosting.sentence, password.sentence)
+        self.assertFalse(hosting.states_deficiency)
+        self.assertTrue(password.states_deficiency)
 
     def test_uncertainty_in_english_and_arabic(self):
         for text in ("not sure if card numbers are saved", "I think we use AWS", "maybe weekly",
@@ -269,7 +336,11 @@ class OutcomeTests(unittest.TestCase):
         self.assertIsNone(self._decide("not_related"))
         self.assertEqual(self._decide("related_unknown").kind, rules.KIND_TO_BE_CONFIRMED)
         self.assertEqual(self._decide("gap_explicit").kind, rules.KIND_NON_COMPLIANT)
-        self.assertEqual(self._decide("partial_explicit").kind, rules.KIND_PARTIAL)
+        # Partial stays partial when the thing exists in part...
+        self.assertEqual(self._decide("partial_explicit", quote="Our cybersecurity strategy covers only one of our sites").kind,
+                         rules.KIND_PARTIAL)
+        # ...but "we do not have" is total absence: never lighter than Non-compliant.
+        self.assertEqual(self._decide("partial_explicit").kind, rules.KIND_NON_COMPLIANT)
         self.assertEqual(self._decide("gap_explicit", conditional=True).kind, rules.KIND_POTENTIAL_GAP)
         self.assertEqual(self._decide("gap_explicit", uncertain=True).kind, rules.KIND_TO_BE_CONFIRMED)
         self.assertEqual(self._decide("gap_explicit", clause="not in the requirement text").kind,

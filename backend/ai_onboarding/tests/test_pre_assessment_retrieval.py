@@ -46,6 +46,9 @@ CASES = {
         # Zaytouna (2026-11-28): leavers' accounts are about revoking access rights.
         ("leavers not removed", ["access_control"],
          "Accounts of employees who left the company are not removed.", {"A.5.18"}),
+        # Masar (2026-11-29): one shared mailbox password breaks individual identity.
+        ("shared mailbox password", ["authentication_passwords", "access_control"],
+         "The finance team of 5 people shares one mailbox and one password.", {"A.5.16"}),
     ],
     "ecc-1.yaml": [
         ("no strategy", ["governance_policy"],

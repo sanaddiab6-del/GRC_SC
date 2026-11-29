@@ -26,6 +26,10 @@ TOPICS: dict[str, tuple[str, ...]] = {
         # Password age / rotation: "the same password since 2022" is about these.
         "changed at least", "changed periodically", "rotat*", "password change*",
         "password age", "expir*",
+        # A password is the proof of an individual identity (ISO A.5.16, A.8.5). Phrases,
+        # not "identit*": the bare stem pushed PCI's password requirements out of the list.
+        "identity management", "identities are managed", "identity verification",
+        "verify user identit*",
     ),
     "mfa": (
         "multi-factor", "multi factor", "mfa", "two-factor", "2fa",
@@ -40,6 +44,9 @@ TOPICS: dict[str, tuple[str, ...]] = {
         # revoking access (ISO A.5.18 "access revocation", A.6.5 "after termination").
         "left the company", "leaver*", "terminat*", "offboarding", "off-boarding",
         "removed", "removal", "revok*", "revocation",
+        # Individual identity: "the finance team shares one mailbox and one password" breaks
+        # it (ISO A.5.16 "identities are managed", A.8.5 "verify user identities").
+        "identit*",
     ),
     "sensitive_data_storage": (
         "cardholder data", "account data", "pan", "primary account number*", "card number*",
@@ -365,7 +372,7 @@ _DEFICIENCY = re.compile(
     r"(?<![a-z0-9])(?:"
     r"not|no|never|without|nobody|nothing|none|neither|nor|no one|no longer"
     r"|lack|lacks|lacking|lacked|missing|absent|unable|cannot|only one"
-    r"|still|same|shared"
+    r"|still|same|shared|share|shares|sharing"
     r"|dont|doesnt|didnt|havent|hasnt|hadnt|isnt|arent|wasnt|werent|cant|wont|wouldnt"
     r"|shouldnt|couldnt|mustnt|neednt"
     r")(?![a-z0-9])"
@@ -375,6 +382,79 @@ _DEFICIENCY = re.compile(
 
 def states_deficiency(text: str) -> bool:
     return bool(_DEFICIENCY.search(_fold(text)))
+
+
+# "Exists but not maintained": "an IT policy from 2019 that has never been reviewed",
+# "backups ... have never been tested", "the Wi-Fi password has not been changed". The thing
+# exists, so a clause asking to establish or implement it is not contradicted; only a clause
+# about reviewing, updating or testing it is, and then only in part.
+_MAINTENANCE_GAP = re.compile(
+    r"\b(?:never|not)\s+(?:been\s+|yet\s+)?(?:reviewed|updated|changed|tested|maintained|revised|rotated"
+    r"|audited|checked|renewed|patched)\b|\bno\s+longer\s+(?:reviewed|updated|maintained)\b"
+)
+_ABSENCE = re.compile(
+    r"\b(?:do|does|did)\s+not\s+have\b|\b(?:dont|don't|doesnt|doesn't|didnt|didn't)\s+have\b"
+    r"|\bwithout\b|\black(?:s|ing)?\b|\bno\s+(?!longer\b)[a-z]"
+)
+_MAINTENANCE_CLAUSE = re.compile(
+    r"\b(?:review|updat|maintain|test|regular|periodic|interval|rotat|chang|revis|audit|monitor|renew)[a-z]*\b"
+)
+
+
+def states_maintenance_gap(quote: str) -> bool:
+    text = _fold(quote)
+    return bool(_MAINTENANCE_GAP.search(text)) and not _ABSENCE.search(text)
+
+
+def is_maintenance_clause(clause: str) -> bool:
+    return bool(_MAINTENANCE_CLAUSE.search(_fold(clause)))
+
+
+# Total absence: "staff have never received security awareness training", "we have no
+# separate cybersecurity team", "we do not have a written policy". The thing does not exist at
+# all, so a clause it breaks is broken entirely: Non-compliant, never Partially. Not a
+# maintenance gap ("never been tested" says the thing exists).
+_NEVER_DONE = re.compile(
+    r"\bnever\s+(?:had|received|done|did|conducted|performed|held|provided|given|attended|run|carried\s+out"
+    r"|implemented|established|defined|documented|created|trained|completed)\b"
+)
+
+
+def states_absence(quote: str) -> bool:
+    text = _fold(quote)
+    if states_maintenance_gap(text):
+        return False
+    return bool(_NEVER_DONE.search(text) or _ABSENCE.search(text))
+
+
+# A weakness of place: "backups ... copied every night to a NAS in the same office". What it
+# contradicts is availability after an incident or a site loss, not "backed up regularly".
+_LOCATION_GAP = re.compile(
+    r"\bsame\s+(?:office|room|server\s+room|building|site|location|premises|rack|floor)\b"
+    r"|\bon[- ]site\s+only\b|\bnot\s+off[- ]?site\b"
+)
+_LOCATION_CLAUSE = re.compile(
+    r"\b(?:availab|disaster|recover|off[- ]?site|separate\s+(?:location|site)|remote\s+(?:site|location)"
+    r"|geograph|another\s+(?:site|location)|incident)"
+)
+
+
+def location_clause_mismatch(quote: str, clause: str) -> bool:
+    """True when the quote states a weakness of place and the cited clause is not about
+    availability, recovery or a separate site."""
+    return bool(_LOCATION_GAP.search(_fold(quote))) and not _LOCATION_CLAUSE.search(_fold(clause))
+
+
+def topics_for_text(text: str, limit: int = 2) -> tuple[str, ...]:
+    """Topics found by the code alone (term matches), most matches first; used for a stated
+    weakness that no model fact covered."""
+    folded = _fold(text)
+    counts = []
+    for order, (topic, patterns) in enumerate(_TOPIC_PATTERNS.items()):
+        hits = sum(1 for _term, pattern in patterns if pattern.search(folded))
+        if hits:
+            counts.append((-hits, order, topic))
+    return tuple(topic for _h, _o, topic in sorted(counts)[:limit])
 
 
 # Subject anchor. A finding must be about what the quote is about, and must cite the clause
@@ -478,6 +558,45 @@ ANCHOR_CONCEPTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # Project management is its own subject: "we have never done a risk assessment" says
     # nothing about security inside projects (ISO A.5.8 "Measures include risk assessments").
     "project_management": (("project*",), ("project*",)),
+    # Browsing and Internet use (ECC 2-5-3 "Secure browsing and Internet connectivity") are
+    # their own subject: "one shared VPN account" says nothing about them.
+    "browsing_internet": (
+        ("brows*", "internet connectivity", "internet access", "web filter*", "websites"),
+        ("brows*", "internet", "website*", "web filter*", "download*", "online"),
+    ),
+    # Need-to-know (ISO A.8.3) is about restricting sensitive information; a team sharing
+    # one mailbox does not say who may see what.
+    "need_to_know": (
+        ("need-to-know", "need to know", "sensitive information"),
+        ("need-to-know", "need to know", "sensitive", "confidential", "restricted", "restrict*", "everyone",
+         "all staff", "all employees", "unauthori*"),
+    ),
+    # Secure development (ISO A.8.25-A.8.29): "the portal has never had a penetration test" is
+    # not about development or acceptance testing.
+    "secure_development": (
+        ("development", "acceptance", "application security requirement*", "secure coding", "software development"),
+        ("develop*", "coding", "code", "acceptance", "release*", "build*", "design*"),
+    ),
+    # Contracts and agreements (ECC 4-1-2 "Non-disclosure clauses ...", PCI 12.8.2 "written
+    # agreements") are their own subject: "the vendor connects using one shared VPN account"
+    # says nothing about a contract.
+    "contracts": (
+        ("contract*", "agreement*", "non-disclosure", "service level", "sla"),
+        ("contract*", "agreement*", "nda", "non-disclosure", "sla", "service level", "terms", "signed"),
+    ),
+    # Access rights are their own subject: "an IT policy that has never been reviewed" says
+    # nothing about reviewing access rights (ISO A.5.18), drivers' active accounts do.
+    "access_rights": (
+        ("access right*",),
+        ("access", "account*", "permission*", "rights", "user*", "login*", "privilege*"),
+    ),
+    # Individual identity (ISO A.5.16, A.8.5): "shares one mailbox and one password" is about
+    # it; "the Wi-Fi password has not been changed since 2021" is not.
+    "identity": (
+        ("identit*",),
+        ("identit*", "account*", "user*", "username*", "login*", "log in", "mailbox*", "share", "shares",
+         "shared", "sharing", "individual*", "person*", "people"),
+    ),
     "firewall_network": (
         ("network security control*", "firewall*", "segmentation"),
         ("firewall*", "network*", "router*", "segment*", "vlan*"),
@@ -504,6 +623,12 @@ _SUBJECT_MAX_WORDS = 25
 
 def requirement_subject(name: str | None, description: str | None) -> str:
     text = _fold(description or "")
+    # ISO texts read "This control protects/deploys/ensures ... Measures include encryption".
+    # Whatever the verb, the subject is the control's name: without this, an unknown verb
+    # let "encryption" into A.5.17's subject and every password finding fell to To be
+    # confirmed.
+    if text.startswith("this control ") and name:
+        return _fold(name)
     # For "If passwords are used as the only factor ..." this keeps "if passwords", which
     # still names what the requirement is about.
     match = _FIRST_VERB.search(text)

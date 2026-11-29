@@ -658,7 +658,7 @@ export const actions = {
             if (data.business_records_written !== false || !Array.isArray(data.facts)) {
                 return fail(502, { pre_assessment_error: 'SICO could not verify the extracted facts.' });
             }
-            return { pre_assessment_extract: { facts: data.facts.slice(0, 6).map(preAssessmentFact) } };
+            return { pre_assessment_extract: { facts: data.facts.slice(0, PRE_ASSESSMENT_MAX_FACTS).map(preAssessmentFact) } };
         } catch {
             return fail(502, { pre_assessment_error: 'The AI pre-assessment could not read the objective. Nothing was saved.' });
         }
@@ -682,7 +682,7 @@ export const actions = {
         };
         if (!PRE_ASSESSMENT_UUID.test(payload.framework_id) || payload.objective.length < 20 ||
             payload.objective.length > 4000 || !Number.isInteger(payload.fact_index) ||
-            payload.fact_index < 0 || payload.fact_index > 5) {
+            payload.fact_index < 0 || payload.fact_index >= PRE_ASSESSMENT_MAX_FACTS) {
             return fail(400, { pre_assessment_error: 'Invalid pre-assessment step.' });
         }
         try {
@@ -709,8 +709,8 @@ export const actions = {
             if (rawFacts.length > 20000 || rawJudgements.length > 60000) throw new Error('too long');
             facts = JSON.parse(rawFacts);
             judgements = JSON.parse(rawJudgements);
-            if (!Array.isArray(facts) || facts.length < 1 || facts.length > 6 ||
-                !Array.isArray(judgements) || judgements.length > 6) throw new Error('invalid');
+            if (!Array.isArray(facts) || facts.length < 1 || facts.length > PRE_ASSESSMENT_MAX_FACTS ||
+                !Array.isArray(judgements) || judgements.length > PRE_ASSESSMENT_MAX_FACTS) throw new Error('invalid');
             facts = facts.map(preAssessmentFact);
             judgements = judgements.map((group: any) => ({
                 fact_index: Number(group?.fact_index),
@@ -820,7 +820,10 @@ function casePlanFrom(data: Record<string, any>): Record<string, unknown> | null
     };
 }
 
-const PRE_ASSESSMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Same limit as the backend (pre_assessment_service.MAX_FACTS).
+const PRE_ASSESSMENT_MAX_FACTS = 10;
+
+const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function preAssessmentMessage(data: Record<string, any>): string {
     const reason = typeof data?.failure_reason === 'string' ? ` (${data.failure_reason.slice(0, 80)})` : '';

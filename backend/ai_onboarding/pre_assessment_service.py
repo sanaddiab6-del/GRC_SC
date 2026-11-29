@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Iterable
 
@@ -27,13 +27,22 @@ from .pre_assessment_topics import (
     CONTEXT_ONLY,
     TOPICS,
     RequirementCandidate,
+    is_maintenance_clause,
     is_uncertain,
+    location_clause_mismatch,
     missing_anchors,
     shortlist_requirements,
+    states_absence,
     states_deficiency,
+    states_maintenance_gap,
+    topics_for_text,
 )
 
-MAX_FACTS = 6
+MAX_FACTS = 10  # was 6: Masar Logistics states 7 weaknesses in 9 sentences
+MAX_RAW_FACTS = 20
+# The model's certainty words read as "stated"; anything else is uncertain. Uncertainty is
+# still found by the code in the sentence ("we think", "not sure"), whatever the model says.
+CERTAIN_WORDS = frozenset({"stated", "certain", "confirmed"})
 MIN_QUOTE_CHARS = 12
 MAX_QUOTE_SHARE = 0.6
 MAX_CLAIM_CHARS = 140
@@ -224,8 +233,23 @@ def _topic_name(value: Any) -> str:
     return value.split(":", 1)[0].strip().lower()
 
 
-def verify_facts(raw_facts: Any, objective: str) -> tuple[list[VerifiedFact], list[dict[str, str]]]:
-    """Keep only facts whose quote is in the objective; return (facts, dropped)."""
+def _fact_priority(fact: VerifiedFact) -> int:
+    """Stated weaknesses first, then uncertain facts, then the rest, background last."""
+    if not fact.judgeable:
+        return 3
+    if not fact.uncertain and fact.states_deficiency:
+        return 0
+    return 1 if fact.uncertain else 2
+
+
+def verify_facts(raw_facts: Any, objective: str, *, keep_order: bool = False
+                 ) -> tuple[list[VerifiedFact], list[dict[str, str]]]:
+    """Keep only facts whose quote is in the objective; return (facts, dropped).
+
+    At most MAX_FACTS are kept, and a stated weakness is never the one left out: facts
+    are ordered by _fact_priority (stable) before the limit. keep_order=True (the commit,
+    whose judgements point at fact indexes the page already has) keeps the order sent.
+    """
     facts: list[VerifiedFact] = []
     dropped: list[dict[str, str]] = []
     seen: set[tuple[str, tuple[str, ...]]] = set()
@@ -233,7 +257,7 @@ def verify_facts(raw_facts: Any, objective: str) -> tuple[list[VerifiedFact], li
         return facts, [{"reason": "facts_not_a_list", "quote": ""}]
 
     for raw in raw_facts:
-        if len(facts) >= MAX_FACTS:
+        if len(facts) >= MAX_RAW_FACTS:
             dropped.append({"reason": "too_many_facts", "quote": str((raw or {}).get("quote", ""))[:80]})
             continue
         if not isinstance(raw, dict):
@@ -257,7 +281,7 @@ def verify_facts(raw_facts: Any, objective: str) -> tuple[list[VerifiedFact], li
             dropped.append({"reason": "duplicate_fact", "quote": quote[:80]})
             continue
         seen.add(key)
-        model_uncertain = str(raw.get("certainty") or "").strip().lower() != "stated"
+        model_uncertain = str(raw.get("certainty") or "").strip().lower() not in CERTAIN_WORDS
         facts.append(
             VerifiedFact(
                 index=len(facts),
@@ -270,7 +294,49 @@ def verify_facts(raw_facts: Any, objective: str) -> tuple[list[VerifiedFact], li
                 uncertain=model_uncertain or is_uncertain(verified.sentence),
             )
         )
-    return facts, dropped
+    return _limit(facts, dropped, keep_order=keep_order)
+
+
+def _limit(facts: list[VerifiedFact], dropped: list[dict[str, str]], *, keep_order: bool
+           ) -> tuple[list[VerifiedFact], list[dict[str, str]]]:
+    ordered = list(facts) if keep_order else sorted(facts, key=_fact_priority)
+    for fact in ordered[MAX_FACTS:]:
+        dropped.append({"reason": "too_many_facts", "quote": fact.quote[:80]})
+    return [replace(fact, index=i) for i, fact in enumerate(ordered[:MAX_FACTS])], dropped
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?؟])\s+|\n+")
+
+
+def stated_weakness_sentences(objective: str) -> list[str]:
+    """Sentences of the objective that state a weakness and are not uncertain (code only)."""
+    sentences = (normalize_text(p) for p in _SENTENCE_SPLIT.split(objective or ""))
+    return [s for s in sentences if s and states_deficiency(s) and not is_uncertain(s)]
+
+
+def extracted_facts(raw_facts: Any, objective: str) -> tuple[list[VerifiedFact], list[dict[str, str]]]:
+    """The extract step: the model's verified facts, plus a safety net.
+
+    A sentence that states a weakness and that no verified fact covers (seen: the model wrote
+    "the warehouse Wi-Fi password", the text says "the Wi-Fi password", so the quote was
+    dropped) becomes a fact made by the code: the whole sentence as the quote, topics from
+    the term lists. Nothing is invented: the quote is the objective's own sentence.
+    """
+    facts, dropped = verify_facts(raw_facts, objective)
+    covered = {f.sentence.casefold() for f in facts}
+    added: list[VerifiedFact] = []
+    for sentence in stated_weakness_sentences(objective):
+        if sentence.casefold() in covered:
+            continue
+        topics = topics_for_text(sentence)
+        verified = verify_quote(sentence.rstrip(".!?؟ "), objective)
+        if not topics or verified is None:
+            continue
+        added.append(VerifiedFact(index=0, quote=verified.quote, sentence=verified.sentence,
+                                  claim=normalize_text(sentence)[:MAX_CLAIM_CHARS], topics=topics,
+                                  uncertain=False))
+        dropped.append({"reason": "weakness_added_by_code", "quote": verified.quote[:80]})
+    return _limit(facts + added, dropped, keep_order=False)
 
 
 # --------------------------------------------------------------------------- outcomes
@@ -322,9 +388,23 @@ def decide_outcome(
         # The requirement or the cited clause is about something the quote does not show
         # (another account type, a committee instead of a team, MFA never mentioned).
         return Outcome(KIND_TO_BE_CONFIRMED)
+    # Exists but not maintained ("a policy from 2019 that has never been reviewed"): a clause
+    # asking to establish or implement it is not contradicted; a review/update/test clause is,
+    # in part only.
+    maintenance_gap = states_maintenance_gap(fact_quote)
+    if maintenance_gap and not is_maintenance_clause(verified_clause):
+        return Outcome(KIND_TO_BE_CONFIRMED)
+    # A weakness of place ("a NAS in the same office") contradicts availability or recovery,
+    # not "backed up regularly".
+    if location_clause_mismatch(fact_quote, verified_clause):
+        return Outcome(KIND_TO_BE_CONFIRMED)
     if requirement_conditional:
         return Outcome(KIND_POTENTIAL_GAP, verified_clause)
-    if relation == "gap_explicit":
+    if maintenance_gap:
+        return Outcome(KIND_PARTIAL, verified_clause)
+    # Total absence ("staff have never received any training"): a broken clause is broken
+    # entirely, whatever strength the model chose. A lighter result than the text is wrong too.
+    if relation == "gap_explicit" or states_absence(fact_quote):
         return Outcome(KIND_NON_COMPLIANT, verified_clause)
     return Outcome(KIND_PARTIAL, verified_clause)
 

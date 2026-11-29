@@ -16,7 +16,7 @@ PROVIDER_CAPABILITY = "sico_ai_pre_assessment"
 EXTRACT_SCHEMA_NAME = "sico_ai_pre_assessment_facts_v1"
 JUDGE_SCHEMA_NAME = "sico_ai_pre_assessment_judgement_v1"
 
-EXTRACT_MAX_OUTPUT_TOKENS = 900
+EXTRACT_MAX_OUTPUT_TOKENS = 1500  # room for 10 facts
 JUDGE_MAX_OUTPUT_TOKENS = 900
 MAX_TIMEOUT_SECONDS = 240
 TEMPERATURE = 0.1
@@ -62,7 +62,7 @@ JUDGE_SCHEMA: dict[str, Any] = {
 
 EXTRACT_SYSTEM_PROMPT = (
     "You read a short description of an organization written by a user. It may be informal, "
-    "misspelled or in Arabic. Extract at most 6 FACTS that matter for an information-security "
+    "misspelled or in Arabic. Extract at most 10 FACTS that matter for an information-security "
     "or compliance assessment.\n"
     "Rules for every fact:\n"
     "- quote: copy 3 to 25 words from the text exactly, character for character. Never "
