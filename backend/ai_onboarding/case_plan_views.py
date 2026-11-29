@@ -12,9 +12,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .case_plan_llm import extract_assets
-from .case_plan_service import plan_case, stated_deficiencies, verify_assets
+from .case_plan_service import assign_requirements, plan_case, stated_deficiencies, verify_assets
 from .llm_errors import AiProviderError
-from .pre_assessment_views import _failure_reason, provider_selection, readable_framework
+from .pre_assessment_views import _failure_reason, load_authorized_candidates, provider_selection, readable_framework
 
 
 class CasePlanInput(serializers.Serializer):
@@ -57,6 +57,9 @@ class CasePlanAssetsView(APIView):
         assets, dropped = verify_assets(raw_assets, values["objective"])
         deficiencies = stated_deficiencies(values["objective"])
         plan = plan_case(assets, deficiencies)
+        # Requirement reviews and finding criteria: the requirement each weakness is about,
+        # from the requirements this user may read (code only, no model call).
+        assign_requirements(plan["slots"], load_authorized_candidates(request.user, framework))
         return Response({
             "framework_id": str(framework.id),
             "assets": [

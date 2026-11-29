@@ -58,6 +58,8 @@ class QualityDraftInput(serializers.Serializer):
     planned_subject = serializers.CharField(required=False, allow_blank=True, max_length=120, default='')
     planned_quote = serializers.CharField(required=False, allow_blank=True, max_length=600, default='')
     parent_reference = serializers.CharField(required=False, allow_blank=True, max_length=12, default='')
+    # Finding (activity 11): the framework requirement that is its evaluation criterion.
+    criterion_reference = serializers.CharField(required=False, allow_blank=True, max_length=100, default='')
 
     def validate_previous_drafts(self, rows):
         if len(rows) > MAX_CONTEXT:
@@ -78,6 +80,8 @@ class QualityDraftInput(serializers.Serializer):
             raise serializers.ValidationError('This draft already exists in the checkpoint.')
         if values.get('requirement_reference') and step != 10:
             raise serializers.ValidationError('Requirement selection is only for requirement reviews.')
+        if values.get('criterion_reference') and step != 11:
+            raise serializers.ValidationError('An evaluation criterion is only for findings.')
         # Case plan: the quote must be in the objective (same check as the plan), and the
         # parent must be an earlier draft of an activity this one depends on.
         quote = values.get('planned_quote', '')
@@ -131,6 +135,12 @@ class SicoQualityDraftOneView(APIView):
             if not chosen:
                 return Response({'detail': 'Select an exact authorized framework requirement.',
                                  'business_records_written': False}, status=400)
+        criterion = None
+        if step == 11 and values.get('criterion_reference'):
+            criterion = next((r for r in rows if r.get('reference') == values['criterion_reference']), None)
+            if not criterion:
+                return Response({'detail': 'The evaluation criterion is not an authorized framework requirement.',
+                                 'business_records_written': False}, status=400)
         prior = []
         context = []
         for row in values.get('previous_drafts', []):
@@ -162,6 +172,7 @@ class SicoQualityDraftOneView(APIView):
                 planned_subject=values.get('planned_subject', ''),
                 planned_quote=values.get('planned_quote', ''),
                 parent_reference=values.get('parent_reference', ''),
+                criterion_requirement=criterion,
             )
         except (AiProviderError, JsonSchemaError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             # No secret provider URLs or sensitive prompts in the response.

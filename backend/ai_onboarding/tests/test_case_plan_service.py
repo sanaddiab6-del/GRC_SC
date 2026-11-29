@@ -244,5 +244,48 @@ class PlanCountTests(unittest.TestCase):
         self.assertEqual([s["parent_reference"] for s in remediation], [s["draft_reference"] for s in findings])
 
 
+class AssignRequirementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        from pathlib import Path
+        from ai_onboarding.pre_assessment_topics import build_candidates
+        lib = Path(__file__).resolve().parents[2] / "library" / "libraries"
+        load = lambda f: build_candidates(yaml.safe_load((lib / f).read_text(encoding="utf-8"))
+                                          ["objects"]["framework"]["requirement_nodes"])
+        cls.iso, cls.ecc = load("iso27001-2022.yaml"), load("ecc-1.yaml")
+
+    def test_masar_weaknesses_get_their_own_requirement(self):
+        expected = {
+            "Customers track shipments through our web portal, which has never had a penetration test.": "A.8.8",
+            ("The warehouse uses handheld scanners connected to the warehouse Wi-Fi, and the Wi-Fi password has "
+             "not been changed since 2021."): "A.5.17",
+            ("Trucks have GPS trackers managed through a fleet app; accounts of drivers who left the company are "
+             "still active in the app."): "A.5.18",
+            "The finance team of 5 people shares one mailbox and one password.": "A.5.16",
+            "We have an IT policy from 2019 that has never been reviewed.": "A.5.1",
+        }
+        for sentence, ref in expected.items():
+            with self.subTest(sentence=sentence[:40]):
+                self.assertEqual(plan._requirement_for(sentence, self.iso, set()), ref)
+
+    def test_a_weakness_without_topic_words_is_searched_as_governance(self):
+        sentence = ("Our IT manager is also responsible for cybersecurity because we have no separate "
+                    "cybersecurity team.")
+        self.assertEqual(plan._requirement_for(sentence, self.ecc, set()), "1-2-1")
+
+    def test_reviews_do_not_repeat_and_findings_share_their_review(self):
+        assets, _ = plan.verify_assets(ZAYTOUNA_MODEL, ZAYTOUNA)
+        result = plan.plan_case(assets, plan.stated_deficiencies(ZAYTOUNA))
+        plan.assign_requirements(result["slots"], self.iso)
+        reviews = [s for s in result["slots"] if s["activity"] == 10]
+        refs = [s["requirement_reference"] for s in reviews]
+        self.assertEqual(len(refs), len(set(refs)))
+        by_quote = {s["quote"]: s["requirement_reference"] for s in reviews}
+        for finding in (s for s in result["slots"] if s["activity"] == 11):
+            if finding["quote"] in by_quote:
+                self.assertEqual(finding["requirement_reference"], by_quote[finding["quote"]])
+
+
 if __name__ == "__main__":
     unittest.main()

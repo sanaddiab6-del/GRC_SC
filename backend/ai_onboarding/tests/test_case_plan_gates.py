@@ -118,6 +118,14 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invented_year'):
             generate(finding_output(self.RIGHT + ' The NAS was installed in 2018 and never replaced.'))
 
+    def test_finding_criterion_is_the_chosen_framework_requirement(self):
+        # Was: model-made criteria such as "72 hours" (Masar, 2026-11-29).
+        criterion = {'reference': 'A.8.13', 'requirement_name': 'Information backup',
+                     'description': 'This control ensures critical information is backed up regularly and securely.'}
+        result = generate(finding_output(self.RIGHT), criterion_requirement=criterion)
+        attrs = {a['field']: a['proposed_value'] for a in result['draft']['proposed_attributes']}
+        self.assertEqual(attrs['evaluation_criterion'], 'A.8.13: Information backup')
+
     def test_new_codes_have_server_hints(self):
         for code in ('invented_year', 'unstated_weakness_as_fact', 'finding_not_the_stated_deficiency'):
             self.assertIn(code, quality.REJECTION_HINTS)

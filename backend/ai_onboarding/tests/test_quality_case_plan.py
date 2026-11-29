@@ -289,6 +289,16 @@ class PlannedEndpointTests(unittest.TestCase):
         self.assertEqual((captured['planned_subject'], captured['planned_quote'], captured['parent_reference']),
                          ('', '', ''))
 
+    def test_finding_criterion_must_be_an_authorized_requirement(self):
+        ok, captured = self.post(activity_number=11, previous_drafts=[], criterion_reference='OFFLINE-REQ')
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertEqual(captured['criterion_requirement']['reference'], 'OFFLINE-REQ')
+        unknown, captured = self.post(activity_number=11, previous_drafts=[], criterion_reference='A.99.99')
+        self.assertEqual(unknown.status_code, 400)
+        self.assertEqual(captured, {})
+        wrong_activity, captured = self.post(criterion_reference='OFFLINE-REQ')
+        self.assertEqual(wrong_activity.status_code, 400)
+
     def test_quote_not_in_the_objective_is_refused(self):
         response, captured = self.post(planned_subject='Firewall', planned_quote='our firewall blocks all traffic')
         self.assertEqual(response.status_code, 400)

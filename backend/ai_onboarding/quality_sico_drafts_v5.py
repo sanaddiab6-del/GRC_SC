@@ -526,7 +526,8 @@ def _subject_named(subject, text):
 
 
 def generate_quality_draft(selection, *, organization,framework,objective,phase,draft_index,prior_drafts,case_context, authorized_requirements=(), chosen_requirement=None, rejection_feedback=(), focus_attempt=0,
-                           planned_subject=None, planned_quote=None, parent_reference=None):
+                           planned_subject=None, planned_quote=None, parent_reference=None,
+                           criterion_requirement=None):
     if type(phase) is not int or not 0<=phase<16 or type(draft_index) is not int or not 1<=draft_index<=12:
         raise ValueError('invalid_phase_or_draft')
     planned_subject = str(planned_subject or '').strip()[:PLANNED_SUBJECT_MAX_CHARS]
@@ -639,6 +640,11 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         prompt_payload['weaknesses_the_text_states_for_this_subject'] = own_weaknesses
         if planned_subject:
             prompt_payload['title_must_start_with'] = subject_title(prefix, planned_subject, '') + ' — '
+    if code == 'audit_findings' and criterion_requirement:
+        prompt_payload['evaluation_criterion_from_framework'] = {
+            'reference': criterion_requirement.get('reference'),
+            'requirement_name': str(criterion_requirement.get('requirement_name') or '')[:120],
+            'description': str(criterion_requirement.get('description') or '')[:300]}
     output = selection.provider.generate_structured(
         capability=CAPABILITY_GRC_CAPABILITY_SELECTION,
         model=selection.config.model,
@@ -711,6 +717,14 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             for a in d['attributes']:
                 if a['field'] == 'observed_condition_pending':
                     a['proposed_value'] = f'Stated in the objective: "{planned_quote}"'[:PLANNED_QUOTE_MAX_CHARS]
+    if code == 'audit_findings' and criterion_requirement:
+        # The evaluation criterion is the framework requirement chosen by the code, never a
+        # number the model made up ("72 hours").
+        label = str(criterion_requirement.get('requirement_name') or '').strip() or \
+            str(criterion_requirement.get('description') or '').strip()
+        for a in d['attributes']:
+            if a['field'] == 'evaluation_criterion':
+                a['proposed_value'] = f"{criterion_requirement.get('reference')}: {label}"[:300]
     ref=f'draft-{phase+1:02d}-{draft_index:02d}'
     result = {
       'activity_number':phase+1,'activity_code':code,'activity_name':name,

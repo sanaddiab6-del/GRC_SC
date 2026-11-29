@@ -154,7 +154,8 @@ export const actions = {
             // Case plan (optional): the backend verifies the quote and the parent again.
             planned_subject: String(form.get('planned_subject') ?? '').trim().slice(0, 120),
             planned_quote: String(form.get('planned_quote') ?? '').trim().slice(0, 600),
-            parent_reference: String(form.get('parent_reference') ?? '').trim()
+            parent_reference: String(form.get('parent_reference') ?? '').trim(),
+            criterion_reference: String(form.get('criterion_reference') ?? '').trim().slice(0, 100)
         };
         if (payload.parent_reference && !CASE_PLAN_REF.test(payload.parent_reference)) {
             return fail(400, { case_draft_error: 'Invalid planned parent draft.' });
@@ -797,7 +798,9 @@ function casePlanFrom(data: Record<string, any>): Record<string, unknown> | null
         draft_reference: String(s?.draft_reference ?? ''),
         subject: s?.subject ? String(s.subject).slice(0, 120) : null,
         quote: s?.quote ? String(s.quote).slice(0, 600) : null,
-        parent_reference: s?.parent_reference ? String(s.parent_reference) : null
+        parent_reference: s?.parent_reference ? String(s.parent_reference) : null,
+        // The framework requirement chosen by the backend search (reviews and finding criteria).
+        requirement_reference: s?.requirement_reference ? String(s.requirement_reference).slice(0, 100) : null
     }));
     const valid = slots.every((s: any) => Number.isInteger(s.activity) && s.activity >= 4 && s.activity <= 16 &&
         Number.isInteger(s.index) && s.index >= 1 && s.index <= 12 &&

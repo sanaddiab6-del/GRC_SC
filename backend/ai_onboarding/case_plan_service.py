@@ -17,7 +17,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from .pre_assessment_service import normalize_text, verify_quote
-from .pre_assessment_topics import is_uncertain, states_deficiency
+from .pre_assessment_topics import (
+    RequirementCandidate,
+    is_uncertain,
+    missing_anchors,
+    shortlist_requirements,
+    states_deficiency,
+    topics_for_text,
+)
 from .sico_ai_case_draft_views import DRAFT_ACTIVITIES
 
 # Activity numbers on SICO AI Next (1-3 are source-backed scaffolds, not AI drafts).
@@ -302,3 +309,50 @@ def plan_case(assets: list[VerifiedAsset], deficiencies: list[str]) -> dict[str,
         "slots": slots,
         "limits": {"assets": MAX_ASSETS, "findings": MAX_FINDINGS, "total": MAX_TOTAL_DRAFTS},
     }
+
+
+# --------------------------------------------------------------------------- requirements
+
+def _requirement_for(text: str, candidates: list[RequirementCandidate], used: set[str]) -> str | None:
+    """The framework requirement the text is about, by the Pre-Assessment search (code only)."""
+    # A weakness with no topic word ("the IT manager is also responsible for cybersecurity")
+    # is searched as governance: the review is never left to the old rotation (4.1, 4.2...).
+    topics = topics_for_text(text or "") or ("governance_policy",)
+    # Same subject rule as the Pre-Assessment anchor: a requirement about something the
+    # sentence does not show (access rights for "an IT policy never reviewed") is skipped.
+    short = [c for c in shortlist_requirements(candidates, topics, text)
+             if c.ref_id and not missing_anchors(c.subject, "", text)]
+    for candidate in short:
+        if candidate.ref_id not in used:
+            return candidate.ref_id
+    return short[0].ref_id if short else None
+
+
+def assign_requirements(slots: list[dict[str, Any]], candidates: list[RequirementCandidate]) -> None:
+    """Pick the requirement of each requirement review (activity 10) and the evaluation
+    criterion of each finding (activity 11) from the user's readable requirements.
+
+    Was: the page took the framework's first requirements in turn (4.1, 4.2, 4.3) whatever the
+    weakness. A review and the finding of the same weakness get the same requirement. A
+    review with no weakness sentence uses the first asset's sentence. Nothing is invented: a
+    slot with no match keeps no reference.
+    """
+    used: set[str] = set()
+    by_quote: dict[str, str] = {}
+    first_asset_quote = next((s["quote"] for s in slots if s["activity"] == ASSETS and s.get("quote")), None)
+    for slot in slots:
+        if slot["activity"] != REQUIREMENT_REVIEWS:
+            continue
+        text = slot.get("quote") or first_asset_quote
+        ref = _requirement_for(text, candidates, used) if text else None
+        slot["requirement_reference"] = ref
+        if ref:
+            used.add(ref)
+            if slot.get("quote"):
+                by_quote[slot["quote"]] = ref
+    for slot in slots:
+        if slot["activity"] != FINDINGS:
+            continue
+        quote = slot.get("quote")
+        slot["requirement_reference"] = by_quote.get(quote) or (_requirement_for(quote, candidates, set())
+                                                                if quote else None)

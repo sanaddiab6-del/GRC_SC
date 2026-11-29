@@ -8,7 +8,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pathlib import Path
+
+import yaml
 from rest_framework.test import APIRequestFactory, force_authenticate
+
+from ai_onboarding.pre_assessment_topics import build_candidates
 
 from ai_onboarding import case_plan_views as views
 from ai_onboarding import pre_assessment_views
@@ -18,6 +23,9 @@ from ai_onboarding.tests.test_case_plan_service import ZAYTOUNA, ZAYTOUNA_MODEL
 USER = SimpleNamespace(pk="u1", is_active=True, is_authenticated=True)
 FRAMEWORK = SimpleNamespace(id="22222222-2222-2222-2222-222222222222",
                             name="International standard ISO/IEC 27001:2022")
+LIBRARIES = Path(__file__).resolve().parents[2] / "library" / "libraries"
+ISO_CANDIDATES = build_candidates(yaml.safe_load(
+    (LIBRARIES / "iso27001-2022.yaml").read_text(encoding="utf-8"))["objects"]["framework"]["requirement_nodes"])
 CONFIG = SimpleNamespace(model="qwen3:4b-instruct", timeout_seconds=600, max_output_tokens=2000)
 
 
@@ -42,9 +50,10 @@ def _post(data, user=USER):
 
 class CasePlanEndpointTests(unittest.TestCase):
     def setUp(self):
-        p = patch.object(views, "readable_framework", lambda user, fid: FRAMEWORK)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (patch.object(views, "readable_framework", lambda user, fid: FRAMEWORK),
+                  patch.object(views, "load_authorized_candidates", lambda user, fw: ISO_CANDIDATES)):
+            p.start()
+            self.addCleanup(p.stop)
 
     def use_provider(self, provider):
         p = patch.object(views, "provider_selection", lambda: SimpleNamespace(provider=provider, config=CONFIG))
@@ -67,6 +76,18 @@ class CasePlanEndpointTests(unittest.TestCase):
         self.assertEqual(reply.data["total_drafts"], 40)
         self.assertEqual(len(reply.data["stated_deficiencies"]), 4)
         self.assertEqual(reply.data["model"], "qwen3:4b-instruct")
+
+    def test_reviews_and_finding_criteria_come_from_the_search_not_the_order(self):
+        # Was: 4.1, 4.2, 4.3 in turn whatever the weakness (Masar, 2026-11-29).
+        self.use_provider(FakeProvider({"assets": ZAYTOUNA_MODEL}))
+        slots = _post(self.body()).data["slots"]
+        reviews = {s["quote"]: s["requirement_reference"] for s in slots if s["activity"] == 10}
+        self.assertEqual(reviews["We do not have a written information security policy."], "A.5.1")
+        self.assertEqual(reviews["We have never done a risk assessment."], "6.1.2")
+        self.assertFalse({"4.1", "4.2", "4.3"} & set(reviews.values()))
+        for finding in (s for s in slots if s["activity"] == 11):
+            if finding["quote"] in reviews:
+                self.assertEqual(finding["requirement_reference"], reviews[finding["quote"]])
 
     def test_full_objective_reaches_the_model(self):
         long_objective = ZAYTOUNA + " " + ("We also run a small reception desk with a shared printer. " * 40)

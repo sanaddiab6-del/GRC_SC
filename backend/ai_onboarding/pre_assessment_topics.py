@@ -75,7 +75,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "router*", "network diagram*", "data flow*", "network",
     ),
     "vulnerability_patching": (
-        "vulnerabilit*", "patch*", "security update*", "scan*", "penetration test*", "asv",
+        "vulnerabilit*", "patch*", "security update*", "scan", "scans", "scanning", "scanned", "penetration test*", "asv",
         "malware", "anti-malware",
     ),
     "secure_configuration": (
@@ -540,7 +540,7 @@ ANCHOR_CONCEPTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "privileged": (("privileged", "administrator*"), ("admin*", "privileged", "root", "superuser*")),
     "vulnerabilities": (
         ("vulnerabilit*", "patch*", "penetration test*"),
-        ("vulnerab*", "patch*", "update*", "pentest*", "penetration", "scan*", "outdated", "unsupported"),
+        ("vulnerab*", "patch*", "update*", "pentest*", "penetration", "scan", "scans", "scanning", "scanned", "outdated", "unsupported"),
     ),
     "incidents": (("incident*", "breach*"), ("incident*", "breach*", "attack*", "hack*", "compromise*")),
     "mobile_media": (

@@ -65,7 +65,7 @@
     // objective (assets with verified quotes, stated deficiencies). Without a plan (older
     // checkpoints, or the plan could not be read) the page makes one draft per activity.
     type PlanSlot = { activity: number; index: number; draft_reference: string; subject: string | null;
-        quote: string | null; parent_reference: string | null };
+        quote: string | null; parent_reference: string | null; requirement_reference: string | null };
     type CasePlan = { counts: Record<string, number>; total: number; slots: PlanSlot[];
         assets: { name: string; quote: string }[] };
     let casePlan = $state<CasePlan | null>(null);
@@ -84,7 +84,8 @@
             activity: Number(s?.activity), index: Number(s?.index), draft_reference: String(s?.draft_reference ?? ''),
             subject: s?.subject ? String(s.subject).slice(0, 120) : null,
             quote: s?.quote ? String(s.quote).slice(0, 600) : null,
-            parent_reference: s?.parent_reference ? String(s.parent_reference) : null
+            parent_reference: s?.parent_reference ? String(s.parent_reference) : null,
+            requirement_reference: s?.requirement_reference ? String(s.requirement_reference).slice(0, 100) : null
         }));
         const ok = slots.every((s) => Number.isInteger(s.activity) && s.activity >= 4 && s.activity <= 16 &&
             Number.isInteger(s.index) && s.index >= 1 && s.index <= 12 &&
@@ -534,7 +535,12 @@
                 }
                 // Only a source-backed SICO reference is selected; the backend
                 // independently rechecks authorization before using it.
-                const chosenRef = slot.step === 10 ? String(authorizedSourceRows[(slot.index - 1) % authorizedSourceRows.length]?.reference ?? '') : '';
+                // A planned review uses the requirement the backend search chose for its weakness;
+                // without a plan, the framework's requirements in turn (unchanged).
+                const plannedRef = slot.plan?.requirement_reference ?? '';
+                const chosenRef = slot.step === 10
+                    ? (plannedRef || String(authorizedSourceRows[(slot.index - 1) % authorizedSourceRows.length]?.reference ?? ''))
+                    : '';
                 const key = slotAttemptKey(slot.step, slot.index);
                 // Only one model request per activity slot per run. A rejected
                 // response is visible immediately; Resume rotates the focus.
@@ -553,7 +559,8 @@
                         previous_rejection: JSON.stringify(lastRejectionBySlot[key] ?? null),
                         planned_subject: slot.plan?.subject ?? '',
                         planned_quote: slot.plan?.quote ?? '',
-                        parent_reference: parentRef
+                        parent_reference: parentRef,
+                        criterion_reference: slot.step === 11 ? plannedRef : ''
                     });
                     const item = (response.data as Record<string, any>)?.quality_draft_one;
                     if (!item || item.quality_contract_checked !== true || item.business_records_written !== false ||
