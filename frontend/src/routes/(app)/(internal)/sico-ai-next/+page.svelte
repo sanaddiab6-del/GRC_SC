@@ -560,7 +560,8 @@
                         planned_subject: slot.plan?.subject ?? '',
                         planned_quote: slot.plan?.quote ?? '',
                         parent_reference: parentRef,
-                        criterion_reference: slot.step === 11 ? plannedRef : ''
+                        criterion_reference: slot.step === 11 ? plannedRef : '',
+                        in_case_plan: slot.plan ? 'true' : ''
                     });
                     const item = (response.data as Record<string, any>)?.quality_draft_one;
                     if (!item || item.quality_contract_checked !== true || item.business_records_written !== false ||

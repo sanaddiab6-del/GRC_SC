@@ -90,6 +90,35 @@ def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, 
     return flagged
 
 
+# Words common to many weaknesses or to GRC writing: never a sign of another subject.
+_GENERIC = frozenset("""
+    security information cybersecurity company customers customer staff employees employee people system
+    systems access accounts account office server servers management manager policy policies review reviewed
+    training awareness password passwords never changed active every night shared share shares data network
+    business service services users user team teams process controls control evidence report records record
+    application applications device devices backup backups
+""".split())
+
+
+def leaked_terms(texts: Iterable[str], own_texts: Iterable[str], other_weaknesses: Iterable[str]) -> list[str]:
+    """Distinctive words of another subject's weakness ("penetration", "portal", "mailbox") in a
+    draft about something else: words of 5+ letters found in exactly one other weakness sentence,
+    in none of the draft's own sentences, and not generic."""
+    own = set()
+    for t in own_texts:
+        own |= {w for w in _WORD.findall(str(t or "").casefold())}
+    counts: dict[str, int] = {}
+    for sentence in other_weaknesses:
+        for w in set(_WORD.findall(str(sentence or "").casefold())):
+            counts[w] = counts.get(w, 0) + 1
+    distinctive = {w for w, n in counts.items()
+                   if n == 1 and len(w) >= 5 and w not in own and w not in _GENERIC and w not in _STOP}
+    found = set()
+    for t in texts:
+        found |= {w for w in _WORD.findall(str(t or "").casefold()) if w in distinctive}
+    return sorted(found)
+
+
 def shares_the_stated_weakness(text: str, quote: str, minimum: int = 2) -> bool:
     """A finding or remediation names at least `minimum` meaningful words of its weakness."""
     return len(_stems(text) & _stems(quote)) >= minimum

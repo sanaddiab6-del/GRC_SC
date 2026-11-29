@@ -155,7 +155,8 @@ export const actions = {
             planned_subject: String(form.get('planned_subject') ?? '').trim().slice(0, 120),
             planned_quote: String(form.get('planned_quote') ?? '').trim().slice(0, 600),
             parent_reference: String(form.get('parent_reference') ?? '').trim(),
-            criterion_reference: String(form.get('criterion_reference') ?? '').trim().slice(0, 100)
+            criterion_reference: String(form.get('criterion_reference') ?? '').trim().slice(0, 100),
+            in_case_plan: form.get('in_case_plan') === 'true'
         };
         if (payload.parent_reference && !CASE_PLAN_REF.test(payload.parent_reference)) {
             return fail(400, { case_draft_error: 'Invalid planned parent draft.' });

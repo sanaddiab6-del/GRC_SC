@@ -131,5 +131,82 @@ class GeneratorTests(unittest.TestCase):
             self.assertIn(code, quality.REJECTION_HINTS)
 
 
+class LeakTests(unittest.TestCase):
+    def test_words_of_another_subjects_weakness_are_a_leak(self):
+        # Masar 08-02: the Wi-Fi policy spoke of "untested interfaces" taken from the portal.
+        text = "The warehouse Wi-Fi policy also covers the web portal and its penetration test."
+        self.assertEqual(gates.leaked_terms([text], [WIFI], [PORTAL, DRIVERS]), ["penetration", "portal"])
+
+    def test_generic_and_own_words_are_not_a_leak(self):
+        text = "Staff training on the Wi-Fi password policy; the password is changed every quarter."
+        self.assertEqual(gates.leaked_terms([text], [WIFI], [PORTAL, DRIVERS, NAS]), [])
+
+
+def control(ref, subject):
+    return {'draft_reference': ref, 'record_type': 'AppliedControl',
+            'title': f'Applied control: {subject} \u2014 proposed safeguard', 'content': 'Accepted control.'}
+
+
+def policy_output(links):
+    return {
+        'title': 'Policy: Fleet app account removal for drivers who leave',
+        'content': ('The fleet app policy states that accounts of drivers who left the company must be disabled on '
+                    'the last working day. The owner shall review the list of app accounts each month and record it.'),
+        'attributes': {
+            'policy_scope': 'Proposed: all fleet app accounts used by drivers.',
+            'mandatory_requirements': 'Accounts of drivers who leave must be disabled on their last day.',
+            'owner_role': 'Proposed fleet operations manager; to confirm.',
+            'approval_role': 'Proposed general manager; to confirm.',
+        },
+        'evidence_request': 'Request the list of fleet app accounts and the list of drivers who left this year.',
+        'verification_question': 'Which fleet app accounts belong to drivers who no longer work for the company?',
+        'related_draft_references': links,
+    }
+
+
+class IsolationTests(unittest.TestCase):
+    CONTEXT = [control('draft-07-01', 'Web portal'), control('draft-07-02', 'Fleet app'),
+               control('draft-07-03', 'Warehouse Wi-Fi')]
+
+    def test_policy_links_only_controls_of_its_own_weakness(self):
+        captured = {}
+
+        class Capture(FakeProvider):
+            def generate_structured(self, **kwargs):
+                captured.update(kwargs)
+                return super().generate_structured(**kwargs)
+
+        sel = SimpleNamespace(provider=Capture(policy_output(['draft-07-02'])), config=SimpleNamespace(
+            model='offline', timeout_seconds=60, max_output_tokens=1200))
+        result = quality.generate_quality_draft(
+            sel, organization='Masar Logistics', framework='ISO/IEC 27001:2022', objective=MASAR, phase=7,
+            draft_index=1, prior_drafts=[], case_context=self.CONTEXT, planned_quote=DRIVERS)
+        self.assertEqual(captured['json_schema']['properties']['related_draft_references']['items']['enum'],
+                         ['draft-07-02'])
+        self.assertEqual(result['draft']['related_draft_references'], ['draft-07-02'])
+
+    def test_planned_report_links_nothing(self):
+        report = {
+            'title': 'Management report: Masar Logistics pre-assessment outline',
+            'content': ('This report outline lists the stated weaknesses, the proposed controls and the decisions '
+                        'management is asked to take. All metrics are unknown until evidence is reviewed by the owner.'),
+            'attributes': {'report_audience': 'Proposed: general manager and IT lead.',
+                           'sections_and_metrics': 'Scope, weaknesses, proposed actions; metrics unknown.',
+                           'evidence_limitations': 'No evidence reviewed yet; every item needs confirmation.',
+                           'decisions_requested': 'Approve the proposed remediation order.'},
+            'evidence_request': 'Request the owners of each proposed action to confirm scope and dates.',
+            'verification_question': 'Which proposed actions has management accepted, and who owns each one?',
+            'related_draft_references': [],
+        }
+        sel = SimpleNamespace(provider=FakeProvider(report), config=SimpleNamespace(
+            model='offline', timeout_seconds=60, max_output_tokens=1200))
+        result = quality.generate_quality_draft(
+            sel, organization='Masar Logistics', framework='ISO/IEC 27001:2022', objective=MASAR, phase=15,
+            draft_index=1, prior_drafts=[], case_context=[{'draft_reference': 'draft-11-03', 'record_type': 'Finding',
+                                                            'title': 'Potential finding: drivers', 'content': 'x'}],
+            in_case_plan=True)
+        self.assertEqual(result['draft']['related_draft_references'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

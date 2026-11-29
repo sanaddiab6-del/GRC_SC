@@ -16,7 +16,9 @@ from jsonschema import Draft202012Validator
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
-from ai_onboarding.case_plan_gates import invented_years, shares_the_stated_weakness, unstated_weaknesses
+from ai_onboarding.case_plan_gates import (
+    invented_years, leaked_terms, shares_the_stated_weakness, unstated_weaknesses,
+)
 from ai_onboarding.pre_assessment_topics import states_deficiency
 
 # Prefix, required type-specific fields, concrete drafting instructions.
@@ -337,6 +339,8 @@ REJECTION_HINTS = {
                                   'weaknesses_the_text_states_for_this_subject; write anything else as a condition to confirm.'),
     'finding_not_the_stated_deficiency': ('The finding or task was not about the weakness in objective_quote_VERIFIED. '
                                           'Use that weakness only, in its own words.'),
+    'cross_subject_leak': ('The draft used words from a weakness of another subject. Write only about '
+                           'planned_subject_from_objective and objective_quote_VERIFIED.'),
 }
 _SCHEMA_RULES = {'type', 'required', 'minLength', 'maxLength', 'pattern', 'enum',
                  'minItems', 'maxItems', 'additionalProperties'}
@@ -518,6 +522,16 @@ def subject_title(prefix, subject, title):
     return f'{head} — {cut}' if cut else head[:TITLE_MAX_CHARS]
 
 
+def _title_subject_named(title, text):
+    """The subject a planned title starts with ("Applied control: Fleet app — ...") is named in
+    the text. A title without a subject names nothing."""
+    head = str(title).split(':', 1)[-1]
+    if ' — ' not in head:
+        return False
+    subject = head.split(' — ', 1)[0].strip()
+    return bool(subject) and name_in_text(subject, text)
+
+
 def _subject_named(subject, text):
     """At least one meaningful word of the planned subject is in the text (plural or not)."""
     words = lambda s: re.findall(r'[a-z0-9]+', str(s).casefold())
@@ -527,13 +541,15 @@ def _subject_named(subject, text):
 
 def generate_quality_draft(selection, *, organization,framework,objective,phase,draft_index,prior_drafts,case_context, authorized_requirements=(), chosen_requirement=None, rejection_feedback=(), focus_attempt=0,
                            planned_subject=None, planned_quote=None, parent_reference=None,
-                           criterion_requirement=None):
+                           criterion_requirement=None, in_case_plan=False):
     if type(phase) is not int or not 0<=phase<16 or type(draft_index) is not int or not 1<=draft_index<=12:
         raise ValueError('invalid_phase_or_draft')
     planned_subject = str(planned_subject or '').strip()[:PLANNED_SUBJECT_MAX_CHARS]
     planned_quote = str(planned_quote or '').strip()[:PLANNED_QUOTE_MAX_CHARS]
     parent_reference = str(parent_reference or '').strip()
-    planned = bool(planned_subject or planned_quote or parent_reference)
+    # in_case_plan: a draft of a planned case with no subject, quote or parent (human review,
+    # report); it follows the planned rules too, so it cannot link drafts at random.
+    planned = bool(planned_subject or planned_quote or parent_reference or in_case_plan)
     if type(focus_attempt) is not int or not 0 <= focus_attempt <= 100:
         raise ValueError('invalid_focus_attempt')
     if selection.provider is None:
@@ -568,6 +584,13 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         if parent is None or int(parent_reference[6:8]) not in dependencies:
             raise ValueError('planned_parent_not_available')
         allowed_context = [parent]
+    elif planned:
+        # No parent: a policy, review or finding may link only drafts about a subject its own
+        # weakness sentence names; a human review or report links nothing (Masar, 2026-11-29:
+        # the drivers' policy was linked to portal and Wi-Fi controls, the report to the
+        # drivers' finding).
+        allowed_context = [d for d in case_context if int(d['draft_reference'][6:8]) in dependencies
+                           and planned_quote and _title_subject_named(d.get('title', ''), planned_quote)][-10:]
     if code == 'threats' and not any(d.get('record_type') == 'Asset' for d in allowed_context):
         raise ValueError('threat_requires_candidate_asset')
     # Restrict model links to the exact candidate references from the checkpoint.
@@ -712,6 +735,10 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             raise ValueError('finding_not_the_stated_deficiency')
         if unstated_weaknesses(texts, stated, hedge_excuses=not is_finding):
             raise ValueError('unstated_weakness_as_fact')
+        own_texts = stated + [planned_quote, planned_subject]
+        others = [s for s in stated_deficiencies(objective) if s not in own_texts]
+        if leaked_terms(texts, own_texts, others):
+            raise ValueError('cross_subject_leak')
         if code == 'audit_findings' and planned_quote:
             # The observed condition is the objective's own sentence, written by the code.
             for a in d['attributes']:

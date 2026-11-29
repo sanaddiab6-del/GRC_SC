@@ -60,6 +60,8 @@ class QualityDraftInput(serializers.Serializer):
     parent_reference = serializers.CharField(required=False, allow_blank=True, max_length=12, default='')
     # Finding (activity 11): the framework requirement that is its evaluation criterion.
     criterion_reference = serializers.CharField(required=False, allow_blank=True, max_length=100, default='')
+    # A draft of a planned case that has no subject, quote or parent (human review, report).
+    in_case_plan = serializers.BooleanField(required=False, default=False)
 
     def validate_previous_drafts(self, rows):
         if len(rows) > MAX_CONTEXT:
@@ -173,6 +175,7 @@ class SicoQualityDraftOneView(APIView):
                 planned_quote=values.get('planned_quote', ''),
                 parent_reference=values.get('parent_reference', ''),
                 criterion_requirement=criterion,
+                in_case_plan=values.get('in_case_plan', False),
             )
         except (AiProviderError, JsonSchemaError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             # No secret provider URLs or sensitive prompts in the response.
