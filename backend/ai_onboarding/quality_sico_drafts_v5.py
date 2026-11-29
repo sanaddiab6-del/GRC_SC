@@ -16,6 +16,8 @@ from jsonschema import Draft202012Validator
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
+from ai_onboarding.case_plan_gates import invented_years, shares_the_stated_weakness, unstated_weaknesses
+from ai_onboarding.pre_assessment_topics import states_deficiency
 
 # Prefix, required type-specific fields, concrete drafting instructions.
 CONTRACTS = {
@@ -330,6 +332,11 @@ REJECTION_HINTS = {
     'planned_parent_not_linked': 'related_draft_references must contain the mandatory_parent_reference.',
     'borrowed_deficiency': ('The draft gave this subject a weakness the text states about another asset or person. '
                             'Write a hypothesis typical for this kind of asset, with no weakness from elsewhere.'),
+    'invented_year': 'The draft used a year that objective_quote_VERIFIED does not contain. Do not write years or dates.',
+    'unstated_weakness_as_fact': ('The draft stated a weakness as a fact that the text does not state. Use only '
+                                  'weaknesses_the_text_states_for_this_subject; write anything else as a condition to confirm.'),
+    'finding_not_the_stated_deficiency': ('The finding or task was not about the weakness in objective_quote_VERIFIED. '
+                                          'Use that weakness only, in its own words.'),
 }
 _SCHEMA_RULES = {'type', 'required', 'minLength', 'maxLength', 'pattern', 'enum',
                  'minItems', 'maxItems', 'additionalProperties'}
@@ -687,6 +694,23 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             texts += [a['proposed_value'] for a in d['attributes']]
             if any(BORROWED_WEAKNESS.search(str(t)) for t in texts):
                 raise ValueError('borrowed_deficiency')
+    if planned:
+        # The AI does not invent (planned drafts only).
+        texts = [model_title, d['content'], d.get('evidence_request', ''), d.get('verification_question', '')]
+        texts += [a['proposed_value'] for a in d['attributes']]
+        stated = own_weaknesses + ([planned_quote] if planned_quote and states_deficiency(planned_quote) else [])
+        if invented_years(texts, stated + [planned_quote]):
+            raise ValueError('invented_year')
+        is_finding = code in ('audit_findings', 'remediation') and bool(planned_quote)
+        if is_finding and not shares_the_stated_weakness(model_title + ' ' + d['content'], planned_quote):
+            raise ValueError('finding_not_the_stated_deficiency')
+        if unstated_weaknesses(texts, stated, hedge_excuses=not is_finding):
+            raise ValueError('unstated_weakness_as_fact')
+        if code == 'audit_findings' and planned_quote:
+            # The observed condition is the objective's own sentence, written by the code.
+            for a in d['attributes']:
+                if a['field'] == 'observed_condition_pending':
+                    a['proposed_value'] = f'Stated in the objective: "{planned_quote}"'[:PLANNED_QUOTE_MAX_CHARS]
     ref=f'draft-{phase+1:02d}-{draft_index:02d}'
     result = {
       'activity_number':phase+1,'activity_code':code,'activity_name':name,
