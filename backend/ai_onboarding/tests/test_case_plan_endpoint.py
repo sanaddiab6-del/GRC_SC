@@ -73,7 +73,7 @@ class CasePlanEndpointTests(unittest.TestCase):
         self.assertEqual(len(reply.data["assets"]), 6)
         self.assertEqual(reply.data["activity_counts"]["4"], 6)
         self.assertEqual(reply.data["activity_counts"]["11"], 4)
-        self.assertEqual(reply.data["total_drafts"], 40)
+        self.assertEqual(reply.data["total_drafts"], 38)  # budget (a): chain 4, policies/tests/residual 1
         self.assertEqual(len(reply.data["stated_deficiencies"]), 4)
         self.assertEqual(reply.data["model"], "qwen3:4b-instruct")
 

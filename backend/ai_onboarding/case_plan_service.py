@@ -118,10 +118,18 @@ def _name_stems(name: str) -> set[str]:
     return {_stem(w) for w in _words(name) if len(w) >= 3 and w not in _STOPWORDS}
 
 
+def _compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", normalize_text(text).casefold())
+
+
 def name_in_text(name: str, text: str) -> bool:
-    """At least one meaningful word of the name appears in the text (plural or not)."""
+    """At least one meaningful word of the name appears in the text (plural or not). Short
+    names written with a hyphen ("Wi-Fi") are compared without spaces and hyphens."""
     stems = _name_stems(name)
-    return bool(stems & {_stem(w) for w in _words(text)})
+    if stems & {_stem(w) for w in _words(text)}:
+        return True
+    compact = _compact(name)
+    return len(compact) >= 4 and compact in _compact(text)
 
 
 def is_not_an_asset(name: str) -> bool:
@@ -214,16 +222,46 @@ def verify_assets(raw_assets: Any, objective: str) -> tuple[list[VerifiedAsset],
         candidates.append((position if position >= 0 else len(text), name, asset_type,
                            verified.quote, verified.sentence))
 
-    kept: list[VerifiedAsset] = []
+    unique: list[tuple[int, str, str, str, str]] = []
     for position, name, asset_type, quote, sentence in sorted(candidates, key=lambda c: c[0]):
-        if any(_same_asset(a, name, asset_type) for a in kept):
+        if any(_same_asset(VerifiedAsset(0, n, t, q, se, p), name, asset_type) for p, n, t, q, se in unique):
             dropped.append({"reason": "duplicate_asset", "name": name})
+            continue
+        unique.append((position, name, asset_type, quote, sentence))
+    # A password is part of the asset it opens: "Wi-Fi password" belongs to "warehouse Wi-Fi"
+    # (Masar, 2026-11-29: it took a chain from assets with their own weaknesses).
+    names = [n for _p, n, _t, _q, _s in unique]
+    kept: list[VerifiedAsset] = []
+    for position, name, asset_type, quote, sentence in unique:
+        if _credential_of(name, [n for n in names if n != name]):
+            dropped.append({"reason": "part_of_asset", "name": name})
             continue
         if len(kept) >= MAX_ASSETS:
             dropped.append({"reason": "over_asset_limit", "name": name})
             continue
         kept.append(VerifiedAsset(len(kept) + 1, name, asset_type, quote, sentence, position))
     return kept, dropped
+
+
+_CREDENTIAL_WORDS = frozenset({"password", "passwords", "passphrase", "passphrases", "credential", "credentials",
+                               "login", "logins", "pin", "pins"})
+
+
+def _credential_of(name: str, others: list[str]) -> bool:
+    """The name is a credential ("Wi-Fi password") of another listed asset ("warehouse Wi-Fi")."""
+    words = _words(name)
+    if not any(w in _CREDENTIAL_WORDS for w in words):
+        return False
+    base = "".join(w for w in words if w not in _CREDENTIAL_WORDS and w not in _STOPWORDS)
+    if len(base) < 3:
+        return False
+    for other in others:
+        other_words = _words(other)
+        if any(w in _CREDENTIAL_WORDS for w in other_words):
+            continue
+        if base in "".join(other_words):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- deficiencies
@@ -239,23 +277,39 @@ def stated_deficiencies(objective: str) -> list[str]:
 
 # --------------------------------------------------------------------------- counts
 
-def _counts(assets: int, width: int, deficiencies: int) -> dict[int, int]:
+def _counts(assets: int, width: int, deficiencies: int, trimmed: bool = False) -> dict[int, int]:
+    """trimmed: over the total limit, policies, control tests and residual reviews go to one
+    each before the chain is shortened (budget option (a), user, 2026-11-29)."""
     findings = min(MAX_FINDINGS, deficiencies)
     return {
         ASSETS: assets,
         THREATS: width,  # one per asset in the chain
         RISKS: width,  # one per threat
         CONTROLS: width,  # one per risk
-        POLICIES: min(MAX_POLICIES, max(1, deficiencies)),
+        POLICIES: 1 if trimmed else min(MAX_POLICIES, max(1, deficiencies)),
         EVIDENCE: width,  # one per control
         REQUIREMENT_REVIEWS: min(MAX_REQUIREMENT_REVIEWS, max(1, deficiencies)),
         FINDINGS: findings,  # only what the objective states as missing
         REMEDIATION: findings,  # one per finding
-        EFFECTIVENESS: min(MAX_EFFECTIVENESS, width),
+        EFFECTIVENESS: min(1 if trimmed else MAX_EFFECTIVENESS, width),
         HUMAN_REVIEW: 1,
-        RESIDUAL: min(MAX_RESIDUAL, width),
+        RESIDUAL: min(1 if trimmed else MAX_RESIDUAL, width),
         REPORTS: 1,
     }
+
+
+def _chain_order(assets: list[VerifiedAsset], deficiencies: list[str]) -> list[VerifiedAsset]:
+    """Assets that own a stated weakness first: one per weakness sentence in order (the asset
+    named in it, first mentioned), then the other owners, then the rest by mention."""
+    by_position = sorted(assets, key=lambda a: a.position)
+    order: list[VerifiedAsset] = []
+    for sentence in deficiencies:
+        owner = next((a for a in by_position if a not in order and name_in_text(a.name, sentence)), None)
+        if owner is not None:
+            order.append(owner)
+    order += [a for a in by_position if a not in order and any(name_in_text(a.name, s) for s in deficiencies)]
+    order += [a for a in by_position if a not in order]
+    return order
 
 
 def _ref(activity: int, index: int) -> str:
@@ -266,15 +320,20 @@ def plan_case(assets: list[VerifiedAsset], deficiencies: list[str]) -> dict[str,
     """Draft count per activity, and one slot per draft with its subject and parent.
 
     Every verified asset is listed. The chain (threat -> risk -> control -> evidence) runs
-    for as many assets as the total limit allows, assets named in a deficiency sentence
-    first, then in order of mention.
+    for as many assets as the total limit allows, assets that own a stated weakness first
+    (one per weakness sentence), then in order of mention. Over the limit, policies, control
+    tests and residual reviews go to one each before the chain is shortened.
     """
-    deficiency_set = set(deficiencies)
-    chain_order = sorted(assets, key=lambda a: (a.sentence not in deficiency_set, a.position))
+    chain_order = _chain_order(assets, deficiencies)
     width = len(assets)
-    while width > 0 and sum(_counts(len(assets), width, len(deficiencies)).values()) > MAX_TOTAL_DRAFTS:
+
+    def total(w: int, t: bool) -> int:
+        return sum(_counts(len(assets), w, len(deficiencies), t).values())
+
+    trimmed = total(width, False) > MAX_TOTAL_DRAFTS
+    while width > 0 and total(width, trimmed) > MAX_TOTAL_DRAFTS:
         width -= 1
-    counts = _counts(len(assets), width, len(deficiencies))
+    counts = _counts(len(assets), width, len(deficiencies), trimmed)
 
     slots: list[dict[str, Any]] = []
 

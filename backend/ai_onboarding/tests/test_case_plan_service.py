@@ -176,7 +176,8 @@ class PlanCountTests(unittest.TestCase):
             "petra": (PETRA_MODEL, PETRA, 5, 5, 1, 37),
             "iso_city": (ISO_CITY_MODEL, ISO_CITY, 3, 3, 0, 25),
             "najd": (NAJD_MODEL, NAJD, 3, 3, 5, 39),
-            "zaytouna": (ZAYTOUNA_MODEL, ZAYTOUNA, 6, 3, 4, 40),
+            # Over 40: policies, control tests and residual go to 1 each first (budget (a)).
+            "zaytouna": (ZAYTOUNA_MODEL, ZAYTOUNA, 6, 4, 4, 38),
         }
         for key, (model, objective, assets, width, findings, total) in expected.items():
             with self.subTest(scenario=key):
@@ -231,7 +232,9 @@ class PlanCountTests(unittest.TestCase):
     def test_total_limit_keeps_every_asset_and_shortens_the_chain(self):
         result = self.plan_for(ZAYTOUNA_MODEL, ZAYTOUNA)
         self.assertEqual(result["activity_counts"]["4"], 6)
-        self.assertEqual(result["chain_width"], 3)
+        self.assertEqual(result["chain_width"], 4)
+        counts = result["activity_counts"]
+        self.assertEqual((counts["8"], counts["13"], counts["15"]), (1, 1, 1))
         # Assets named in a deficiency sentence get their chain first.
         threat_subjects = [s["subject"] for s in result["slots"] if s["activity"] == 5]
         self.assertEqual(threat_subjects[:2], ["Employee accounts", "Backups"])
@@ -242,6 +245,47 @@ class PlanCountTests(unittest.TestCase):
         remediation = [s for s in result["slots"] if s["activity"] == 12]
         self.assertEqual([s["quote"] for s in findings], plan.stated_deficiencies(ZAYTOUNA))
         self.assertEqual([s["parent_reference"] for s in remediation], [s["draft_reference"] for s in findings])
+
+
+MASAR = (
+    "Masar Logistics is a freight forwarding company in Amman with 220 employees, a warehouse in Zarqa and 40 trucks. "
+    "Our ERP (Odoo) runs on AWS and holds customer, shipment and invoice data. Customers track shipments through our "
+    "web portal, which has never had a penetration test. The warehouse uses handheld scanners connected to the "
+    "warehouse Wi-Fi, and the Wi-Fi password has not been changed since 2021. Trucks have GPS trackers managed through "
+    "a fleet app; accounts of drivers who left the company are still active in the app. The finance team of 5 people "
+    "shares one mailbox and one password. Backups of the file server at the Amman office are copied every night to a "
+    "NAS in the same office. MFA is enabled on our AWS root account. We have an IT policy from 2019 that has never "
+    "been reviewed."
+)
+MASAR_MODEL = [
+    asset("ERP (Odoo)", "Our ERP (Odoo) runs on AWS"),
+    asset("Web portal", "Customers track shipments through our web portal"),
+    asset("Warehouse Wi-Fi", "connected to the warehouse Wi-Fi", "network_or_remote_access"),
+    asset("Wi-Fi password", "the Wi-Fi password has not been changed since 2021", "identity_or_account"),
+    asset("Fleet app", "GPS trackers managed through a fleet app"),
+    asset("Finance mailbox", "shares one mailbox and one password", "communication_service"),
+    asset("NAS", "copied every night to a NAS in the same office", "backup_media"),
+]
+
+
+class MasarPlanTests(unittest.TestCase):
+    # Masar drafts (2026-11-29): "Wi-Fi password" took a chain, the fleet app got none.
+    def setUp(self):
+        self.assets, self.dropped = plan.verify_assets(MASAR_MODEL, MASAR)
+        self.result = plan.plan_case(self.assets, plan.stated_deficiencies(MASAR))
+
+    def test_a_password_is_part_of_its_asset(self):
+        self.assertNotIn("Wi-Fi password", names(self.assets))
+        self.assertIn({"reason": "part_of_asset", "name": "Wi-Fi password"}, self.dropped)
+        self.assertIn("Warehouse Wi-Fi", names(self.assets))
+
+    def test_assets_that_own_a_weakness_get_the_chain(self):
+        chain = [s["subject"] for s in self.result["slots"] if s["activity"] == 5]
+        self.assertEqual(chain, ["Web portal", "Warehouse Wi-Fi", "Fleet app", "Finance mailbox"])
+        self.assertEqual(self.result["total_drafts"], plan.MAX_TOTAL_DRAFTS)
+
+    def test_petra_admin_password_stays_an_asset(self):
+        self.assertIn("Admin account", names(plan.verify_assets(PETRA_MODEL, PETRA)[0]))
 
 
 class AssignRequirementTests(unittest.TestCase):
