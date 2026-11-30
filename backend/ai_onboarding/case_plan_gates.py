@@ -31,23 +31,50 @@ _STOP = frozenset("""
 # process, not a fact about the organization.
 _HEDGE = re.compile(
     r"\b(?:if|could|may|might|potential(?:ly)?|possibl[ey]|hypothe\w*|confirm\w*|verif\w*|whether|unverified"
-    r"|assum\w*|would|should|must|shall|will|propos\w*|ensure\w*|requir\w*|prohibit\w*|recommend\w*|plann?\w*"
+    r"|assum\w*|would|should|must|shall|will|propos\w*|ensur\w*|requir\w*|prohibit\w*|recommend\w*|plann?\w*"
     r"|likely|unknown|pending|to be|do not|don't|avoid\w*|evidence|complian\w*|verdict|artifact\w*|claim\w*"
-    r"|established|supplied|approv\w*|decision\w*|sign-?off|assess\w*)\b",
+    r"|established|supplied|approv\w*|decision\w*|sign-?off|assess\w*|risks?|at risk|risking)\b",
     re.IGNORECASE,
 )
 # Findings and remediation are conditional by contract, so hedging does not excuse a new
 # weakness there; only statements about the review process are left out.
 _PROCESS = re.compile(
     r"\b(?:evidence|complian\w*|verdict|artifact\w*|claim\w*|supplied|approv\w*|sign-?off|establish(?:es|ed)?"
-    r"\s+compliance)\b",
+    r"\s+compliance|not[_ ]assessed|needs[_ ]evidence|not[_ ]yet|not[_ ]applicable|not\s+(?:confirm|prove|indicate)\w*)\b",
     re.IGNORECASE,
 )
-MIN_OWN_SHARE = 0.5
+# "Without secure access, the system risks ..." is a condition, not a fact.
+_CONDITIONAL_START = re.compile(r"^\W*(?:without|unless|absent)\b", re.IGNORECASE)
+
+
+_EQUIVALENT = {
+    "chang": "chang", "rotat": "chang", "updat": "chang", "stati": "chang", "stale": "chang", "uncha": "chang",
+    "same": "chang", "still": "chang",
+    "remov": "remov", "deact": "remov", "disab": "remov", "revok": "remov", "revoc": "remov", "decom": "remov", "delet": "remov",
+    "teste": "test", "testi": "test", "tests": "test", "valid": "test", "verif": "test",
+    "crede": "passw", "passw": "passw",
+    "accou": "accou", "login": "accou", "usern": "accou",
+    "evalu": "asses", "asses": "asses",
+}
 
 
 def _stems(text: str) -> set[str]:
-    return {w[:5] for w in _WORD.findall((text or "").casefold()) if w not in _STOP}
+    out = set()
+    for w in _WORD.findall((text or "").casefold()):
+        if w in _STOP:
+            continue
+        stem = w[:5]
+        out.add(_EQUIVALENT.get(stem, _EQUIVALENT.get(w, stem)))
+    return out
+
+
+# "share" as a verb ("staff access and share test data") is not a weakness in a draft; the
+# Pre-Assessment cue stays as it is for the objective.
+_SHARE_VERB = re.compile(r"\b(?:share|shares|sharing)\b", re.IGNORECASE)
+
+
+def _states_weakness(sentence: str) -> bool:
+    return states_deficiency(_SHARE_VERB.sub(" ", sentence))
 
 
 def sentences(texts: Iterable[str]) -> list[str]:
@@ -57,18 +84,66 @@ def sentences(texts: Iterable[str]) -> list[str]:
     return out
 
 
-def invented_years(texts: Iterable[str], own_texts: Iterable[str]) -> list[str]:
-    """Years in the draft that its own sentences of the objective do not contain."""
-    allowed = {y for t in own_texts for y in _YEAR.findall(str(t or ""))}
-    return sorted({y for t in texts for y in _YEAR.findall(str(t or "")) if y not in allowed})
+# A standard's edition ("27001:2022", "ISO/IEC 27002:2022") is not a fact about the organization.
+_STANDARD_EDITION = re.compile(r"\b\d{3,5}(?:-\d+)?:(?:19|20)\d{2}\b")
+
+
+def invented_years(texts: Iterable[str], own_texts: Iterable[str], framework: str = "") -> list[str]:
+    """Years in the draft that its own sentences of the objective do not contain. The year of
+    the selected framework and any standard edition ("27001:2022") are not counted."""
+    allowed = {y for t in list(own_texts) + [framework] for y in _YEAR.findall(str(t or ""))}
+    found = set()
+    for t in texts:
+        found |= set(_YEAR.findall(_STANDARD_EDITION.sub(" ", str(t or ""))))
+    return sorted(y for y in found if y not in allowed)
+
+
+# What a weakness sentence says is missing: the words right after "lack/no/not/never/without"
+# ("lack of password rotation" -> password, rotation; "no hashing" -> hashing). Adjectives that
+# are a weakness by themselves ("unencrypted") are their own claim.
+_CLAIM_CUES = frozenset({"lack", "lacks", "lacking", "no", "not", "never", "without", "missing", "absent",
+                         "none", "nor", "shared", "share", "shares", "same", "still", "only"})
+_SELF_CLAIMS = frozenset({"unencrypted", "unmasked", "plaintext", "cleartext", "unsecured", "unprotected",
+                          "unmonitored", "unpatched", "outdated", "unsupported"})
+_CLAIM_SKIP = frozenset("""
+    of a an the any all its their our it is are was were be been being have has had to for on in at by with
+    currently current properly proper formal adequate sufficient clear regular regularly timely real yet
+    exist exists existing used using use there this that such
+""".split())
+CLAIM_WORDS = 2
+
+
+def _claims(sentence: str) -> list[set[str]]:
+    words = re.findall(r"[a-z][a-z0-9-]*", (sentence or "").casefold())
+    claims: list[set[str]] = []
+    for i, word in enumerate(words):
+        if word in _SELF_CLAIMS:
+            claims.append({word[:5]})
+            continue
+        if word not in _CLAIM_CUES:
+            continue
+        taken: list[str] = []
+        for nxt in words[i + 1:]:
+            if nxt in _CLAIM_CUES or len(taken) == CLAIM_WORDS:
+                break
+            if nxt in _CLAIM_SKIP or len(nxt) < 3:
+                continue
+            taken.append(nxt)
+        if taken:
+            claims.append(_stems(" ".join(taken)) or {taken[0][:5]})
+    return claims
 
 
 def _is_own(sentence: str, own_weaknesses: Iterable[str]) -> bool:
-    """At least half of the sentence's meaningful words come from one of its own weaknesses."""
-    words = _stems(sentence)
-    if not words:
+    """Every weakness the sentence states is one of the subject's own: what it says is missing
+    shares a key word (with a few general equivalents) with the subject's weakness sentences.
+    "lack of password rotation" repeats "the Wi-Fi password has not been changed"; "no hashing
+    of the backup files" does not repeat "copied to a NAS in the same office"."""
+    own_stems = set().union(*(_stems(o) for o in own_weaknesses)) if own_weaknesses else set()
+    claims = _claims(sentence)
+    if not claims:
         return True
-    return any(len(words & _stems(own)) / len(words) >= MIN_OWN_SHARE for own in own_weaknesses)
+    return all(claim & own_stems for claim in claims)
 
 
 def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, hedge_excuses: bool = True
@@ -78,10 +153,10 @@ def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, 
     own = list(own_weaknesses)
     flagged = []
     for sentence in sentences(texts):
-        if not states_deficiency(sentence):
+        if not _states_weakness(sentence):
             continue
-        if _PROCESS.search(sentence):
-            continue
+        if _PROCESS.search(sentence) or _CONDITIONAL_START.search(sentence) or sentence.rstrip().endswith("?"):
+            continue  # a statement about the review, "Without X, ..." (a condition), or a question
         if hedge_excuses and _HEDGE.search(sentence):
             continue
         if _is_own(sentence, own):
@@ -117,6 +192,31 @@ def leaked_terms(texts: Iterable[str], own_texts: Iterable[str], other_weaknesse
     for t in texts:
         found |= {w for w in _WORD.findall(str(t or "").casefold()) if w in distinctive}
     return sorted(found)
+
+
+# Policies state rules ("no reuse of the last four passwords") and evidence requests state
+# a scope ("the three card machines, not the website"): not facts about the organization.
+_RULE_ACTIVITIES = frozenset({"policies", "evidence_requests"})
+
+
+def planned_draft_failure(*, code: str, title: str, content: str, texts: list[str], planned_quote: str,
+                          own_weaknesses: list[str], framework: str = "", objective: str = "",
+                          has_subject: bool = True) -> str | None:
+    """The first "the AI does not invent" gate a planned draft fails, or None. Same function for
+    the generator and for replays of saved drafts. A case-wide draft (human review, report:
+    no subject and no quote) may use any year of the objective."""
+    stated = list(own_weaknesses) + ([planned_quote] if planned_quote and states_deficiency(planned_quote) else [])
+    year_sources = stated + [planned_quote] + ([objective] if not has_subject and not planned_quote else [])
+    if invented_years(texts, year_sources, framework):
+        return "invented_year"
+    is_finding = code in ("audit_findings", "remediation") and bool(planned_quote)
+    if is_finding and not shares_the_stated_weakness(f"{title} {content}", planned_quote):
+        return "finding_not_the_stated_deficiency"
+    if code not in _RULE_ACTIVITIES and unstated_weaknesses(texts, stated, hedge_excuses=not is_finding):
+        return "unstated_weakness_as_fact"
+    # cross_subject_leak is not applied (user, 2026-11-30): it rejected context words such as
+    # "warehouse" in an ERP draft; isolating links is the main fix for cross-subject drafts.
+    return None
 
 
 def shares_the_stated_weakness(text: str, quote: str, minimum: int = 2) -> bool:

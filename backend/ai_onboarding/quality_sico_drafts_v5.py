@@ -16,9 +16,7 @@ from jsonschema import Draft202012Validator
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
-from ai_onboarding.case_plan_gates import (
-    invented_years, leaked_terms, shares_the_stated_weakness, unstated_weaknesses,
-)
+from ai_onboarding.case_plan_gates import planned_draft_failure
 from ai_onboarding.pre_assessment_topics import states_deficiency
 
 # Prefix, required type-specific fields, concrete drafting instructions.
@@ -727,18 +725,12 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         # The AI does not invent (planned drafts only).
         texts = [model_title, d['content'], d.get('evidence_request', ''), d.get('verification_question', '')]
         texts += [a['proposed_value'] for a in d['attributes']]
-        stated = own_weaknesses + ([planned_quote] if planned_quote and states_deficiency(planned_quote) else [])
-        if invented_years(texts, stated + [planned_quote]):
-            raise ValueError('invented_year')
-        is_finding = code in ('audit_findings', 'remediation') and bool(planned_quote)
-        if is_finding and not shares_the_stated_weakness(model_title + ' ' + d['content'], planned_quote):
-            raise ValueError('finding_not_the_stated_deficiency')
-        if unstated_weaknesses(texts, stated, hedge_excuses=not is_finding):
-            raise ValueError('unstated_weakness_as_fact')
-        own_texts = stated + [planned_quote, planned_subject]
-        others = [s for s in stated_deficiencies(objective) if s not in own_texts]
-        if leaked_terms(texts, own_texts, others):
-            raise ValueError('cross_subject_leak')
+        failure = planned_draft_failure(code=code, title=model_title, content=d['content'], texts=texts,
+                                        planned_quote=planned_quote, own_weaknesses=own_weaknesses,
+                                        framework=framework, objective=objective,
+                                        has_subject=bool(planned_subject))
+        if failure:
+            raise ValueError(failure)
         if code == 'audit_findings' and planned_quote:
             # The observed condition is the objective's own sentence, written by the code.
             for a in d['attributes']:

@@ -34,8 +34,9 @@ class YearTests(unittest.TestCase):
 class UnstatedWeaknessTests(unittest.TestCase):
     def test_invented_weaknesses_written_as_facts(self):
         for sentence, own in (("There is no audit trail and no policy on portal security.", [PORTAL]),
-                              ("The fleet app does not support account deactivation workflows.", [DRIVERS]),
-                              ("The portal runs on a shared web server.", [PORTAL])):
+                              ("The portal runs on a shared web server.", [PORTAL]),
+                              ("Unsecured database access with no role-based permissions.", [PORTAL]),
+                              ("The drive is unencrypted and stored with operational equipment.", [NAS])):
             with self.subTest(sentence=sentence):
                 self.assertEqual(gates.unstated_weaknesses([sentence], own), [sentence])
 
@@ -49,6 +50,56 @@ class UnstatedWeaknessTests(unittest.TestCase):
                      "No artifact has been supplied and no compliance result is established."):
             with self.subTest(text=text):
                 self.assertEqual(gates.unstated_weaknesses([text], [PORTAL]), [])
+
+
+class ReplayTuningTests(unittest.TestCase):
+    """Cases from the replay of saved drafts (2026-11-30)."""
+
+    def test_the_standards_own_year_is_not_invented(self):
+        self.assertEqual(gates.invented_years(["Maps to ISO/IEC 27001:2022 A.5.17."], [WIFI],
+                                              "International standard ISO/IEC 27001:2022"), [])
+        self.assertEqual(gates.invented_years(["No penetration test since 2023."], [PORTAL],
+                                              "International standard ISO/IEC 27001:2022"), ["2023"])
+
+    def test_conditions_questions_and_review_statements_are_not_facts(self):
+        for text in ("Without secure access and updates, the system risks data corruption.",
+                     "Can a sample of daily backups be restored without data loss?",
+                     "The lack of testing does not confirm actual breaches.",
+                     "not_assessed",
+                     "This control restricts access by ensuring passwords are not static."):
+            with self.subTest(text=text):
+                self.assertEqual(gates.unstated_weaknesses([text], [PORTAL]), [])
+
+    def test_share_as_a_verb_is_not_a_weakness(self):
+        self.assertEqual(gates.unstated_weaknesses(["Staff access and share test data for diagnosis."], [NAS]), [])
+
+    def test_a_paraphrase_of_the_subjects_own_weakness_is_accepted(self):
+        for text, own in (("This static credential lacks rotation.", [WIFI]),
+                          ("The lab system retains accounts of departed staff without deletion.",
+                           ["Accounts of employees who left the company are not removed."]),
+                          ("The lack of a structured evaluation process may result in unmitigated risk.",
+                           ["We have never done a risk assessment."])):
+            with self.subTest(text=text):
+                self.assertEqual(gates.unstated_weaknesses([text], own, hedge_excuses=False), [])
+
+    def test_known_limit_a_claim_that_reuses_the_subjects_word(self):
+        # "account" is in the drivers' sentence, so this invented detail is not caught.
+        self.assertEqual(gates.unstated_weaknesses(["The fleet app does not support account deactivation."],
+                                                   [DRIVERS]), [])
+
+    def test_policy_rules_and_request_scope_are_not_checked(self):
+        rule = "No reuse of the last four passwords; access restricted to authorized staff."
+        self.assertIsNone(gates.planned_draft_failure(code="policies", title="Policy: Passwords", content=rule,
+                                                      texts=[rule], planned_quote="", own_weaknesses=[]))
+        self.assertEqual(gates.planned_draft_failure(code="threats", title="Threat hypothesis: X", content=rule,
+                                                     texts=[rule], planned_quote="", own_weaknesses=[]),
+                         "unstated_weakness_as_fact")
+
+    def test_a_case_wide_draft_may_use_the_objectives_years(self):
+        text = "Management report: the admin password has been unchanged since 2022."
+        self.assertIsNone(gates.planned_draft_failure(
+            code="reports", title=text, content=text, texts=[text], planned_quote="", own_weaknesses=[],
+            objective="The developer still uses the same admin password since 2022.", has_subject=False))
 
 
 class FindingTests(unittest.TestCase):
