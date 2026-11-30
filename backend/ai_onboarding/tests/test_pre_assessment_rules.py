@@ -185,6 +185,28 @@ class FactTests(unittest.TestCase):
                      "Card numbers are unmasked on screen", "Card data travels in cleartext"):
             self.assertTrue(states_deficiency(text), text)
 
+    def test_missing_ref_id_is_recovered_from_a_unique_clause(self):
+        from ai_onboarding.pre_assessment_topics import RequirementCandidate
+        objective = ("Backups are taken daily but have never been tested. Our clinic is in Amman with 40 staff "
+                     "and two laboratories that serve hospitals in the north of the country.")
+        fact = rules.verify_facts([{"quote": "Backups are taken daily but have never been tested",
+                                    "topics": ["backup_continuity"], "certainty": "stated"}], objective)[0][0]
+        short = [RequirementCandidate(key="k1", ref_id="A.8.13",
+                                      text="Information backup This control ensures critical information is backed "
+                                           "up regularly and securely.", subject="information backup"),
+                 RequirementCandidate(key="k2", ref_id="A.5.30",
+                                      text="ICT readiness for business continuity This control ensures ICT readiness. "
+                                           "Measures include testing recovery plans.",
+                                      subject="ict readiness for business continuity")]
+        results, _ = rules.plan_fact_results(fact, short, [
+            {"relation": "partial_explicit", "violated_clause": "critical information is backed up regularly"}])
+        self.assertEqual([(r.ref_id, r.outcome.kind) for r in results], [("A.8.13", rules.KIND_PARTIAL)])
+        # A clause found in two requirements (or none) names nothing: the item is ignored.
+        results, ignored = rules.plan_fact_results(fact, short, [
+            {"relation": "partial_explicit", "violated_clause": "This control ensures"}])
+        self.assertEqual(results, [])
+        self.assertEqual(ignored[0]["reason"], "ref_not_in_short_list")
+
     def test_sharing_one_account_states_a_deficiency(self):
         self.assertTrue(states_deficiency("The finance team of 5 people shares one mailbox and one password"))
         self.assertTrue(states_deficiency("Staff share the admin login"))

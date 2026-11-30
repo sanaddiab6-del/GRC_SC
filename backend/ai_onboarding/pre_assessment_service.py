@@ -448,6 +448,14 @@ def apply_caps(
     return kept
 
 
+def _ref_from_clause(clause: str, shortlist: list[RequirementCandidate]) -> str | None:
+    """The one requirement of the short list whose text contains the clause verbatim."""
+    if not normalize_text(clause):
+        return None
+    matches = {c.ref_id for c in shortlist if verify_clause(clause, c.text) is not None}
+    return matches.pop() if len(matches) == 1 else None
+
+
 def plan_fact_results(
     fact: VerifiedFact,
     shortlist: list[RequirementCandidate],
@@ -471,6 +479,11 @@ def plan_fact_results(
             continue
         raw = item_fields(raw)
         ref = normalize_text(str(raw.get("ref_id") or ""))
+        if not ref:
+            # The model sometimes leaves ref_id empty (Zaytouna, 2026-11-29: a correct partial
+            # judgement on A.8.13 was lost). The cited clause names the requirement when it
+            # is found word for word in exactly one requirement of the short list.
+            ref = _ref_from_clause(str(raw.get("violated_clause") or ""), shortlist) or ""
         if ref not in by_ref:
             ignored.append({"reason": "ref_not_in_short_list", "ref_id": ref[:40]})
             continue
