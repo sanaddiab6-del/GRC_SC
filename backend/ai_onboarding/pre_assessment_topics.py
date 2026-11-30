@@ -403,6 +403,12 @@ def states_deficiency(text: str) -> bool:
     return bool(_DEFICIENCY.search(_fold(text)))
 
 
+def deficiency_cue_position(text: str) -> int | None:
+    """Where the first weakness word stands in the (folded) text, or None."""
+    match = _DEFICIENCY.search(_fold(text))
+    return match.start() if match else None
+
+
 # "Exists but not maintained": "an IT policy from 2019 that has never been reviewed",
 # "backups ... have never been tested", "the Wi-Fi password has not been changed". The thing
 # exists, so a clause asking to establish or implement it is not contradicted; only a clause

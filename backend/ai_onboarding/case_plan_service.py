@@ -19,6 +19,7 @@ from typing import Any
 from .pre_assessment_service import normalize_text, verify_quote
 from .pre_assessment_topics import (
     RequirementCandidate,
+    deficiency_cue_position,
     is_uncertain,
     missing_anchors,
     shortlist_requirements,
@@ -231,16 +232,49 @@ def verify_assets(raw_assets: Any, objective: str) -> tuple[list[VerifiedAsset],
     # A password is part of the asset it opens: "Wi-Fi password" belongs to "warehouse Wi-Fi"
     # (Masar, 2026-11-29: it took a chain from assets with their own weaknesses).
     names = [n for _p, n, _t, _q, _s in unique]
-    kept: list[VerifiedAsset] = []
-    for position, name, asset_type, quote, sentence in unique:
-        if _credential_of(name, [n for n in names if n != name]):
-            dropped.append({"reason": "part_of_asset", "name": name})
+    whole: list[tuple[int, str, str, str, str]] = []
+    for item in unique:
+        if _credential_of(item[1], [n for n in names if n != item[1]]):
+            dropped.append({"reason": "part_of_asset", "name": item[1]})
             continue
-        if len(kept) >= MAX_ASSETS:
-            dropped.append({"reason": "over_asset_limit", "name": name})
-            continue
-        kept.append(VerifiedAsset(len(kept) + 1, name, asset_type, quote, sentence, position))
+        whole.append(item)
+    # Over the limit, an asset that owns a stated weakness is kept before one that does not
+    # (Masar, 2026-11-29: the shared mailbox and the NAS were cut for ERP and scanners).
+    owners = {_owner([n for _p, n, _t, _q, _s in whole], sentence) for sentence in stated_deficiencies(objective)}
+    chosen = sorted(whole, key=lambda c: (c[1] not in owners, c[0]))[:MAX_ASSETS]
+    for item in whole:
+        if item not in chosen:
+            dropped.append({"reason": "over_asset_limit", "name": item[1]})
+    kept = [VerifiedAsset(i, name, asset_type, quote, sentence, position)
+            for i, (position, name, asset_type, quote, sentence) in enumerate(sorted(chosen), start=1)]
     return kept, dropped
+
+
+def _mention_positions(name: str, text: str) -> list[int]:
+    """Where the words of an asset name stand in the folded text."""
+    folded = normalize_text(text).casefold()
+    tokens = [w for w in _words(name) if w not in _STOPWORDS and len(w) >= 2]
+    positions = []
+    for token in tokens:
+        stem = re.escape(token[:5] if len(token) >= 5 else token)
+        positions += [m.start() for m in re.finditer(rf"(?<![a-z0-9]){stem}", folded)]
+    return positions
+
+
+def _owner(names: list[str], sentence: str) -> str | None:
+    """The asset a weakness sentence is about: of the assets it names, the one whose name
+    stands closest to the weakness word ("... connected to the warehouse Wi-Fi, and the Wi-Fi
+    password has not been changed" -> the Wi-Fi, not the scanners named first)."""
+    cue = deficiency_cue_position(sentence)
+    named = [n for n in names if name_in_text(n, sentence)]
+    if not named:
+        return None
+    if cue is None:
+        return named[0]
+    def distance(name: str) -> int:
+        spots = _mention_positions(name, sentence)
+        return min((abs(p - cue) for p in spots), default=10 ** 6)
+    return min(named, key=lambda n: (distance(n), names.index(n)))
 
 
 _CREDENTIAL_WORDS = frozenset({"password", "passwords", "passphrase", "passphrases", "credential", "credentials",
@@ -299,15 +333,16 @@ def _counts(assets: int, width: int, deficiencies: int, trimmed: bool = False) -
 
 
 def _chain_order(assets: list[VerifiedAsset], deficiencies: list[str]) -> list[VerifiedAsset]:
-    """Assets that own a stated weakness first: one per weakness sentence in order (the asset
-    named in it, first mentioned), then the other owners, then the rest by mention."""
+    """Assets that own a stated weakness first, one per weakness sentence in order (the asset
+    closest to the weakness word), then the rest by mention."""
     by_position = sorted(assets, key=lambda a: a.position)
+    names = [a.name for a in by_position]
     order: list[VerifiedAsset] = []
     for sentence in deficiencies:
-        owner = next((a for a in by_position if a not in order and name_in_text(a.name, sentence)), None)
-        if owner is not None:
-            order.append(owner)
-    order += [a for a in by_position if a not in order and any(name_in_text(a.name, s) for s in deficiencies)]
+        owner = _owner(names, sentence)
+        asset = next((a for a in by_position if a.name == owner), None)
+        if asset is not None and asset not in order:
+            order.append(asset)
     order += [a for a in by_position if a not in order]
     return order
 
