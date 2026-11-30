@@ -49,7 +49,8 @@ MAX_POLICIES = 3
 MAX_REQUIREMENT_REVIEWS = 3
 MAX_EFFECTIVENESS = 3
 MAX_RESIDUAL = 3
-MAX_TOTAL_DRAFTS = 40
+# The total number of drafts of a planned case (user, 2026-11-30: 45). Change it here only.
+MAX_TOTAL_DRAFTS = 45
 MAX_ASSET_NAME_CHARS = 80
 
 ASSET_TYPES = (
@@ -365,8 +366,12 @@ def plan_case(assets: list[VerifiedAsset], deficiencies: list[str]) -> dict[str,
     def total(w: int, t: bool) -> int:
         return sum(_counts(len(assets), w, len(deficiencies), t).values())
 
+    # Every asset that owns a stated weakness gets a chain, even when that goes over the limit
+    # (user, 2026-11-30); the limit only shortens the chain of assets without a weakness.
+    owners = {_owner([a.name for a in assets], s) for s in deficiencies} - {None}
+    min_width = min(len(owners), len(assets))
     trimmed = total(width, False) > MAX_TOTAL_DRAFTS
-    while width > 0 and total(width, trimmed) > MAX_TOTAL_DRAFTS:
+    while width > min_width and total(width, trimmed) > MAX_TOTAL_DRAFTS:
         width -= 1
     counts = _counts(len(assets), width, len(deficiencies), trimmed)
 

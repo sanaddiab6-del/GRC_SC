@@ -789,12 +789,15 @@ export const actions = {
     },
 } satisfies Actions;
 
+// A safety bound for a plan from the backend; the real limit is MAX_TOTAL_DRAFTS there.
+const CASE_PLAN_MAX_SLOTS = 80;
+
 const CASE_PLAN_REF = /^draft-(?:0[1-9]|1[0-6])-(?:0[1-9]|1[0-2])$/;
 
 // Only the plan fields the page uses, checked against the backend's limits.
 function casePlanFrom(data: Record<string, any>): Record<string, unknown> | null {
     if (!Array.isArray(data?.slots) || !Array.isArray(data?.assets) || typeof data?.activity_counts !== 'object') return null;
-    const slots = data.slots.slice(0, 40).map((s: any) => ({
+    const slots = data.slots.slice(0, CASE_PLAN_MAX_SLOTS).map((s: any) => ({
         activity: Number(s?.activity), index: Number(s?.index),
         draft_reference: String(s?.draft_reference ?? ''),
         subject: s?.subject ? String(s.subject).slice(0, 120) : null,

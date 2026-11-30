@@ -177,7 +177,7 @@ class PlanCountTests(unittest.TestCase):
             "iso_city": (ISO_CITY_MODEL, ISO_CITY, 3, 3, 0, 25),
             "najd": (NAJD_MODEL, NAJD, 3, 3, 5, 39),
             # Over 40: policies, control tests and residual go to 1 each first (budget (a)).
-            "zaytouna": (ZAYTOUNA_MODEL, ZAYTOUNA, 6, 4, 4, 38),
+            "zaytouna": (ZAYTOUNA_MODEL, ZAYTOUNA, 6, 5, 4, 42),
         }
         for key, (model, objective, assets, width, findings, total) in expected.items():
             with self.subTest(scenario=key):
@@ -232,7 +232,7 @@ class PlanCountTests(unittest.TestCase):
     def test_total_limit_keeps_every_asset_and_shortens_the_chain(self):
         result = self.plan_for(ZAYTOUNA_MODEL, ZAYTOUNA)
         self.assertEqual(result["activity_counts"]["4"], 6)
-        self.assertEqual(result["chain_width"], 4)
+        self.assertEqual(result["chain_width"], 5)
         counts = result["activity_counts"]
         self.assertEqual((counts["8"], counts["13"], counts["15"]), (1, 1, 1))
         # Assets named in a deficiency sentence get their chain first.
@@ -281,8 +281,18 @@ class MasarPlanTests(unittest.TestCase):
 
     def test_assets_that_own_a_weakness_get_the_chain(self):
         chain = [s["subject"] for s in self.result["slots"] if s["activity"] == 5]
-        self.assertEqual(chain, ["Web portal", "Warehouse Wi-Fi", "Fleet app", "Finance mailbox"])
-        self.assertEqual(self.result["total_drafts"], plan.MAX_TOTAL_DRAFTS)
+        # Every asset that owns a stated weakness gets a chain (user, 2026-11-30).
+        self.assertEqual(chain, ["Web portal", "Warehouse Wi-Fi", "Fleet app", "Finance mailbox", "NAS"])
+        self.assertLessEqual(self.result["total_drafts"], plan.MAX_TOTAL_DRAFTS)
+
+    def test_owners_keep_their_chain_even_over_the_limit(self):
+        original = plan.MAX_TOTAL_DRAFTS
+        plan.MAX_TOTAL_DRAFTS = 30
+        try:
+            result = plan.plan_case(self.assets, plan.stated_deficiencies(MASAR))
+        finally:
+            plan.MAX_TOTAL_DRAFTS = original
+        self.assertEqual(result["chain_width"], 5)
 
     def test_petra_admin_password_stays_an_asset(self):
         self.assertIn("Admin account", names(plan.verify_assets(PETRA_MODEL, PETRA)[0]))

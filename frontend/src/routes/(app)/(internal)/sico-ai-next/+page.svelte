@@ -75,11 +75,13 @@
         9: 'Evidence requests', 10: 'Requirement reviews', 11: 'Audit findings', 12: 'Remediation',
         13: 'Control tests', 14: 'Human review', 15: 'Residual risk', 16: 'Reports'
     };
+    // A safety bound for a plan from the backend; the real limit is MAX_TOTAL_DRAFTS there.
+    const CASE_PLAN_MAX_SLOTS = 80;
     const PLAN_REF = /^draft-(?:0[1-9]|1[0-6])-(?:0[1-9]|1[0-2])$/;
     // A checkpoint file is untrusted: keep a plan only if every slot is well formed.
     function safeCasePlan(source: any): CasePlan | null {
         if (!source || !Array.isArray(source.slots) || !Array.isArray(source.assets) ||
-            typeof source.counts !== 'object' || source.slots.length > 40) return null;
+            typeof source.counts !== 'object' || source.slots.length > CASE_PLAN_MAX_SLOTS) return null;
         const slots: PlanSlot[] = source.slots.map((s: any) => ({
             activity: Number(s?.activity), index: Number(s?.index), draft_reference: String(s?.draft_reference ?? ''),
             subject: s?.subject ? String(s.subject).slice(0, 120) : null,
