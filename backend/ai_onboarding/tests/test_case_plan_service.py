@@ -333,3 +333,35 @@ class AssignRequirementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerAndLimitTests(unittest.TestCase):
+    """Masar batch run (2026-11-29): the scanners took the Wi-Fi's chain, and the mailbox and
+    the NAS were cut by the 6-asset limit."""
+    MODEL = [
+        asset("ERP (Odoo)", "Our ERP (Odoo) runs on AWS"),
+        asset("Web portal", "Customers track shipments through our web portal"),
+        asset("Handheld scanners", "The warehouse uses handheld scanners", "endpoint_device"),
+        asset("Warehouse Wi-Fi", "connected to the warehouse Wi-Fi", "network_or_remote_access"),
+        asset("Fleet app", "GPS trackers managed through a fleet app"),
+        asset("Driver accounts", "accounts of drivers who left the company are still active", "identity_or_account"),
+        asset("Finance mailbox", "shares one mailbox and one password", "communication_service"),
+        asset("NAS", "copied every night to a NAS in the same office", "backup_media"),
+    ]
+
+    def test_the_weakness_belongs_to_the_closest_asset(self):
+        wifi = ("The warehouse uses handheld scanners connected to the warehouse Wi-Fi, and the Wi-Fi password has "
+                "not been changed since 2021.")
+        self.assertEqual(plan._owner(["Handheld scanners", "Warehouse Wi-Fi"], wifi), "Warehouse Wi-Fi")
+        drivers = ("Trucks have GPS trackers managed through a fleet app; accounts of drivers who left the company "
+                   "are still active in the app.")
+        self.assertEqual(plan._owner(["Fleet app", "GPS trackers"], drivers), "Fleet app")
+
+    def test_assets_with_a_weakness_are_kept_first(self):
+        assets, dropped = plan.verify_assets(self.MODEL, MASAR)
+        kept = names(assets)
+        for owner in ("Web portal", "Warehouse Wi-Fi", "Finance mailbox", "NAS"):
+            self.assertIn(owner, kept)
+        self.assertEqual(len(kept), plan.MAX_ASSETS)
+        self.assertEqual([a.index for a in assets], list(range(1, len(assets) + 1)))
+        self.assertTrue(all(d["reason"] == "over_asset_limit" for d in dropped))
