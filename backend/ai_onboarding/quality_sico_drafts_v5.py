@@ -336,6 +336,9 @@ REJECTION_HINTS = {
     'invented_year': 'The draft used a year that objective_quote_VERIFIED does not contain. Do not write years or dates.',
     'unstated_weakness_as_fact': ('The draft stated a weakness as a fact that the text does not state. Use only '
                                   'weaknesses_the_text_states_for_this_subject; write anything else as a condition to confirm.'),
+    'invented_positive_fact': ('The draft stated a security measure or setup as a fact (for example dedicated servers, '
+                               'monitoring, encryption, a directory) that the text does not state. Describe only what '
+                               'the text says; write anything else as a control to confirm.'),
     'finding_not_the_stated_deficiency': ('The finding or task was not about the weakness in objective_quote_VERIFIED. '
                                           'Use that weakness only, in its own words.'),
     'unknown_framework_reference': ('The draft cited a control or clause number that the selected framework does '
@@ -814,7 +817,7 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             # Repair instead of reject: delete only the sentences that state an invented year or
             # weakness (the code adds nothing). The draft is kept only if every field stays above
             # its minimum and every gate passes on what is left; otherwise it is rejected as before.
-            bad = offending_sentences(gate_texts(d), code=code, **gate_args)
+            bad = offending_sentences(gate_texts(d), code=code, content=d['content'], **gate_args)
             bad_text = {x for x, _ in bad}
             cleaned = None
             if bad_text and not bad_text & set(sentences([model_title])):

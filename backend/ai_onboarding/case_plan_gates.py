@@ -276,16 +276,58 @@ def _gate_sources(planned_quote: str, own_weaknesses: list[str], objective: str,
     return stated, year_sources
 
 
+# Invented positive facts: a sentence of the content that says a security measure or property
+# exists ("relies on regular monitoring", "operates on dedicated servers", "via secure API
+# endpoints", "managed within the identity directory system") when the objective never names
+# it (Al-Noor asset drafts, 2026-12-01). Rules, proposals, conditions, weaknesses and questions
+# are not such facts. Replay over 73 accepted asset/threat/risk/finding drafts (Masar, Qudra,
+# Petra, Zaytouna, Al-Noor): 11 sentences in 9 drafts, 8 of them real inventions, 3 general
+# descriptions ("the logs serve as an audit trail"). Repairable: only the sentence is deleted.
+POSITIVE_FACT_ACTIVITIES = frozenset({"assets", "threats", "risk_scenarios", "audit_findings"})
+_POSITIVE_TERMS = re.compile(
+    r"\b(?:dedicated|monitor(?:ed|ing|s)?|encrypt\w*|firewall\w*|segment(?:ed|ation)|segregat\w*|logged|logging"
+    r"|audit trails?|siem|antivirus|anti-malware|patched|patching|hardened|redundan\w*|failover|off-?site"
+    r"|automated|automatic(?:ally)?|access controls?|role-based|least privilege|intrusion|multi-factor|mfa"
+    r"|two-factor|vpn|cloud-based|api|apis|directory|single sign-on|sso)\b",
+    re.IGNORECASE,
+)
+_PROPOSAL = re.compile(
+    r"\b(?:implement\w*|enforc\w*|deploy\w*|introduc\w*|enabl\w*|adopt\w*|treatment|mitigat\w*|option"
+    r"|violat\w*|principles?|essential|necessary|needed|important|absence|lack\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _term_stem(word: str) -> str:
+    return re.sub(r"[^a-z]", "", word.casefold())[:5]
+
+
+def invented_positive_facts(texts: Iterable[str], objective: str) -> list[str]:
+    """Sentences that state a security measure as a fact that the objective does not name."""
+    allowed = {_term_stem(w) for w in re.findall(r"[A-Za-z][A-Za-z-]*", objective or "")}
+    found = []
+    for sentence in sentences(texts):
+        low = sentence.casefold()
+        if (_NORMATIVE.search(low) or _PROPOSAL.search(low) or sentence.rstrip().endswith("?")
+                or _states_weakness(sentence)):
+            continue
+        terms = [m for m in _POSITIVE_TERMS.finditer(sentence) if _term_stem(m.group(0).split()[0]) not in allowed]
+        if terms and not _EPISTEMIC.search(low[:terms[0].start()]):
+            found.append(sentence)
+    return found
+
+
 # Gates whose failing sentences the generator may delete instead of rejecting the draft.
-REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact"})
+REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact", "invented_positive_fact"})
 
 
 def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_weaknesses: list[str],
                         framework: str = "", objective: str = "", has_subject: bool = True,
-                        own_types: Iterable[str] = ()) -> list[tuple[str, str]]:
+                        own_types: Iterable[str] = (), content: str = "") -> list[tuple[str, str]]:
     """Each sentence that makes a repairable gate fail, with that gate: a year its own sentences
-    of the objective do not contain, or a weakness stated as a fact that the text does not
-    state for this subject. Same rules as planned_draft_failure."""
+    of the objective do not contain, a weakness stated as a fact that the text does not state
+    for this subject, or (content only) a security measure the text does not state. Same rules
+    as planned_draft_failure."""
     stated, year_sources = _gate_sources(planned_quote, own_weaknesses, objective, has_subject)
     found: list[tuple[str, str]] = []
     for sentence in sentences(texts):
@@ -296,6 +338,10 @@ def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_
         taken = {x for x, _ in found}
         found += [(x, "unstated_weakness_as_fact")
                   for x in unstated_weaknesses(texts, stated, hedge_excuses=not is_finding, own_types=own_types)
+                  if x not in taken]
+    if code in POSITIVE_FACT_ACTIVITIES:
+        taken = {x for x, _ in found}
+        found += [(x, "invented_positive_fact") for x in invented_positive_facts([content], objective)
                   if x not in taken]
     return found
 
@@ -315,6 +361,8 @@ def planned_draft_failure(*, code: str, title: str, content: str, texts: list[st
     if code not in _RULE_ACTIVITIES and unstated_weaknesses(texts, stated, hedge_excuses=not is_finding,
                                                            own_types=own_types):
         return "unstated_weakness_as_fact"
+    if code in POSITIVE_FACT_ACTIVITIES and invented_positive_facts([content], objective):
+        return "invented_positive_fact"
     # cross_subject_leak is not applied (user, 2026-11-30): it rejected context words such as
     # "warehouse" in an ERP draft; isolating links is the main fix for cross-subject drafts.
     return None
