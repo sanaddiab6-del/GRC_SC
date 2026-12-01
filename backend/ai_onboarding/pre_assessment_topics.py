@@ -691,6 +691,46 @@ def requirement_subject(name: str | None, description: str | None) -> str:
     return " ".join(filter(None, [_fold(name or ""), subject]))
 
 
+# What a verified weakness is about (its subject_words) against a requirement's subject.
+# Words found in most requirements of a framework say nothing about the subject.
+_GENERIC_SUBJECT_WORDS = frozenset(
+    """cybersecurity cyber security information organization organisation organizations company
+    companies the our all their its this that with for and of in on""".split()
+)
+
+
+def _subject_stems(text: str) -> set[str]:
+    return {w[:5] for w in _WORD_RE.findall(_fold(text))
+            if len(w) >= 4 and w not in _GENERIC_SUBJECT_WORDS and w not in _STOPWORDS}
+
+
+def subject_matches(subject_words: str, requirement_subject: str) -> bool:
+    """True when a distinctive word of what the weakness is about ("business continuity plan",
+    "cybersecurity policy") names the requirement's subject too ("Cybersecurity requirements for
+    business continuity management", "The cybersecurity policies and procedures")."""
+    return bool(_subject_stems(subject_words) & _subject_stems(requirement_subject))
+
+
+# A weakness of a known type, on the requirement's own subject, shows some anchors itself:
+# a plan that does not exist is not defined, documented or approved either (ECC 3-1-1); a
+# policy "never updated since 2020" was not reviewed periodically (ECC 1-3-4).
+IMPLIED_BY_TYPE: dict[str, frozenset[str]] = {
+    "absent": frozenset({"documentation"}),
+    "not_maintained": frozenset({"audit_review", "periodicity"}),
+}
+
+# Words added to the retrieval of a verified weakness, so the requirement about that kind of
+# gap comes up ("never been updated" -> "reviewed periodically").
+TYPE_RETRIEVAL_TERMS: dict[str, str] = {
+    "absent": "defined documented established",
+    "not_maintained": "reviewed periodically updated",
+    "shared": "unique individual",
+    "combined_roles": "dedicated independent",
+    "insecure_location": "separate location",
+    "insufficient": "",
+}
+
+
 def missing_anchors(subject: str, clause: str, quote: str) -> list[str]:
     """Concepts named in the requirement's subject or in the cited clause that the quote
     does not show. An empty list means the finding stays about what the quote says."""

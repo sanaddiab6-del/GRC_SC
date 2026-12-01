@@ -275,7 +275,8 @@ class PreAssessmentJudgeView(APIView):
         }
         if not fact.judgeable:
             return Response(response)
-        shortlist = shortlist_requirements(load_authorized_candidates(request.user, framework), fact.topics, fact.claim)
+        shortlist = shortlist_requirements(load_authorized_candidates(request.user, framework), fact.topics,
+                                           fact.retrieval_claim)
         response["short_list"] = [c.ref_id for c in shortlist]
         if not shortlist:
             return Response(response)

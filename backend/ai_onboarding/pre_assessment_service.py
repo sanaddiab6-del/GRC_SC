@@ -26,7 +26,9 @@ from typing import Any, Iterable
 from .pre_assessment_topics import (
     CONTEXT_ONLY,
     FACT_ROLES,
+    IMPLIED_BY_TYPE,
     TOPICS,
+    TYPE_RETRIEVAL_TERMS,
     WEAKNESS_TYPES,
     RequirementCandidate,
     is_external_demand,
@@ -38,6 +40,7 @@ from .pre_assessment_topics import (
     states_absence,
     states_deficiency,
     states_maintenance_gap,
+    subject_matches,
     topics_for_text,
 )
 
@@ -212,6 +215,14 @@ class VerifiedFact:
         """The model says the quote states a weakness and the words it copied for the weakness
         and for what it is about were found in the quote and its sentence."""
         return self.role == "weakness" and bool(self.weakness_words and self.subject_words and self.weakness_type)
+
+    @property
+    def retrieval_claim(self) -> str:
+        """What the short list is searched with: the paraphrase, plus, for a verified weakness,
+        what it is about and the words of its kind of gap. Same at judge and at commit."""
+        if not self.model_weakness:
+            return self.claim
+        return " ".join(filter(None, [self.claim, self.subject_words, TYPE_RETRIEVAL_TERMS.get(self.weakness_type, "")]))
 
     @property
     def judgeable(self) -> bool:
@@ -420,6 +431,8 @@ def decide_outcome(
     requirement_text: str,
     requirement_subject: str,
     fact_quote: str,
+    weakness_type: str = "",
+    subject_words: str = "",
 ) -> Outcome | None:
     """Turn the judge's answer for one requirement into what may be written.
 
@@ -435,14 +448,26 @@ def decide_outcome(
     if not fact_states_deficiency:
         # The quote states no deficiency: neither a finding nor a Potential gap.
         return Outcome(KIND_TO_BE_CONFIRMED)
-    if missing_anchors(requirement_subject, verified_clause, fact_quote):
+    # What the verified weakness is about (model's subject_words, checked in the sentence) is
+    # the requirement's own subject: then the kind of gap shows some anchors by itself.
+    same_subject = bool(subject_words) and subject_matches(subject_words, requirement_subject)
+    absent = weakness_type == "absent" or (not weakness_type and states_absence(fact_quote))
+    maintenance_gap = weakness_type == "not_maintained" or states_maintenance_gap(fact_quote)
+    missing = missing_anchors(requirement_subject, verified_clause, fact_quote)
+    if same_subject:
+        implied = ((IMPLIED_BY_TYPE["absent"] if absent else frozenset())
+                   | (IMPLIED_BY_TYPE["not_maintained"] if maintenance_gap else frozenset()))
+        missing = [concept for concept in missing if concept not in implied]
+    if missing:
         # The requirement or the cited clause is about something the quote does not show
         # (another account type, a committee instead of a team, MFA never mentioned).
         return Outcome(KIND_TO_BE_CONFIRMED)
     # Exists but not maintained ("a policy from 2019 that has never been reviewed"): a clause
     # asking to establish or implement it is not contradicted; a review/update/test clause is,
-    # in part only.
-    maintenance_gap = states_maintenance_gap(fact_quote)
+    # in part only, and only a clause about the same thing ("Cybersecurity reviews" is not
+    # about the policy that was never updated).
+    if maintenance_gap and subject_words and not same_subject:
+        return Outcome(KIND_TO_BE_CONFIRMED)
     if maintenance_gap and not is_maintenance_clause(verified_clause):
         return Outcome(KIND_TO_BE_CONFIRMED)
     # A weakness of place ("a NAS in the same office") contradicts availability or recovery,
@@ -556,6 +581,8 @@ def plan_fact_results(
             requirement_text=candidate.text,
             requirement_subject=candidate.subject,
             fact_quote=fact.quote,
+            weakness_type=fact.weakness_type if fact.model_weakness else "",
+            subject_words=fact.subject_words if fact.model_weakness else "",
         )
         if outcome is not None:
             planned.append(PlannedResult(candidate.key, candidate.ref_id, fact.index, rank, outcome, fact.sentence))
@@ -671,7 +698,7 @@ def plan_run(
         items = judgements_by_fact.get(fact.index)
         if not fact.judgeable or not items:
             continue
-        shortlist = shortlist_requirements(candidates, fact.topics, fact.claim)
+        shortlist = shortlist_requirements(candidates, fact.topics, fact.retrieval_claim)
         results, _ignored = plan_fact_results(fact, shortlist, items)
         planned.extend(results)
     return apply_caps(planned)
