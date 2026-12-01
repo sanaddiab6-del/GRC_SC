@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from .pre_assessment_topics import states_deficiency
+from .pre_assessment_topics import deficiency_cue_position, states_deficiency
 
 _YEAR = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
@@ -36,6 +36,26 @@ _HEDGE = re.compile(
     r"|established|supplied|approv\w*|decision\w*|sign-?off|assess\w*|risks?|at risk|risking)\b",
     re.IGNORECASE,
 )
+# Rules, proposals and review steps: wherever they stand, the sentence is not a fact.
+_NORMATIVE = re.compile(
+    r"\b(?:should|must|shall|will|propos\w*|ensur\w*|requir\w*|prohibit\w*|recommend\w*|plann?\w*|to be"
+    r"|do not|don't|avoid\w*|evidence|complian\w*|verdict|artifact\w*|claim\w*|established|supplied|approv\w*"
+    r"|decision\w*|sign-?off|assess\w*|confirm\w*|verif\w*)\b",
+    re.IGNORECASE,
+)
+# Probability words excuse a sentence only when they come before the weakness it states:
+# "If the server lacks logging ..." is a condition; "This lack of segmentation undermines
+# confidentiality and could lead to fraud" states the lack as a fact first.
+_EPISTEMIC = re.compile(
+    r"\b(?:if|could|may|might|potential(?:ly)?|possibl[ey]|hypothe\w*|whether|unverified|assum\w*|would"
+    r"|likely|unknown|pending|risks?|at risk|risking)\b",
+    re.IGNORECASE,
+)
+
+
+_EPISTEMIC_WORDS = frozenset({"if", "could", "may", "might", "potential", "potentially", "possible", "possibly",
+                              "whether", "unverified", "would", "likely", "unknown", "pending", "risk", "risks",
+                              "risking", "hypothetical", "hypothesis", "assume", "assumed", "assuming"})
 # Findings and remediation are conditional by contract, so hedging does not excuse a new
 # weakness there; only statements about the review process are left out.
 _PROCESS = re.compile(
@@ -113,12 +133,13 @@ _CLAIM_SKIP = frozenset("""
 CLAIM_WORDS = 2
 
 
-def _claims(sentence: str) -> list[set[str]]:
+def _claims(sentence: str) -> list[tuple[int, set[str]]]:
+    """Each weakness the sentence states, with the position (word index) of its cue."""
     words = re.findall(r"[a-z][a-z0-9-]*", (sentence or "").casefold())
-    claims: list[set[str]] = []
+    claims: list[tuple[int, set[str]]] = []
     for i, word in enumerate(words):
         if word in _SELF_CLAIMS:
-            claims.append({word[:5]})
+            claims.append((i, {word[:5]}))
             continue
         if word not in _CLAIM_CUES:
             continue
@@ -130,20 +151,36 @@ def _claims(sentence: str) -> list[set[str]]:
                 continue
             taken.append(nxt)
         if taken:
-            claims.append(_stems(" ".join(taken)) or {taken[0][:5]})
+            claims.append((i, _stems(" ".join(taken)) or {taken[0][:5]}))
     return claims
 
 
-def _is_own(sentence: str, own_weaknesses: Iterable[str]) -> bool:
-    """Every weakness the sentence states is one of the subject's own: what it says is missing
-    shares a key word (with a few general equivalents) with the subject's weakness sentences.
-    "lack of password rotation" repeats "the Wi-Fi password has not been changed"; "no hashing
-    of the backup files" does not repeat "copied to a NAS in the same office"."""
-    own_stems = set().union(*(_stems(o) for o in own_weaknesses)) if own_weaknesses else set()
-    claims = _claims(sentence)
-    if not claims:
-        return True
-    return all(claim & own_stems for claim in claims)
+def _unexcused_claims(sentence: str, own_weaknesses: Iterable[str], hedge_excuses: bool) -> list[set[str]]:
+    """The weaknesses a sentence states as facts about this subject that the objective does not
+    state for it.
+
+    A claim is the subject's own when what it says is missing shares a key word (with a few
+    general equivalents) with the subject's weakness sentences: "lack of password rotation"
+    repeats "the Wi-Fi password has not been changed"; "no hashing of the backup files" does
+    not repeat "copied to a NAS in the same office". A rule or proposal word anywhere makes
+    the sentence a rule. A probability word excuses only the claims after it: "If the server
+    lacks logging" is a condition; "This lack of segmentation undermines ... and could lead
+    to fraud" states the lack first (Masar, 2026-11-30)."""
+    own = list(own_weaknesses)
+    own_stems = set().union(*(_stems(o) for o in own)) if own else set()
+    text = re.sub(r"\s+", " ", sentence).casefold()
+    if hedge_excuses and _NORMATIVE.search(text):
+        return []
+    words = re.findall(r"[a-z][a-z0-9-]*", text)
+    hedges = [i for i, w in enumerate(words) if w in _EPISTEMIC_WORDS]
+    flagged = []
+    for position, claim in _claims(sentence):
+        if claim & own_stems:
+            continue
+        if hedge_excuses and any(h < position for h in hedges):
+            continue
+        flagged.append(claim)
+    return flagged
 
 
 def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, hedge_excuses: bool = True
@@ -157,11 +194,8 @@ def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, 
             continue
         if _PROCESS.search(sentence) or _CONDITIONAL_START.search(sentence) or sentence.rstrip().endswith("?"):
             continue  # a statement about the review, "Without X, ..." (a condition), or a question
-        if hedge_excuses and _HEDGE.search(sentence):
-            continue
-        if _is_own(sentence, own):
-            continue
-        flagged.append(sentence)
+        if _unexcused_claims(sentence, own, hedge_excuses):
+            flagged.append(sentence)
     return flagged
 
 

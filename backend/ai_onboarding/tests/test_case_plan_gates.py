@@ -102,6 +102,32 @@ class ReplayTuningTests(unittest.TestCase):
             objective="The developer still uses the same admin password since 2022.", has_subject=False))
 
 
+class HedgePositionTests(unittest.TestCase):
+    """Masar batch run (2026-11-30): "This lack of segmentation undermines data confidentiality
+    and could lead to fraud" passed because of "could", which comes after the claim."""
+
+    def test_a_probability_word_after_the_claim_does_not_excuse_it(self):
+        text = "This lack of segmentation undermines data confidentiality and could lead to fraud."
+        self.assertEqual(gates.unstated_weaknesses([text], [WIFI]), [text])
+
+    def test_a_probability_word_before_the_claim_makes_a_condition(self):
+        self.assertEqual(gates.unstated_weaknesses(["If the server lacks logging, misuse could go unnoticed."],
+                                                   [WIFI]), [])
+        self.assertEqual(gates.unstated_weaknesses(["Attackers could exploit the lack of segmentation."], [WIFI]), [])
+
+    def test_each_claim_is_checked_on_its_own(self):
+        # Masar: the portal's own weakness first, then a hypothetical attacker scenario.
+        text = ("The web portal lacks penetration testing, creating a potential entry point for attackers to "
+                "exploit unvalidated input fields or outdated code.")
+        self.assertEqual(gates.unstated_weaknesses([text], [PORTAL]), [])
+        invented = "The web portal lacks penetration testing and has no web application firewall."
+        self.assertEqual(gates.unstated_weaknesses([invented], [PORTAL]), [invented])
+
+    def test_rules_stay_rules_wherever_the_word_stands(self):
+        self.assertEqual(gates.unstated_weaknesses(["Shared accounts must not be used for the fleet app."],
+                                                   [PORTAL]), [])
+
+
 class FindingTests(unittest.TestCase):
     def test_finding_must_be_about_its_own_weakness(self):
         invented = "Potential finding: no integrity verification or hashing of the backup files."
