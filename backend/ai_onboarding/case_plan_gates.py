@@ -259,6 +259,47 @@ def planned_draft_failure(*, code: str, title: str, content: str, texts: list[st
     return None
 
 
+# Control and clause numbers as the frameworks in SICO write them: ISO "A.5.17", PCI "A3.3.1",
+# NIST CSF "PR.AA-01", ECC "2-3-1", and a dotted number after a word that names it
+# ("clause 9.2", "Requirement 8.3.6"). A plain "4.0" or "2.5" is not read as a reference.
+_REFERENCE_TOKENS = (
+    re.compile(r"\b[A-Z]{1,2}\.\d{1,2}(?:\.\d{1,2})*\b"),
+    re.compile(r"\bA\d{1,2}(?:\.\d{1,2})+\b"),
+    re.compile(r"\b[A-Z]{2}\.[A-Z]{2}(?:-\d{1,2})?\b"),
+    re.compile(r"(?<![\w-])\d{1,2}-\d{1,2}-\d{1,2}(?:-\d{1,2})?(?![\w-])"),
+    re.compile(r"(?i:\b(?:clause|control|requirement|req|section|sub-?clause|article)s?\.?\s+(?:no\.?\s*|#\s*)?)"
+               r"(\d{1,2}(?:\.\d{1,2}){1,3})\b"),
+)
+
+
+def _reference_key(ref: str) -> str:
+    """Compared without case, and "PR.AA-1" as "PR.AA-01"."""
+    return re.sub(r"-(\d)\b", r"-0\1", str(ref).strip().casefold())
+
+
+def unknown_framework_references(texts: Iterable[str], references: Iterable[str]) -> list[str]:
+    """Control or clause numbers in the texts that the selected framework does not have
+    ("A.12.1" in ISO/IEC 27001:2022, whose Annex A runs A.5-A.8; Masar batch3, 2026-12-01).
+    A parent of an existing reference ("A.5", "PR.AA") counts as existing. With no list of
+    references nothing is checked."""
+    known = {_reference_key(r) for r in references if str(r or "").strip()}
+    if not known:
+        return []
+    found = []
+    for text in texts:
+        for pattern in _REFERENCE_TOKENS:
+            for match in pattern.finditer(str(text or "")):
+                token = match.group(match.lastindex or 0)
+                key = _reference_key(token)
+                # "control 5.17" is ISO's "A.5.17" written without its Annex letter.
+                if any(k in known or any(r.startswith(k + ".") or r.startswith(k + "-") for r in known)
+                       for k in (key, "a." + key)):
+                    continue
+                if token not in found:
+                    found.append(token)
+    return found
+
+
 def shares_the_stated_weakness(text: str, quote: str, minimum: int = 2) -> bool:
     """A finding or remediation names at least `minimum` meaningful words of its weakness."""
     return len(_stems(text) & _stems(quote)) >= minimum

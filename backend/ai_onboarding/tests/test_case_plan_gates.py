@@ -232,6 +232,74 @@ class GeneratorTests(unittest.TestCase):
             self.assertIn(code, quality.REJECTION_HINTS)
 
 
+ISO_REFS = ['4', '4.1', '5', '5.1', '9.2', 'A.5', 'A.5.17', 'A.5.18', 'A.8', 'A.8.8', 'A.8.13']
+NIST_REFS = ['PR', 'PR.AA', 'PR.AA-01', 'PR.AA-05', 'GV.OC-01']
+
+
+def rows(refs):
+    return [{'reference': r, 'requirement_id': f'id-{r}', 'requirement_name': r, 'description': r} for r in refs]
+
+
+class FrameworkReferenceTests(unittest.TestCase):
+    """Masar batch3 (2026-12-01): an accepted review package cited "ISO/IEC 27001:2022 control
+    A.12.1", a number from the 2013 edition that the selected framework does not have."""
+
+    def test_numbers_the_framework_does_not_have(self):
+        text = 'This action supports ISO/IEC 27001:2022 control A.12.1 and A.5.17.'
+        self.assertEqual(gates.unknown_framework_references([text], ISO_REFS), ['A.12.1'])
+
+    def test_existing_parents_and_annex_without_its_letter(self):
+        for text in ('See A.5 and clause 9.2.', 'Annex A control 5.17 applies.', 'Clause 4 sets the scope.'):
+            self.assertEqual(gates.unknown_framework_references([text], ISO_REFS), [], text)
+
+    def test_nist_and_ecc_formats(self):
+        self.assertEqual(gates.unknown_framework_references(['Maps to PR.AA-1 and PR.AC-01.'], NIST_REFS),
+                         ['PR.AC-01'])
+        self.assertEqual(gates.unknown_framework_references(['ECC 2-3-1 and 9-9-9.'], ['2', '2-3', '2-3-1']),
+                         ['9-9-9'])
+
+    def test_versions_amounts_and_draft_links_are_not_references(self):
+        text = 'PCI DSS 4.0.1 and NIST CSF v2.0 cost 2.5 million; see draft-07-01 since 2021-05-01.'
+        self.assertEqual(gates.unknown_framework_references([text], ISO_REFS), [])
+
+    def test_without_a_reference_list_nothing_is_checked(self):
+        self.assertEqual(gates.unknown_framework_references(['A.12.1'], []), [])
+
+
+class GeneratorReferenceTests(unittest.TestCase):
+    RIGHT = GeneratorTests.RIGHT
+
+    def test_the_sentence_with_an_unknown_number_is_removed(self):
+        output = finding_output(self.RIGHT + ' This condition relates to ISO/IEC 27001:2022 control A.12.1.')
+        output['attributes']['potential_impact'] = ('Proposed: an office incident could destroy both copies. '
+                                                     'See control A.12.3 for backups.')
+        result = generate(output, authorized_requirements=rows(ISO_REFS))
+        draft = result['draft']
+        self.assertEqual(draft['content'], self.RIGHT)
+        attrs = {a['field']: a['proposed_value'] for a in draft['proposed_attributes']}
+        self.assertEqual(attrs['potential_impact'], 'Proposed: an office incident could destroy both copies.')
+        self.assertEqual(sorted(x['sentence'] for x in result['removed_sentences']),
+                         ['See control A.12.3 for backups.',
+                          'This condition relates to ISO/IEC 27001:2022 control A.12.1.'])
+
+    def test_known_numbers_stay_and_nothing_is_reported(self):
+        output = finding_output(self.RIGHT + ' The criterion to confirm is A.8.13.')
+        result = generate(output, authorized_requirements=rows(ISO_REFS))
+        self.assertIn('A.8.13', result['draft']['content'])
+        self.assertNotIn('removed_sentences', result)
+
+    def test_unknown_number_in_the_title_is_rejected(self):
+        output = finding_output(self.RIGHT, title='Potential finding: A.12.3 backups in the same office')
+        with self.assertRaisesRegex(ValueError, 'unknown_framework_reference'):
+            generate(output, authorized_requirements=rows(ISO_REFS))
+
+    def test_too_little_left_is_rejected(self):
+        output = finding_output(self.RIGHT)
+        output['evidence_request'] = 'Request the records required by ISO/IEC 27001:2022 control A.12.3 from IT.'
+        with self.assertRaisesRegex(ValueError, 'unknown_framework_reference'):
+            generate(output, authorized_requirements=rows(ISO_REFS))
+
+
 class LeakTests(unittest.TestCase):
     def test_words_of_another_subjects_weakness_are_a_leak(self):
         # Masar 08-02: the Wi-Fi policy spoke of "untested interfaces" taken from the portal.

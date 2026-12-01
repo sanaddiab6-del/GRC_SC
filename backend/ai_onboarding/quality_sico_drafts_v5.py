@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
-from ai_onboarding.case_plan_gates import planned_draft_failure
+from ai_onboarding.case_plan_gates import planned_draft_failure, sentences, unknown_framework_references
 from ai_onboarding.pre_assessment_topics import states_deficiency
 
 # Prefix, required type-specific fields, concrete drafting instructions.
@@ -337,6 +337,8 @@ REJECTION_HINTS = {
                                   'weaknesses_the_text_states_for_this_subject; write anything else as a condition to confirm.'),
     'finding_not_the_stated_deficiency': ('The finding or task was not about the weakness in objective_quote_VERIFIED. '
                                           'Use that weakness only, in its own words.'),
+    'unknown_framework_reference': ('The draft cited a control or clause number that the selected framework does '
+                                    'not have. Cite only references listed in the request, or none.'),
     'cross_subject_leak': ('The draft used words from a weakness of another subject. Write only about '
                            'planned_subject_from_objective and objective_quote_VERIFIED.'),
 }
@@ -498,6 +500,45 @@ _SUBJECT_STOPWORDS = frozenset('the our their its and for with all any are was w
 TITLE_MAX_CHARS = 110  # the schema's title maxLength
 
 
+def _field_texts(d):
+    """The free-text fields of a draft (the title is checked on its own)."""
+    return ([d['content'], d.get('evidence_request', ''), d.get('verification_question', '')]
+            + [a['proposed_value'] for a in d['attributes']])
+
+
+def without_sentences(d, bad, props, *, keep_fields=()):
+    """A copy of the draft without the sentences in `bad`. The code only deletes: the other
+    sentences stay word for word, and a field with no bad sentence is not touched (a clause
+    cut after ";" ends with "." instead). None when a field would fall below its minimum
+    length, so the caller rejects the draft as before."""
+    out = deepcopy(d)
+
+    def cut(text, minimum):
+        parts = sentences([text])
+        if not any(p in bad for p in parts):
+            return text
+        kept = ' '.join(p for p in parts if p not in bad)
+        if kept.endswith(';'):
+            kept = kept[:-1] + '.'
+        return kept if len(kept) >= max(minimum, 1) else None
+
+    for key in ('content', 'evidence_request', 'verification_question'):
+        new = cut(out.get(key, ''), props[key].get('minLength', 0))
+        if new is None:
+            return None
+        out[key] = new
+    attribute_specs = props['attributes']['properties']
+    for a in out['attributes']:
+        spec = attribute_specs.get(a['field'], {})
+        if 'enum' in spec or a['field'] in keep_fields:
+            continue
+        new = cut(a['proposed_value'], spec.get('minLength', 0))
+        if new is None:
+            return None
+        a['proposed_value'] = new
+    return out
+
+
 def subject_title(prefix, subject, title):
     """'Risk scenario: <Subject> — <rest of the model's title>', at most 110 characters."""
     subject = re.sub(r'\s+', ' ', str(subject)).strip()
@@ -556,6 +597,8 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     code,name,model,writer,dependencies,guidance=activity
     prefix,fields,contract=CONTRACTS[code]
     allowed_requirement_list=list(authorized_requirements)
+    # Every reference of the selected framework the user may read (the page sends them all).
+    framework_references = [str(r.get('reference')) for r in allowed_requirement_list if r.get('reference')]
     if code == 'requirement_reviews' and chosen_requirement:
         if not any(str(r.get('reference')) == str(chosen_requirement.get('reference')) and
                    str(r.get('requirement_id')) == str(chosen_requirement.get('requirement_id'))
@@ -700,6 +743,26 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     model_title = d['title']
     if planned_subject:
         d['title'] = subject_title(prefix, planned_subject, model_title)
+    removed_sentences = []
+    # Fields the code writes itself below (a finding's observed condition and criterion).
+    code_written = set()
+    if code == 'audit_findings':
+        code_written |= {'evaluation_criterion'} if criterion_requirement else set()
+        code_written |= {'observed_condition_pending'} if planned and planned_quote else set()
+    # A control or clause number must exist in the selected framework ("A.12.1" is not in
+    # ISO/IEC 27001:2022). Its sentence is removed; a title with one is rejected.
+    if framework_references:
+        if unknown_framework_references([model_title], framework_references):
+            raise ValueError('unknown_framework_reference')
+        checked = dict(d, attributes=[a for a in d['attributes'] if a['field'] not in code_written])
+        bad = {x for x in sentences(_field_texts(checked))
+               if unknown_framework_references([x], framework_references)}
+        if bad:
+            cleaned = without_sentences(d, bad, props, keep_fields=code_written)
+            if cleaned is None:
+                raise ValueError('unknown_framework_reference')
+            d = cleaned
+            removed_sentences += [{'gate': 'unknown_framework_reference', 'sentence': x} for x in sorted(bad)]
     validate_draft(code,d,earlier_same=prior_drafts,prior_records=allowed_context,
                    allowed_requirements=allowed_requirement_list if code=='requirement_reviews' else ())
     if code=='requirement_reviews' and chosen_requirement:
@@ -765,4 +828,7 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     if planned:
         result['planned'] = {'subject': planned_subject or None, 'quote': planned_quote or None,
                              'parent_reference': parent_reference or None}
+    if removed_sentences:
+        # What the code deleted, for the human reviewer and the measurements.
+        result['removed_sentences'] = removed_sentences
     return result
