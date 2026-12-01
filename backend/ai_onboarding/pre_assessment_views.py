@@ -33,7 +33,8 @@ from .pre_assessment_service import (
     plan_run,
     verify_facts,
 )
-from .pre_assessment_topics import TOPIC_ENUM, RequirementCandidate, build_candidates, shortlist_requirements
+from .pre_assessment_topics import (FACT_ROLES, TOPIC_ENUM, WEAKNESS_TYPES, RequirementCandidate, build_candidates,
+                                    shortlist_requirements)
 
 FEATURE_FLAG = "SICO_AI_PRE_ASSESSMENT_ENABLED"
 _FALSE = {"0", "false", "no", "off"}
@@ -140,6 +141,21 @@ class FactInput(serializers.Serializer):
     claim_en = serializers.CharField(required=False, allow_blank=True, max_length=600, default="")
     topics = serializers.ListField(child=serializers.ChoiceField(choices=TOPIC_ENUM), min_length=1, max_length=2)
     uncertain = serializers.BooleanField()
+    # Extract v2 (optional: a page or checkpoint without them keeps the regex rules). Checked
+    # again against the objective, like the quote.
+    role = serializers.ChoiceField(choices=("", *FACT_ROLES), required=False, default="")
+    weakness_words = serializers.CharField(required=False, allow_blank=True, max_length=200, default="")
+    subject_words = serializers.CharField(required=False, allow_blank=True, max_length=200, default="")
+    weakness_type = serializers.ChoiceField(choices=("", *WEAKNESS_TYPES), required=False, default="")
+
+
+def sent_fact(fact: dict) -> dict:
+    """A fact the page sends back, as verify_facts reads a model fact: every check runs again."""
+    return {"quote": fact["quote"], "claim_en": fact.get("claim_en", ""), "topics": fact["topics"],
+            "certainty": "uncertain" if fact["uncertain"] else "stated",
+            "role": "uncertain" if fact["uncertain"] and fact.get("role") == "weakness" else fact.get("role", ""),
+            "weakness_words": fact.get("weakness_words", ""), "subject_words": fact.get("subject_words", ""),
+            "weakness_type": fact.get("weakness_type", "")}
 
 
 class JudgeInput(serializers.Serializer):
@@ -210,6 +226,10 @@ class PreAssessmentExtractView(APIView):
                     "topics": list(f.topics),
                     "uncertain": f.uncertain,
                     "judgeable": f.judgeable,
+                    "role": f.role,
+                    "weakness_words": f.weakness_words,
+                    "subject_words": f.subject_words,
+                    "weakness_type": f.weakness_type,
                 }
                 for f in facts
             ],
@@ -239,11 +259,7 @@ class PreAssessmentJudgeView(APIView):
             return _refused("The selected framework is unavailable to this user.", "framework_unavailable", 403)
 
         sent = values["fact"]
-        facts, _dropped = verify_facts(
-            [{"quote": sent["quote"], "claim_en": sent.get("claim_en", ""), "topics": sent["topics"],
-              "certainty": "uncertain" if sent["uncertain"] else "stated"}],
-            values["objective"],
-        )
+        facts, _dropped = verify_facts([sent_fact(sent)], values["objective"])
         if not facts:
             return _refused("This fact is not quoted from the objective.", "fact_not_in_objective", 400)
         fact = replace(facts[0], index=values["fact_index"])
@@ -266,7 +282,7 @@ class PreAssessmentJudgeView(APIView):
         try:
             selection = provider_selection()
             raw = judge_fact(selection, sentence=fact.sentence, claim=fact.claim,
-                             uncertain=fact.uncertain, shortlist=shortlist)
+                             uncertain=fact.uncertain, shortlist=shortlist, fact=fact)
         except (AiProviderError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             return _refused("The AI model could not judge this fact. Nothing was saved.",
                             _failure_reason(exc), 503)
@@ -307,11 +323,7 @@ class PreAssessmentCommitView(APIView):
             return _refused("The selected framework is unavailable to this user.", "framework_unavailable", 403)
 
         sent_facts = values["facts"]
-        facts, _dropped = verify_facts(
-            [{"quote": f["quote"], "claim_en": f.get("claim_en", ""), "topics": f["topics"],
-              "certainty": "uncertain" if f["uncertain"] else "stated"} for f in sent_facts],
-            values["objective"], keep_order=True,
-        )
+        facts, _dropped = verify_facts([sent_fact(f) for f in sent_facts], values["objective"], keep_order=True)
         if len(facts) != len(sent_facts):
             return _refused("A fact is not quoted from the objective. Nothing was saved.", "fact_not_in_objective", 400)
         judgements_by_fact = {}

@@ -844,7 +844,12 @@ function preAssessmentFact(raw: any): Record<string, unknown> {
         claim_en: String(raw?.claim_en ?? '').slice(0, 600),
         topics: (Array.isArray(raw?.topics) ? raw.topics : []).slice(0, 2).map((t: unknown) => String(t).slice(0, 40)),
         uncertain: raw?.uncertain === true,
-        judgeable: raw?.judgeable === true
+        judgeable: raw?.judgeable === true,
+        // Extract v2: what the model read in the quote; the backend checks the words again.
+        role: String(raw?.role ?? '').slice(0, 40),
+        weakness_words: String(raw?.weakness_words ?? '').slice(0, 200),
+        subject_words: String(raw?.subject_words ?? '').slice(0, 200),
+        weakness_type: String(raw?.weakness_type ?? '').slice(0, 40)
     };
 }
 

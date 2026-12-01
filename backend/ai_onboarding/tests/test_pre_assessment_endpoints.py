@@ -126,7 +126,7 @@ class ExtractTests(_Base):
         reply = self.extract()
         self.assertEqual(reply.status_code, 200)
         self.assertEqual(len(provider.calls), 1)
-        self.assertEqual(provider.calls[0]["schema_name"], "sico_ai_pre_assessment_facts_v1")
+        self.assertEqual(provider.calls[0]["schema_name"], "sico_ai_pre_assessment_facts_v2")
         self.assertIn(NAJD, provider.calls[0]["user_payload"].values())
         quotes = [f["quote"] for f in reply.data["facts"]]
         # The safety net adds the stated weakness the model left out (its whole sentence);

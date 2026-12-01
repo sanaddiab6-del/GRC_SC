@@ -25,8 +25,11 @@ from typing import Any, Iterable
 
 from .pre_assessment_topics import (
     CONTEXT_ONLY,
+    FACT_ROLES,
     TOPICS,
+    WEAKNESS_TYPES,
     RequirementCandidate,
+    is_external_demand,
     is_maintenance_clause,
     is_uncertain,
     location_clause_mismatch,
@@ -197,20 +200,58 @@ class VerifiedFact:
     claim: str  # model paraphrase, used for retrieval only and never stored
     topics: tuple[str, ...]
     uncertain: bool
+    # Extract v2: what the model reads in the quote. Empty when the model gave nothing or
+    # when its words were not found (verify_facts); the regex rules then apply as before.
+    role: str = ""  # one of FACT_ROLES
+    weakness_words: str = ""  # the weakness, copied from the quote
+    subject_words: str = ""  # what the weakness is about, copied from the same sentence
+    weakness_type: str = ""  # one of WEAKNESS_TYPES
+
+    @property
+    def model_weakness(self) -> bool:
+        """The model says the quote states a weakness and the words it copied for the weakness
+        and for what it is about were found in the quote and its sentence."""
+        return self.role == "weakness" and bool(self.weakness_words and self.subject_words and self.weakness_type)
 
     @property
     def judgeable(self) -> bool:
-        return any(t != CONTEXT_ONLY for t in self.topics)
+        if not any(t != CONTEXT_ONLY for t in self.topics):
+            return False
+        if is_external_demand(self.sentence):
+            return False
+        # Background for the model, and no weakness word either: nothing to judge. With a
+        # weakness word the fact is still judged (at most To be confirmed, see below).
+        return not (self.role == "context" and not states_deficiency(self.quote))
 
     @property
     def states_deficiency(self) -> bool:
         # Checked on the quote, not the whole sentence: one sentence can hold a neutral
         # fact and a deficiency ("runs on a hosting company server and ... the same admin
         # password since 2022").
-        return states_deficiency(self.quote)
+        if self.role and self.role != "weakness":
+            # The model reads no weakness here: whatever words the quote has, nothing explicit.
+            return False
+        return self.model_weakness or states_deficiency(self.quote)
 
 
-_FIELD_NAMES = ("quote", "claim_en", "topics", "certainty", "ref_id", "relation", "violated_clause", "reason")
+_FIELD_NAMES = ("quote", "claim_en", "topics", "certainty", "role", "weakness_words", "subject_words",
+                "weakness_type", "ref_id", "relation", "violated_clause", "reason")
+MAX_COPIED_WORDS = 12
+
+
+def _choice(value: Any, allowed: tuple[str, ...]) -> str:
+    text = re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
+    return text if text in allowed else ""
+
+
+def copied_words(value: Any, text: str) -> str:
+    """The model's words if they are in the text verbatim (case and spacing aside), as the
+    text writes them; otherwise ''."""
+    cleaned = _clean_quote(str(value or ""))
+    if len(cleaned) < 3 or len(cleaned.split()) > MAX_COPIED_WORDS:
+        return ""
+    match = _find(cleaned, text)
+    return normalize_text(text[match.start():match.end()]) if match else ""
 _FIELD_BY_SIMPLE_KEY = {re.sub(r"[^a-z]", "", name): name for name in _FIELD_NAMES}
 
 
@@ -281,7 +322,15 @@ def verify_facts(raw_facts: Any, objective: str, *, keep_order: bool = False
             dropped.append({"reason": "duplicate_fact", "quote": quote[:80]})
             continue
         seen.add(key)
-        model_uncertain = str(raw.get("certainty") or "").strip().lower() not in CERTAIN_WORDS
+        role = _choice(raw.get("role"), FACT_ROLES)
+        model_uncertain = (str(raw.get("certainty") or "").strip().lower() not in CERTAIN_WORDS
+                           or role == "uncertain")
+        weakness = {}
+        if role == "weakness":
+            # The weakness must be in the quote, what it is about in the same sentence.
+            weakness = {"weakness_words": copied_words(raw.get("weakness_words"), verified.quote),
+                        "subject_words": copied_words(raw.get("subject_words"), verified.sentence),
+                        "weakness_type": _choice(raw.get("weakness_type"), WEAKNESS_TYPES)}
         facts.append(
             VerifiedFact(
                 index=len(facts),
@@ -292,6 +341,8 @@ def verify_facts(raw_facts: Any, objective: str, *, keep_order: bool = False
                 # The code decides too: an uncertain sentence stays uncertain whatever
                 # the model says.
                 uncertain=model_uncertain or is_uncertain(verified.sentence),
+                role=role,
+                **weakness,
             )
         )
     return _limit(facts, dropped, keep_order=keep_order)

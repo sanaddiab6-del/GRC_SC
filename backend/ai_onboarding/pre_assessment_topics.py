@@ -403,6 +403,35 @@ def states_deficiency(text: str) -> bool:
     return bool(_DEFICIENCY.search(_fold(text)))
 
 
+# What a fact is, as the model reads it (extract v2). The model decides whether a sentence
+# states a weakness, also one without a negative word ("The IT department of 6 people also
+# handles cybersecurity"); the code only checks the words it copied (pre_assessment_service).
+FACT_ROLES = ("weakness", "control_in_place", "context", "uncertain")
+WEAKNESS_TYPES = ("absent", "not_maintained", "shared", "combined_roles", "insecure_location", "insufficient")
+
+# Who wants compliance is background, not a fact about the organization's security: "The
+# Ministry requires us to comply with ECC before the next academic year" (Al-Noor,
+# 2026-12-01: it gave noise results).
+_COMPLIANCE_GOAL = re.compile(r"(?<![a-z0-9])(?:comply|complying|compliance|compliant|certif[a-z]*|accredit[a-z]*)(?![a-z0-9])")
+_EXTERNAL_PARTY = re.compile(
+    r"(?<![a-z0-9])(?:ministry|ministries|regulators?|regulatory|authority|authorities|government|central bank"
+    r"|banks?|auditors?|customers?|clients?|partners?|board|investors?|insurers?|nca|sama)(?![a-z0-9])"
+)
+_DEMAND = re.compile(
+    r"(?<![a-z0-9])(?:requires?|required|requiring|asks?|asked|demands?|demanded|mandates?|mandated"
+    r"|expects?|expected|wants?|wanted|obliges?|obliged)(?![a-z0-9])"
+)
+
+
+def is_external_demand(text: str) -> bool:
+    """A sentence that only says that someone wants compliance. A sentence that also states a
+    weakness ("the bank asked us because we still share one password") is not one."""
+    folded = _fold(text)
+    if states_deficiency(folded) or not _COMPLIANCE_GOAL.search(folded):
+        return False
+    return bool(_EXTERNAL_PARTY.search(folded) or _DEMAND.search(folded))
+
+
 def deficiency_cue_position(text: str) -> int | None:
     """Where the first weakness word stands in the (folded) text, or None."""
     match = _DEFICIENCY.search(_fold(text))
