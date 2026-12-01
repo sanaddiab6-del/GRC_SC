@@ -215,9 +215,12 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'finding_not_the_stated_deficiency|unstated_weakness_as_fact'):
             generate(finding_output(invented, title='Potential finding: No integrity verification of backups'))
 
-    def test_invented_year_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'invented_year'):
-            generate(finding_output(self.RIGHT + ' The NAS was installed in 2018 and never replaced.'))
+    def test_invented_year_sentence_is_removed(self):
+        # Was rejected before "repair instead of reject" (user, 2026-12-01).
+        result = generate(finding_output(self.RIGHT + ' The NAS was installed in 2018 and never replaced.'))
+        self.assertEqual(result['draft']['content'], self.RIGHT)
+        self.assertEqual(result['removed_sentences'],
+                         [{'gate': 'invented_year', 'sentence': 'The NAS was installed in 2018 and never replaced.'}])
 
     def test_finding_criterion_is_the_chosen_framework_requirement(self):
         # Was: model-made criteria such as "72 hours" (Masar, 2026-11-29).
@@ -298,6 +301,63 @@ class GeneratorReferenceTests(unittest.TestCase):
         output['evidence_request'] = 'Request the records required by ISO/IEC 27001:2022 control A.12.3 from IT.'
         with self.assertRaisesRegex(ValueError, 'unknown_framework_reference'):
             generate(output, authorized_requirements=rows(ISO_REFS))
+
+
+class RepairTests(unittest.TestCase):
+    """Repair instead of reject (user, 2026-12-01): for invented_year and
+    unstated_weakness_as_fact the code deletes only the failing sentences; the draft is kept
+    if every field stays above its minimum and every gate passes, otherwise rejected as before."""
+    RIGHT = GeneratorTests.RIGHT
+    INVENTED = 'The NAS has no encryption of the stored copies.'
+
+    def test_an_unstated_weakness_sentence_is_removed_word_for_word(self):
+        output = finding_output(self.RIGHT + ' ' + self.INVENTED)
+        output['verification_question'] = ('Is any backup copy kept outside the Amman office? '
+                                           'The NAS has no access logging.')
+        result = generate(output)
+        self.assertEqual(result['draft']['content'], self.RIGHT)
+        self.assertEqual(result['draft']['verification_question'],
+                         'Is any backup copy kept outside the Amman office?')
+        self.assertEqual(sorted(x['sentence'] for x in result['removed_sentences']),
+                         ['The NAS has no access logging.', self.INVENTED])
+        self.assertEqual({x['gate'] for x in result['removed_sentences']}, {'unstated_weakness_as_fact'})
+
+    def test_nothing_is_added(self):
+        output = finding_output(self.RIGHT + ' ' + self.INVENTED)
+        result = generate(output)
+        before = set(gates.sentences([output['content']]))
+        self.assertTrue(set(gates.sentences([result['draft']['content']])) <= before)
+
+    def test_too_little_left_is_rejected_with_the_gate(self):
+        short = 'Backups are copied every night to a NAS in the same office as the file server.'
+        with self.assertRaisesRegex(ValueError, 'unstated_weakness_as_fact'):
+            generate(finding_output(short + ' ' + self.INVENTED + ' The NAS also has no access logging at all.'))
+
+    def test_a_failing_title_is_rejected(self):
+        output = finding_output(self.RIGHT, title='Potential finding: NAS in the same office since 2018')
+        with self.assertRaisesRegex(ValueError, 'invented_year'):
+            generate(output)
+
+    def test_other_gates_are_not_repaired(self):
+        other = ('The warehouse Wi-Fi password has not been changed, so former staff could join the network and '
+                 'read shipment data. This possible finding needs the router settings and the change records '
+                 'before any conclusion; no verdict is given here.')
+        with self.assertRaisesRegex(ValueError, 'finding_not_the_stated_deficiency'):
+            generate(finding_output(other, title='Potential finding: Warehouse Wi-Fi password not changed'))
+
+    def test_code_written_fields_are_not_judged(self):
+        # The observed condition is replaced by the objective's sentence, so the model's words there
+        # neither fail the draft nor get repaired.
+        output = finding_output(self.RIGHT)
+        output['attributes']['observed_condition_pending'] = 'The NAS has no encryption since 2017.'
+        result = generate(output)
+        self.assertNotIn('removed_sentences', result)
+
+    def test_offending_sentences_name_their_gate(self):
+        found = gates.offending_sentences(['The Wi-Fi password was set in 2019.', 'The portal has no WAF.'],
+                                          code='threats', planned_quote='', own_weaknesses=[PORTAL])
+        self.assertEqual(found, [('The Wi-Fi password was set in 2019.', 'invented_year'),
+                                 ('The portal has no WAF.', 'unstated_weakness_as_fact')])
 
 
 class LeakTests(unittest.TestCase):

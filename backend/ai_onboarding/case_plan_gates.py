@@ -239,14 +239,46 @@ def leaked_terms(texts: Iterable[str], own_texts: Iterable[str], other_weaknesse
 _RULE_ACTIVITIES = frozenset({"policies", "evidence_requests"})
 
 
+def _gate_sources(planned_quote: str, own_weaknesses: list[str], objective: str, has_subject: bool
+                  ) -> tuple[list[str], list[str]]:
+    """The weaknesses the text states for this draft, and the sentences its years may come from.
+    A case-wide draft (human review, report: no subject and no quote) may use any year of the
+    objective."""
+    stated = list(own_weaknesses) + ([planned_quote] if planned_quote and states_deficiency(planned_quote) else [])
+    year_sources = stated + [planned_quote] + ([objective] if not has_subject and not planned_quote else [])
+    return stated, year_sources
+
+
+# Gates whose failing sentences the generator may delete instead of rejecting the draft.
+REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact"})
+
+
+def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_weaknesses: list[str],
+                        framework: str = "", objective: str = "", has_subject: bool = True
+                        ) -> list[tuple[str, str]]:
+    """Each sentence that makes a repairable gate fail, with that gate: a year its own sentences
+    of the objective do not contain, or a weakness stated as a fact that the text does not
+    state for this subject. Same rules as planned_draft_failure."""
+    stated, year_sources = _gate_sources(planned_quote, own_weaknesses, objective, has_subject)
+    found: list[tuple[str, str]] = []
+    for sentence in sentences(texts):
+        if invented_years([sentence], year_sources, framework):
+            found.append((sentence, "invented_year"))
+    if code not in _RULE_ACTIVITIES:
+        is_finding = code in ("audit_findings", "remediation") and bool(planned_quote)
+        taken = {x for x, _ in found}
+        found += [(x, "unstated_weakness_as_fact")
+                  for x in unstated_weaknesses(texts, stated, hedge_excuses=not is_finding) if x not in taken]
+    return found
+
+
 def planned_draft_failure(*, code: str, title: str, content: str, texts: list[str], planned_quote: str,
                           own_weaknesses: list[str], framework: str = "", objective: str = "",
                           has_subject: bool = True) -> str | None:
     """The first "the AI does not invent" gate a planned draft fails, or None. Same function for
     the generator and for replays of saved drafts. A case-wide draft (human review, report:
     no subject and no quote) may use any year of the objective."""
-    stated = list(own_weaknesses) + ([planned_quote] if planned_quote and states_deficiency(planned_quote) else [])
-    year_sources = stated + [planned_quote] + ([objective] if not has_subject and not planned_quote else [])
+    stated, year_sources = _gate_sources(planned_quote, own_weaknesses, objective, has_subject)
     if invented_years(texts, year_sources, framework):
         return "invented_year"
     is_finding = code in ("audit_findings", "remediation") and bool(planned_quote)

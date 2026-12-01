@@ -16,7 +16,8 @@ from jsonschema import Draft202012Validator
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
-from ai_onboarding.case_plan_gates import planned_draft_failure, sentences, unknown_framework_references
+from ai_onboarding.case_plan_gates import (REPAIRABLE_FAILURES, offending_sentences, planned_draft_failure,
+                                           sentences, unknown_framework_references)
 from ai_onboarding.pre_assessment_topics import states_deficiency
 
 # Prefix, required type-specific fields, concrete drafting instructions.
@@ -785,13 +786,42 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             if any(BORROWED_WEAKNESS.search(str(t)) for t in texts):
                 raise ValueError('borrowed_deficiency')
     if planned:
-        # The AI does not invent (planned drafts only).
-        texts = [model_title, d['content'], d.get('evidence_request', ''), d.get('verification_question', '')]
-        texts += [a['proposed_value'] for a in d['attributes']]
-        failure = planned_draft_failure(code=code, title=model_title, content=d['content'], texts=texts,
-                                        planned_quote=planned_quote, own_weaknesses=own_weaknesses,
-                                        framework=framework, objective=objective,
-                                        has_subject=bool(planned_subject))
+        # The AI does not invent (planned drafts only). Fields the code writes itself below are
+        # not the model's claims.
+        gate_args = dict(planned_quote=planned_quote, own_weaknesses=own_weaknesses, framework=framework,
+                         objective=objective, has_subject=bool(planned_subject))
+
+        def gate_texts(x):
+            return [model_title] + _field_texts(
+                dict(x, attributes=[a for a in x['attributes'] if a['field'] not in code_written]))
+
+        def failure_of(x):
+            return planned_draft_failure(code=code, title=model_title, content=x['content'], texts=gate_texts(x),
+                                         **gate_args)
+
+        failure = failure_of(d)
+        if failure in REPAIRABLE_FAILURES:
+            # Repair instead of reject: delete only the sentences that state an invented year or
+            # weakness (the code adds nothing). The draft is kept only if every field stays above
+            # its minimum and every gate passes on what is left; otherwise it is rejected as before.
+            bad = offending_sentences(gate_texts(d), code=code, **gate_args)
+            bad_text = {x for x, _ in bad}
+            cleaned = None
+            if bad_text and not bad_text & set(sentences([model_title])):
+                cleaned = without_sentences(d, bad_text, props, keep_fields=code_written)
+            if cleaned is not None:
+                try:
+                    validate_draft(code, cleaned, earlier_same=prior_drafts, prior_records=allowed_context,
+                                   allowed_requirements=allowed_requirement_list if code == 'requirement_reviews' else ())
+                except ValueError:
+                    cleaned = None
+            if cleaned is not None and planned_subject and code != 'assets' and \
+                    not _subject_named(planned_subject, model_title + ' ' + cleaned['content']):
+                cleaned = None
+            if cleaned is not None and failure_of(cleaned) is None:
+                d = cleaned
+                removed_sentences += [{'gate': gate, 'sentence': x} for x, gate in bad]
+                failure = None
         if failure:
             raise ValueError(failure)
         if code == 'audit_findings' and planned_quote:
