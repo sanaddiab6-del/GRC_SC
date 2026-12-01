@@ -375,3 +375,16 @@ class OwnerAndLimitTests(unittest.TestCase):
         self.assertEqual(len(kept), plan.MAX_ASSETS)
         self.assertEqual([a.index for a in assets], list(range(1, len(assets) + 1)))
         self.assertTrue(all(d["reason"] == "over_asset_limit" for d in dropped))
+
+
+class WholeWordTests(unittest.TestCase):
+    """Masar batch run (2026-11-30): "accountant" matched "accounts" by its first five letters,
+    so the driver accounts owned the training sentence."""
+
+    def test_whole_words_and_plurals_only(self):
+        self.assertFalse(plan.name_in_text("Driver accounts", "an accountant's laptop was infected"))
+        self.assertTrue(plan.name_in_text("Employee accounts", "Accounts of employees who left the company"))
+        self.assertTrue(plan.name_in_text("Daily backups", "Backups are taken daily"))
+        self.assertTrue(plan.name_in_text("Warehouse Wi-Fi", "connected to the warehouse Wi-Fi"))
+        self.assertTrue(plan.name_in_text("Card machines", "3 shops with card machines"))
+

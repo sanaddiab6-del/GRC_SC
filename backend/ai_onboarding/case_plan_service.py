@@ -124,11 +124,30 @@ def _compact(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", normalize_text(text).casefold())
 
 
+def _forms(word: str) -> set[str]:
+    """A word and its singular/plural forms ("account", "accounts"; "entry", "entries")."""
+    forms = {word, word + "s", word + "es"}
+    if word.endswith("ies"):
+        forms.add(word[:-3] + "y")
+    if word.endswith("es"):
+        forms.add(word[:-2])
+    if word.endswith("s"):
+        forms.add(word[:-1])
+    if word.endswith("y"):
+        forms.add(word[:-1] + "ies")
+    return forms
+
+
+def _name_words(name: str) -> list[str]:
+    return [w for w in _words(name) if len(w) >= 3 and w not in _STOPWORDS]
+
+
 def name_in_text(name: str, text: str) -> bool:
-    """At least one meaningful word of the name appears in the text (plural or not). Short
-    names written with a hyphen ("Wi-Fi") are compared without spaces and hyphens."""
-    stems = _name_stems(name)
-    if stems & {_stem(w) for w in _words(text)}:
+    """At least one meaningful word of the name appears in the text as a whole word, singular
+    or plural ("accounts" matches "account", never "accountant"). Short names written with a
+    hyphen ("Wi-Fi") are compared without spaces and hyphens."""
+    text_words = set(_words(text))
+    if any(_forms(w) & text_words for w in _name_words(name)):
         return True
     compact = _compact(name)
     return len(compact) >= 4 and compact in _compact(text)
@@ -257,8 +276,8 @@ def _mention_positions(name: str, text: str) -> list[int]:
     tokens = [w for w in _words(name) if w not in _STOPWORDS and len(w) >= 2]
     positions = []
     for token in tokens:
-        stem = re.escape(token[:5] if len(token) >= 5 else token)
-        positions += [m.start() for m in re.finditer(rf"(?<![a-z0-9]){stem}", folded)]
+        for form in _forms(token):
+            positions += [m.start() for m in re.finditer(rf"(?<![a-z0-9]){re.escape(form)}(?![a-z0-9])", folded)]
     return positions
 
 
