@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 # from the EXISTING deployed application, not redefined here.
 from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
-from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies
+from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies, weakness_types
 from ai_onboarding.case_plan_gates import (REPAIRABLE_FAILURES, offending_sentences, planned_draft_failure,
                                            sentences, unknown_framework_references)
 from ai_onboarding.pre_assessment_topics import states_deficiency
@@ -581,7 +581,7 @@ def _subject_named(subject, text):
 
 def generate_quality_draft(selection, *, organization,framework,objective,phase,draft_index,prior_drafts,case_context, authorized_requirements=(), chosen_requirement=None, rejection_feedback=(), focus_attempt=0,
                            planned_subject=None, planned_quote=None, parent_reference=None,
-                           criterion_requirement=None, in_case_plan=False):
+                           criterion_requirement=None, in_case_plan=False, stated_weaknesses=()):
     if type(phase) is not int or not 0<=phase<16 or type(draft_index) is not int or not 1<=draft_index<=12:
         raise ValueError('invalid_phase_or_draft')
     planned_subject = str(planned_subject or '').strip()[:PLANNED_SUBJECT_MAX_CHARS]
@@ -695,9 +695,19 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             'related_draft_references. If no control is listed, set linked_control_reference '
             'to UNLINKED - control draft needed and use no invented links. Never claim '
             'evidence exists or establishes compliance.')
-    # Weaknesses the objective states in a sentence that names this subject (code only).
-    own_weaknesses = ([s for s in stated_deficiencies(objective) if name_in_text(planned_subject, s)]
+    # Weaknesses the objective states in a sentence that names this subject: the cue words and
+    # the case plan's verified model weaknesses (also without a negative word).
+    deficiencies = stated_deficiencies(objective, stated_weaknesses)
+    own_weaknesses = ([s for s in deficiencies if name_in_text(planned_subject, s)]
                       if planned_subject else [])
+    # For the gates, a quote-only draft (finding, remediation) also owns the weakness of its own
+    # sentence when only the model found it (the cue-word one is added by the gates already).
+    gate_own = list(own_weaknesses)
+    stated_sentences = {x.casefold() for x in deficiencies}
+    if planned_quote and planned_quote.casefold() in stated_sentences and planned_quote not in gate_own:
+        gate_own.append(planned_quote)
+    # Their kind as the model typed it: a claim of the same kind in other words is not new.
+    own_types = weakness_types(gate_own, stated_weaknesses)
     if planned:
         prompt_payload['planned_subject_from_objective'] = planned_subject or None
         prompt_payload['objective_quote_VERIFIED'] = planned_quote or None
@@ -788,8 +798,8 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     if planned:
         # The AI does not invent (planned drafts only). Fields the code writes itself below are
         # not the model's claims.
-        gate_args = dict(planned_quote=planned_quote, own_weaknesses=own_weaknesses, framework=framework,
-                         objective=objective, has_subject=bool(planned_subject))
+        gate_args = dict(planned_quote=planned_quote, own_weaknesses=gate_own, framework=framework,
+                         objective=objective, has_subject=bool(planned_subject), own_types=own_types)
 
         def gate_texts(x):
             return [model_title] + _field_texts(

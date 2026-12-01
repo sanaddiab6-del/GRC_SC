@@ -11,8 +11,8 @@ from rest_framework import permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .case_plan_llm import extract_assets
-from .case_plan_service import assign_requirements, plan_case, stated_deficiencies, verify_assets
+from .case_plan_llm import extract_case_facts
+from .case_plan_service import assign_requirements, plan_case, stated_deficiencies, verify_assets, verify_weaknesses
 from .llm_errors import AiProviderError
 from .pre_assessment_views import _failure_reason, load_authorized_candidates, provider_selection, readable_framework
 
@@ -45,7 +45,7 @@ class CasePlanAssetsView(APIView):
             return _refused("The selected framework is unavailable to this user.", "framework_unavailable", 403)
         try:
             selection = provider_selection()
-            raw_assets = extract_assets(
+            raw_assets, raw_weaknesses = extract_case_facts(
                 selection,
                 organization=values["organization_name"],
                 framework_name=str(framework.name),
@@ -55,7 +55,10 @@ class CasePlanAssetsView(APIView):
             return _refused("The AI model could not read the objective. Nothing was saved.",
                             _failure_reason(exc), 503)
         assets, dropped = verify_assets(raw_assets, values["objective"])
-        deficiencies = stated_deficiencies(values["objective"])
+        # Weaknesses the model reads (also without a negative word), checked by code; the page
+        # sends them back with each draft request, where they are checked again.
+        weaknesses = verify_weaknesses(raw_weaknesses, values["objective"])
+        deficiencies = stated_deficiencies(values["objective"], weaknesses)
         plan = plan_case(assets, deficiencies)
         # Requirement reviews and finding criteria: the requirement each weakness is about,
         # from the requirements this user may read (code only, no model call).
@@ -69,6 +72,7 @@ class CasePlanAssetsView(APIView):
             ],
             "dropped": dropped,
             "stated_deficiencies": deficiencies,
+            "weaknesses": weaknesses,
             **plan,
             "model": getattr(selection.config, "model", ""),
             "business_records_written": False,

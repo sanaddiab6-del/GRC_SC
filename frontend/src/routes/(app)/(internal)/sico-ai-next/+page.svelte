@@ -66,8 +66,11 @@
     // checkpoints, or the plan could not be read) the page makes one draft per activity.
     type PlanSlot = { activity: number; index: number; draft_reference: string; subject: string | null;
         quote: string | null; parent_reference: string | null; requirement_reference: string | null };
+    // weaknesses: what the model read as a weakness (checked by the backend), sent back with
+    // each draft request and checked again there.
+    type PlanWeakness = { sentence: string; subject_words: string; weakness_type: string };
     type CasePlan = { counts: Record<string, number>; total: number; slots: PlanSlot[];
-        assets: { name: string; quote: string }[] };
+        assets: { name: string; quote: string }[]; weaknesses: PlanWeakness[] };
     let casePlan = $state<CasePlan | null>(null);
     let casePlanNote = $state('');
     const ACTIVITY_LABELS: Record<number, string> = {
@@ -98,7 +101,10 @@
         for (let n = 4; n <= 16; n++) counts[String(n)] = slots.filter((s) => s.activity === n).length;
         return { counts, total: slots.length, slots,
             assets: source.assets.slice(0, 6).map((a: any) => ({ name: String(a?.name ?? '').slice(0, 80),
-                quote: String(a?.quote ?? '').slice(0, 300) })) };
+                quote: String(a?.quote ?? '').slice(0, 300) })),
+            weaknesses: (Array.isArray(source.weaknesses) ? source.weaknesses : []).slice(0, 12).map((w: any) => ({
+                sentence: String(w?.sentence ?? '').slice(0, 600), subject_words: String(w?.subject_words ?? '').slice(0, 200),
+                weakness_type: String(w?.weakness_type ?? '').slice(0, 40) })) };
     }
     function planDoneCount(): number {
         if (!casePlan) return 0;
@@ -590,7 +596,8 @@
                         planned_quote: slot.plan?.quote ?? '',
                         parent_reference: parentRef,
                         criterion_reference: slot.step === 11 ? plannedRef : '',
-                        in_case_plan: slot.plan ? 'true' : ''
+                        in_case_plan: slot.plan ? 'true' : '',
+                        stated_weaknesses: JSON.stringify(slot.plan ? casePlan?.weaknesses ?? [] : [])
                     });
                     const item = (response.data as Record<string, any>)?.quality_draft_one;
                     if (!item || item.quality_contract_checked !== true || item.business_records_written !== false ||

@@ -16,10 +16,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .pre_assessment_service import normalize_text, verify_quote
+from .pre_assessment_service import copied_words, normalize_text, verify_quote
 from .pre_assessment_topics import (
+    WEAKNESS_TYPES,
     RequirementCandidate,
     deficiency_cue_position,
+    is_external_demand,
     is_uncertain,
     missing_anchors,
     shortlist_requirements,
@@ -335,9 +337,48 @@ def objective_sentences(objective: str) -> list[str]:
     return [s for s in (normalize_text(p) for p in _SENTENCE_SPLIT.split(objective or "")) if s]
 
 
-def stated_deficiencies(objective: str) -> list[str]:
-    """Sentences that state a deficiency and are not uncertain, in order (code only)."""
-    return [s for s in objective_sentences(objective) if states_deficiency(s) and not is_uncertain(s)]
+MAX_MODEL_WEAKNESSES = 12
+
+
+def verify_weaknesses(raw: Any, objective: str) -> list[dict[str, str]]:
+    """Weaknesses the model reads in the objective, also ones without a negative word ("The IT
+    department of 6 people also handles cybersecurity"). The code only checks: the quote is in
+    the objective, subject_words are in the same sentence, the type is from the closed list, and
+    the sentence is not uncertain and not a compliance demand. One per sentence. The page sends
+    them back with every draft request, where they are checked again the same way."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw[:MAX_MODEL_WEAKNESSES * 2]:
+        if not isinstance(item, dict):
+            continue
+        verified = verify_quote(str(_field(item, "quote", "sentence") or ""), objective)
+        if verified is None or is_uncertain(verified.sentence) or is_external_demand(verified.sentence):
+            continue
+        kind = re.sub(r"[\s-]+", "_", str(_field(item, "weakness_type") or "").strip().casefold())
+        subject = copied_words(_field(item, "subject_words"), verified.sentence)
+        key = verified.sentence.casefold()
+        if kind not in WEAKNESS_TYPES or not subject or key in seen:
+            continue
+        seen.add(key)
+        out.append({"sentence": verified.sentence, "subject_words": subject, "weakness_type": kind})
+    return out[:MAX_MODEL_WEAKNESSES]
+
+
+def stated_deficiencies(objective: str, weaknesses: Any = ()) -> list[str]:
+    """Sentences that state a deficiency and are not uncertain, in order: the cue words (code
+    only), and the sentences of the model's verified weaknesses (verify_weaknesses)."""
+    model = {str(w.get("sentence", "")).casefold() for w in weaknesses or () if isinstance(w, dict)}
+    return [s for s in objective_sentences(objective)
+            if not is_uncertain(s) and (states_deficiency(s) or s.casefold() in model)]
+
+
+def weakness_types(sentences: Any, weaknesses: Any) -> list[str]:
+    """The model's type of each of these weakness sentences that it typed."""
+    wanted = {str(s).casefold() for s in sentences or ()}
+    return list(dict.fromkeys(w["weakness_type"] for w in weaknesses or ()
+                              if isinstance(w, dict) and str(w.get("sentence", "")).casefold() in wanted))
 
 
 # --------------------------------------------------------------------------- counts

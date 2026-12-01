@@ -20,6 +20,7 @@ from .sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from .sico_ai_framework_batch_v3 import _load_authorized_requirements, _page_and_digest
 from .quality_sico_drafts_v5 import CONTRACTS, generate_quality_draft, rejection_hint
 from .pre_assessment_service import verify_quote
+from .case_plan_service import MAX_MODEL_WEAKNESSES, verify_weaknesses
 
 # Accept an intentionally small amount of untrusted case context. All drafts
 # are unsaved client-side objects and cannot grant access to SICO records.
@@ -62,6 +63,10 @@ class QualityDraftInput(serializers.Serializer):
     criterion_reference = serializers.CharField(required=False, allow_blank=True, max_length=100, default='')
     # A draft of a planned case that has no subject, quote or parent (human review, report).
     in_case_plan = serializers.BooleanField(required=False, default=False)
+    # The case plan's weaknesses as the model read them ({sentence, subject_words,
+    # weakness_type}); checked again against the objective in validate().
+    stated_weaknesses = serializers.ListField(child=serializers.DictField(), required=False, default=list,
+                                              max_length=MAX_MODEL_WEAKNESSES)
 
     def validate_previous_drafts(self, rows):
         if len(rows) > MAX_CONTEXT:
@@ -98,6 +103,8 @@ class QualityDraftInput(serializers.Serializer):
                 raise serializers.ValidationError({'parent_reference': 'Not a draft this activity can link to.'})
             if parent not in {row['draft_reference'] for row in values.get('previous_drafts', [])}:
                 raise serializers.ValidationError({'parent_reference': 'The parent draft is not in the checkpoint.'})
+        # Only weaknesses whose sentence, subject words and type still check out are used.
+        values['stated_weaknesses'] = verify_weaknesses(values.get('stated_weaknesses') or [], values['problem'])
         return values
 
 # Full framework coverage is tracked independently. A selected record is only
@@ -176,6 +183,7 @@ class SicoQualityDraftOneView(APIView):
                 parent_reference=values.get('parent_reference', ''),
                 criterion_requirement=criterion,
                 in_case_plan=values.get('in_case_plan', False),
+                stated_weaknesses=values.get('stated_weaknesses') or (),
             )
         except (AiProviderError, JsonSchemaError, ValueError, TimeoutError, TypeError, KeyError) as exc:
             # No secret provider URLs or sensitive prompts in the response.

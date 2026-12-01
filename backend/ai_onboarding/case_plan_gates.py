@@ -161,7 +161,31 @@ def _claims(sentence: str) -> list[tuple[int, set[str]]]:
     return claims
 
 
-def _unexcused_claims(sentence: str, own_weaknesses: Iterable[str], hedge_excuses: bool) -> list[set[str]]:
+# The kind of the subject's own weakness, as the model typed it in the case plan (closed list,
+# checked by case_plan_service.verify_weaknesses): a claim of the same kind in other words is
+# that weakness again. "stored in the same location as the servers", "not isolated from the
+# server systems" repeat "tapes stored in the same data room" (insecure_location; Al-Noor
+# threat 05-02 was rejected for these paraphrases, 2026-12-01). No kind for absent or
+# insufficient: their claims must still share a word with the weakness.
+_KIND_STEMS: dict[str, frozenset[str]] = {
+    "insecure_location": frozenset({"locat", "room", "site", "sites", "premi", "place", "build", "segre", "isola",
+                                    "separ", "offsi", "off-s"}),
+    "shared": frozenset({"share", "uniqu"}),
+    "not_maintained": frozenset({"chang", "test", "revie", "maint", "patch", "renew", "revis"}),
+    "combined_roles": frozenset({"share", "indep", "separ", "segre", "funct", "divis", "depar", "dutie", "duty"}),
+}
+_KIND_CUES: dict[str, frozenset[str]] = {
+    "insecure_location": frozenset({"same"}),
+    "shared": frozenset({"same", "shared", "share", "shares", "sharing"}),
+}
+
+
+def _same_kind(cue: str, claim: set[str], own_types: Iterable[str]) -> bool:
+    return any(cue in _KIND_CUES.get(t, ()) or claim & _KIND_STEMS.get(t, frozenset()) for t in own_types)
+
+
+def _unexcused_claims(sentence: str, own_weaknesses: Iterable[str], hedge_excuses: bool,
+                      own_types: Iterable[str] = ()) -> list[set[str]]:
     """The weaknesses a sentence states as facts about this subject that the objective does not
     state for it.
 
@@ -180,8 +204,11 @@ def _unexcused_claims(sentence: str, own_weaknesses: Iterable[str], hedge_excuse
     words = re.findall(r"[a-z][a-z0-9-]*", text)
     hedges = [i for i, w in enumerate(words) if w in _EPISTEMIC_WORDS]
     flagged = []
+    own_types = tuple(own_types)
     for position, claim in _claims(sentence):
         if claim & own_stems:
+            continue
+        if own_types and position < len(words) and _same_kind(words[position], claim, own_types):
             continue
         if hedge_excuses and any(h < position for h in hedges):
             continue
@@ -189,8 +216,8 @@ def _unexcused_claims(sentence: str, own_weaknesses: Iterable[str], hedge_excuse
     return flagged
 
 
-def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, hedge_excuses: bool = True
-                        ) -> list[str]:
+def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, hedge_excuses: bool = True,
+                        own_types: Iterable[str] = ()) -> list[str]:
     """Sentences that state a weakness as a fact that the objective does not state for this
     subject ("There is no audit trail", "The fleet app does not support account deactivation")."""
     own = list(own_weaknesses)
@@ -200,7 +227,7 @@ def unstated_weaknesses(texts: Iterable[str], own_weaknesses: Iterable[str], *, 
             continue
         if _PROCESS.search(sentence) or _CONDITIONAL_START.search(sentence) or sentence.rstrip().endswith("?"):
             continue  # a statement about the review, "Without X, ..." (a condition), or a question
-        if _unexcused_claims(sentence, own, hedge_excuses):
+        if _unexcused_claims(sentence, own, hedge_excuses, own_types):
             flagged.append(sentence)
     return flagged
 
@@ -254,8 +281,8 @@ REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact"})
 
 
 def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_weaknesses: list[str],
-                        framework: str = "", objective: str = "", has_subject: bool = True
-                        ) -> list[tuple[str, str]]:
+                        framework: str = "", objective: str = "", has_subject: bool = True,
+                        own_types: Iterable[str] = ()) -> list[tuple[str, str]]:
     """Each sentence that makes a repairable gate fail, with that gate: a year its own sentences
     of the objective do not contain, or a weakness stated as a fact that the text does not
     state for this subject. Same rules as planned_draft_failure."""
@@ -268,13 +295,14 @@ def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_
         is_finding = code in ("audit_findings", "remediation") and bool(planned_quote)
         taken = {x for x, _ in found}
         found += [(x, "unstated_weakness_as_fact")
-                  for x in unstated_weaknesses(texts, stated, hedge_excuses=not is_finding) if x not in taken]
+                  for x in unstated_weaknesses(texts, stated, hedge_excuses=not is_finding, own_types=own_types)
+                  if x not in taken]
     return found
 
 
 def planned_draft_failure(*, code: str, title: str, content: str, texts: list[str], planned_quote: str,
                           own_weaknesses: list[str], framework: str = "", objective: str = "",
-                          has_subject: bool = True) -> str | None:
+                          has_subject: bool = True, own_types: Iterable[str] = ()) -> str | None:
     """The first "the AI does not invent" gate a planned draft fails, or None. Same function for
     the generator and for replays of saved drafts. A case-wide draft (human review, report:
     no subject and no quote) may use any year of the objective."""
@@ -284,7 +312,8 @@ def planned_draft_failure(*, code: str, title: str, content: str, texts: list[st
     is_finding = code in ("audit_findings", "remediation") and bool(planned_quote)
     if is_finding and not shares_the_stated_weakness(f"{title} {content}", planned_quote):
         return "finding_not_the_stated_deficiency"
-    if code not in _RULE_ACTIVITIES and unstated_weaknesses(texts, stated, hedge_excuses=not is_finding):
+    if code not in _RULE_ACTIVITIES and unstated_weaknesses(texts, stated, hedge_excuses=not is_finding,
+                                                           own_types=own_types):
         return "unstated_weakness_as_fact"
     # cross_subject_leak is not applied (user, 2026-11-30): it rejected context words such as
     # "warehouse" in an ERP draft; isolating links is the main fix for cross-subject drafts.

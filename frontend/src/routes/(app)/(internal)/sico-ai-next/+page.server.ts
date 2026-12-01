@@ -156,7 +156,9 @@ export const actions = {
             planned_quote: String(form.get('planned_quote') ?? '').trim().slice(0, 600),
             parent_reference: String(form.get('parent_reference') ?? '').trim(),
             criterion_reference: String(form.get('criterion_reference') ?? '').trim().slice(0, 100),
-            in_case_plan: form.get('in_case_plan') === 'true'
+            in_case_plan: form.get('in_case_plan') === 'true',
+            // The case plan's weaknesses; the backend checks each one against the objective again.
+            stated_weaknesses: planWeaknesses(form.get('stated_weaknesses'))
         };
         if (payload.parent_reference && !CASE_PLAN_REF.test(payload.parent_reference)) {
             return fail(400, { case_draft_error: 'Invalid planned parent draft.' });
@@ -823,8 +825,24 @@ function casePlanFrom(data: Record<string, any>): Record<string, unknown> | null
         slots,
         assets: data.assets.slice(0, 6).map((a: any) => ({
             name: String(a?.name ?? '').slice(0, 80), quote: String(a?.quote ?? '').slice(0, 300)
-        }))
+        })),
+        weaknesses: planWeaknesses(JSON.stringify(Array.isArray(data.weaknesses) ? data.weaknesses : []))
     };
+}
+
+// What the model read as a weakness in the objective; only these fields, with the backend's limits.
+function planWeaknesses(raw: unknown): { sentence: string; subject_words: string; weakness_type: string }[] {
+    try {
+        const value = JSON.parse(String(raw ?? '[]'));
+        if (!Array.isArray(value)) return [];
+        return value.slice(0, 12).filter((w: any) => w && typeof w === 'object').map((w: any) => ({
+            sentence: String(w.sentence ?? '').slice(0, 600),
+            subject_words: String(w.subject_words ?? '').slice(0, 200),
+            weakness_type: String(w.weakness_type ?? '').slice(0, 40)
+        }));
+    } catch {
+        return [];
+    }
 }
 
 // Same limit as the backend (pre_assessment_service.MAX_FACTS).
