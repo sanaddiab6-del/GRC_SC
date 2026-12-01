@@ -128,6 +128,30 @@ class HedgePositionTests(unittest.TestCase):
                                                    [PORTAL]), [])
 
 
+class ParaphraseTests(unittest.TestCase):
+    """Masar batch3 (2026-12-01): "This shared access increases the risk" and "without dedicated
+    accounts" repeat the mailbox's own weakness ("shares one mailbox and one password")."""
+
+    MAILBOX = "The finance team of 5 people shares one mailbox and one password."
+
+    def test_sharing_repeats_shares(self):
+        for text in ("This shared access increases the risk of unauthorized access.",
+                     "The team works without dedicated accounts.",
+                     "There are no individual logins for the five members."):
+            self.assertEqual(gates.unstated_weaknesses([text], [self.MAILBOX], hedge_excuses=False), [], text)
+
+    def test_sharing_is_not_own_where_the_text_states_no_sharing(self):
+        text = "The portal runs on a shared hosting platform."
+        self.assertEqual(gates.unstated_weaknesses([text], [PORTAL]), [text])
+
+    def test_testing_repeats_penetration_test(self):
+        # Already true before this change; kept so it stays true.
+        self.assertEqual(gates.unstated_weaknesses(["The web portal lacks penetration testing."], [PORTAL],
+                                                   hedge_excuses=False), [])
+        self.assertEqual(gates.unstated_weaknesses(["The lack of testing leaves the portal exposed."], [PORTAL],
+                                                   hedge_excuses=False), [])
+
+
 class FindingTests(unittest.TestCase):
     def test_finding_must_be_about_its_own_weakness(self):
         invented = "Potential finding: no integrity verification or hashing of the backup files."

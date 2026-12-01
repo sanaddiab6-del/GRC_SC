@@ -74,6 +74,8 @@ _EQUIVALENT = {
     "teste": "test", "testi": "test", "tests": "test", "valid": "test", "verif": "test",
     "crede": "passw", "passw": "passw",
     "accou": "accou", "login": "accou", "usern": "accou",
+    # "no dedicated / individual accounts" is the same weakness as "shares one password".
+    "share": "share", "dedic": "share", "indiv": "share",
     "evalu": "asses", "asses": "asses",
 }
 
@@ -122,7 +124,9 @@ def invented_years(texts: Iterable[str], own_texts: Iterable[str], framework: st
 # ("lack of password rotation" -> password, rotation; "no hashing" -> hashing). Adjectives that
 # are a weakness by themselves ("unencrypted") are their own claim.
 _CLAIM_CUES = frozenset({"lack", "lacks", "lacking", "no", "not", "never", "without", "missing", "absent",
-                         "none", "nor", "shared", "share", "shares", "same", "still", "only"})
+                         "none", "nor", "shared", "share", "shares", "sharing", "same", "still", "only"})
+# "shared access", "shared setup": the sharing itself is the claim, whatever follows it.
+_SHARE_CUES = frozenset({"shared", "share", "shares", "sharing"})
 _SELF_CLAIMS = frozenset({"unencrypted", "unmasked", "plaintext", "cleartext", "unsecured", "unprotected",
                           "unmonitored", "unpatched", "outdated", "unsupported"})
 _CLAIM_SKIP = frozenset("""
@@ -150,7 +154,9 @@ def _claims(sentence: str) -> list[tuple[int, set[str]]]:
             if nxt in _CLAIM_SKIP or len(nxt) < 3:
                 continue
             taken.append(nxt)
-        if taken:
+        if word in _SHARE_CUES:
+            claims.append((i, _stems(" ".join(taken)) | {"share"}))
+        elif taken:
             claims.append((i, _stems(" ".join(taken)) or {taken[0][:5]}))
     return claims
 
