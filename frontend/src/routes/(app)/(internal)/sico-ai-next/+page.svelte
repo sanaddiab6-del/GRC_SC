@@ -334,7 +334,8 @@
         outcome: 'accepted' | 'rejected', detail: string) {
         const event = { activity, index, elapsed_seconds, outcome, detail: detail.slice(0, 180) };
         attemptHistory = [...attemptHistory.slice(-19), event];
-        lastAttemptInfo = `Activity ${activity}, draft ${index}: ${outcome} after ${elapsed_seconds}s${outcome === 'rejected' ? ` · ${event.detail}` : ''}.`;
+        // Rejections stay in the request history for the reviewer; the status line stays calm.
+        if (outcome === 'accepted') lastAttemptInfo = `Activity ${activity}, draft ${index}: accepted after ${elapsed_seconds}s.`;
     }
     // Fixed first pass: one substantive draft in each of the 13 AI work areas.
     // Framework, scope and setup are displayed separately as source-backed
@@ -451,12 +452,37 @@
         } catch (error) { draftedCaseError = error instanceof Error ? error.message : 'Checkpoint could not be loaded.'; }
         finally { input.value = ''; }
     }
-    function nextQualitySlot(): { step: number, index: number, plan?: PlanSlot } | null {
+    // A draft the quality gates reject is tried again at once, each time with the rejection
+    // reason and a different focus; the gates never relax. After this many attempts in one run
+    // it is set aside quietly ("needs review") and the run goes on; only the drafts that need
+    // it as parent wait. Every attempt stays in the request history for the reviewer.
+    const MAX_QUALITY_ATTEMPTS = 3;
+    // A technical failure (timeout, model busy or down) is not about the draft: the same
+    // request is sent again after a short wait, then the run stops with a plain message.
+    const TECHNICAL_RETRY_DELAYS_MS = [5000, 15000];
+    const MODEL_UNAVAILABLE_MESSAGE = 'The AI model is not answering right now, so generation is paused. All accepted drafts are kept. Choose "Resume automatic generation" in a few minutes.';
+    function isContentRejection(error: unknown): boolean {
+        const reason = (error as { rejection?: { failure_reason?: unknown } })?.rejection?.failure_reason;
+        return typeof reason === 'string' && !/^(?:ai_)?provider_|timeout/.test(reason);
+    }
+    function waitMs(ms: number) { return new Promise<void>((resolve) => setTimeout(resolve, ms)); }
+    // The calm end-of-run line: how many drafts are ready, how many need a reviewer.
+    function runSummary(needsReview: Set<string>): string {
+        const ready = casePlan ? planDoneCount() : qualityDrafts.length;
+        const total = casePlan ? casePlan.total : Math.max(ready + needsReview.size, generationOrder.length * targetDraftsPerActivity);
+        const waiting = Math.max(0, total - ready - needsReview.size);
+        if (!needsReview.size && !waiting) return `${ready} of ${total} drafts ready. Review the drafts; framework assessment is not complete.`;
+        return `${ready} of ${total} drafts ready, ${needsReview.size} need review` +
+            (needsReview.size ? ` (${[...needsReview].sort().join(', ')})` : '') +
+            (waiting ? `, ${waiting} wait for a draft that needs review` : '') +
+            '. "Resume automatic generation" tries them again.';
+    }
+    function nextQualitySlot(skip: Set<string> = new Set()): { step: number, index: number, plan?: PlanSlot } | null {
         if (casePlan) {
             // Follow the plan in order; a draft waits until its parent draft exists.
             const done = new Set(qualityDrafts.map((r) => r.draft.draft_reference));
             for (const plan of casePlan.slots) {
-                if (done.has(plan.draft_reference)) continue;
+                if (done.has(plan.draft_reference) || skip.has(plan.draft_reference)) continue;
                 if (plan.parent_reference && !done.has(plan.parent_reference)) continue;
                 return { step: plan.activity, index: plan.index, plan };
             }
@@ -467,7 +493,8 @@
             if (existing.length < targetDraftsPerActivity) {
                 const used = new Set(existing.map(r => r.draft.draft_reference));
                 for (let index = 1; index <= targetDraftsPerActivity; index++) {
-                    if (!used.has(`draft-${String(step).padStart(2, '0')}-${String(index).padStart(2, '0')}`))
+                    const ref = `draft-${String(step).padStart(2, '0')}-${String(index).padStart(2, '0')}`;
+                    if (!used.has(ref) && !skip.has(ref))
                         return { step, index };
                 }
             }
@@ -503,12 +530,13 @@
                 await loadCasePlan();
                 saveLocalDraftCheckpoint();
             }
+            const rejectionsThisRun: Record<string, number> = {};
+            const technicalFailures: Record<string, number> = {};
+            const needsReview = new Set<string>();
             while (!stopAfterPhase && qualityScopeKey() === draftedCaseScope) {
-                const slot = nextQualitySlot();
+                const slot = nextQualitySlot(needsReview);
                 if (!slot) {
-                    draftedCaseNotice = casePlan && planDoneCount() < casePlan.total
-                        ? 'Some planned drafts wait for an earlier draft that was not accepted. Resume to try again.'
-                        : 'First pass complete. Review the drafts; framework assessment is not complete.';
+                    draftedCaseNotice = runSummary(needsReview);
                     break;
                 }
                 currentGeneratingActivity = slot.step;
@@ -544,8 +572,7 @@
                     ? (plannedRef || String(authorizedSourceRows[(slot.index - 1) % authorizedSourceRows.length]?.reference ?? ''))
                     : '';
                 const key = slotAttemptKey(slot.step, slot.index);
-                // Only one model request per activity slot per run. A rejected
-                // response is visible immediately; Resume rotates the focus.
+                // One model request at a time; each attempt of a slot uses the next focus.
                 const attempt = Math.min(30, nextAttemptBySlot[key] ?? 0);
                 const started = Date.now();
                 draftedCaseNotice = casePlan
@@ -576,6 +603,7 @@
                     const { [key]: _accepted, ...remainingRejections } = lastRejectionBySlot;
                     lastRejectionBySlot = remainingRejections;
                     recordDraftAttempt(slot.step, slot.index, elapsed, 'accepted', 'Draft validated');
+                    technicalFailures[key] = 0;
                     qualityDrafts = [...qualityDrafts, item];
                     draftedCaseNotice = `Generated ${qualityDrafts.filter(r => r.provenance === 'qwen_quality_single_authenticated_v7').length} new quality-checked drafts. Last request: ${elapsed}s. Source: ${authorizedSourceRows.length} authorized requirements. No records saved.`;
                     saveLocalDraftCheckpoint();
@@ -589,14 +617,31 @@
                         saveLocalDraftCheckpoint();
                         break;
                     }
+                    if (!isContentRejection(error)) {
+                        // Technical: same request again after a short wait (same focus, the
+                        // draft was not judged); then a plain message instead of an error code.
+                        recordDraftAttempt(slot.step, slot.index, elapsed, 'rejected', `Technical: ${message}`);
+                        const failures = (technicalFailures[key] ?? 0) + 1;
+                        technicalFailures[key] = failures;
+                        saveLocalDraftCheckpoint();
+                        if (failures > TECHNICAL_RETRY_DELAYS_MS.length) {
+                            draftedCaseNotice = MODEL_UNAVAILABLE_MESSAGE;
+                            break;
+                        }
+                        draftedCaseNotice = 'The AI model is busy. Trying again in a few seconds…';
+                        await waitMs(TECHNICAL_RETRY_DELAYS_MS[failures - 1]);
+                        continue;
+                    }
+                    // The quality gates rejected the draft: the next attempt gets the reason and
+                    // a different focus. Logged for the reviewer, not shown as an error.
                     nextAttemptBySlot = { ...nextAttemptBySlot, [key]: Math.min(30, attempt + 1) };
                     const rejection = (error as { rejection?: unknown })?.rejection;
                     if (rejection) lastRejectionBySlot = { ...lastRejectionBySlot, [key]: rejection };
                     recordDraftAttempt(slot.step, slot.index, elapsed, 'rejected', message);
                     qualityIssues = [...qualityIssues.slice(-29), `Activity ${slot.step}: ${message} (${elapsed}s)`];
-                    draftedCaseError = `Activity ${slot.step} was not accepted after ${elapsed}s. ${message} The next Resume will try a different focus; previous drafts are preserved.`;
+                    rejectionsThisRun[key] = (rejectionsThisRun[key] ?? 0) + 1;
+                    if (rejectionsThisRun[key] >= MAX_QUALITY_ATTEMPTS) needsReview.add(key);
                     saveLocalDraftCheckpoint();
-                    break;
                 }
             }
         } catch (error) {
@@ -1437,7 +1482,6 @@
                         </details>
                     {/if}
                     {#if localCheckpointInfo}<p class="footnote">{localCheckpointInfo}</p>{/if}
-                    {#if qualityIssues.length}<p class="footnote">Failed attempts: {qualityIssues.length}. Last: {qualityIssues[qualityIssues.length-1]}</p>{/if}
                     {#each qualityDrafts as item (item.draft.draft_reference)}
                         <article class="sico-case-draft">
                             <h4>{item.draft.title} <span class="footnote">{item.draft.draft_reference}</span></h4>
