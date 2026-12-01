@@ -388,3 +388,22 @@ class WholeWordTests(unittest.TestCase):
         self.assertTrue(plan.name_in_text("Warehouse Wi-Fi", "connected to the warehouse Wi-Fi"))
         self.assertTrue(plan.name_in_text("Card machines", "3 shops with card machines"))
 
+
+class NamelessCredentialTests(unittest.TestCase):
+    """Masar batch run (2026-11-30): "one password" was counted as an asset and took the Wi-Fi's
+    weakness, so the Wi-Fi itself was cut."""
+
+    def test_a_nameless_password_belongs_to_the_asset_of_its_sentence(self):
+        model = [asset("Shared mailbox", "shares one mailbox and one password", "communication_service"),
+                 asset("One password", "shares one mailbox and one password", "identity_or_account"),
+                 asset("Warehouse Wi-Fi", "connected to the warehouse Wi-Fi", "network_or_remote_access")]
+        assets, dropped = plan.verify_assets(model, MASAR)
+        self.assertEqual(names(assets), ["Warehouse Wi-Fi", "Shared mailbox"])
+        self.assertIn({"reason": "part_of_asset", "name": "One password"}, dropped)
+
+    def test_admin_password_keeps_its_own_name(self):
+        self.assertIn("Admin account", names(plan.verify_assets(PETRA_MODEL, PETRA)[0]))
+        self.assertFalse(plan._credential_of("Admin password", ["Website", "Hosting company server"],
+                                             "Our website runs on a hosting company server and the developer still "
+                                             "uses the same admin password since 2022."))
+

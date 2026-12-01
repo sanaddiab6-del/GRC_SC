@@ -254,7 +254,7 @@ def verify_assets(raw_assets: Any, objective: str) -> tuple[list[VerifiedAsset],
     names = [n for _p, n, _t, _q, _s in unique]
     whole: list[tuple[int, str, str, str, str]] = []
     for item in unique:
-        if _credential_of(item[1], [n for n in names if n != item[1]]):
+        if _credential_of(item[1], [n for n in names if n != item[1]], item[4]):
             dropped.append({"reason": "part_of_asset", "name": item[1]})
             continue
         whole.append(item)
@@ -301,12 +301,23 @@ _CREDENTIAL_WORDS = frozenset({"password", "passwords", "passphrase", "passphras
                                "login", "logins", "pin", "pins"})
 
 
-def _credential_of(name: str, others: list[str]) -> bool:
-    """The name is a credential ("Wi-Fi password") of another listed asset ("warehouse Wi-Fi")."""
+# Words that do not name what a credential opens ("one password", "shared password").
+_NAMELESS = frozenset({"one", "single", "shared", "same", "common", "team", "group", "generic"})
+
+
+def _credential_of(name: str, others: list[str], sentence: str = "") -> bool:
+    """The name is a credential ("Wi-Fi password") of another listed asset ("warehouse Wi-Fi").
+    A credential with no name of its own ("one password", "shared password") belongs to an
+    asset named in the same sentence ("shares one mailbox and one password" -> the mailbox);
+    "admin password" keeps its own name and stays."""
     words = _words(name)
     if not any(w in _CREDENTIAL_WORDS for w in words):
         return False
-    base = "".join(w for w in words if w not in _CREDENTIAL_WORDS and w not in _STOPWORDS)
+    named = [w for w in words if w not in _CREDENTIAL_WORDS and w not in _STOPWORDS]
+    if not [w for w in named if w not in _NAMELESS]:
+        return any(not any(w in _CREDENTIAL_WORDS for w in _words(o)) and name_in_text(o, sentence)
+                   for o in others)
+    base = "".join(named)
     if len(base) < 3:
         return False
     for other in others:
