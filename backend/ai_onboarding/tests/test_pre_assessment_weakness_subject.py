@@ -82,6 +82,20 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(result.kind, rules.KIND_TO_BE_CONFIRMED)
 
 
+ECC_293 = ("The cybersecurity requirements for backup and recovery management must include at least the "
+           "following: 2-9-3-1 Scope and coverage of backups to cover critical technology and information assets. "
+           "2-9-3-2 Ability to perform quick recovery of data and systems after cybersecurity incidents.")
+
+
+class LocationTests(unittest.TestCase):
+    def test_weakness_of_place_is_partial_at_most(self):
+        # Najd re-measurement 2026-12-02: 2-9-3 Non-compliant x3; gold: Partially at most.
+        result = outcome("We take backups once a week to an external hard drive kept in the same server room",
+                         ECC_293, "Ability to perform quick recovery of data and systems after cybersecurity incidents",
+                         weakness_type="insecure_location", subject_words="backups")
+        self.assertEqual(result.kind, rules.KIND_PARTIAL)
+
+
 class SubjectFirstRetrievalTests(unittest.TestCase):
     def test_requirements_on_the_weakness_subject_come_first(self):
         # Al-Noor measurement 2026-12-01: 1-3-4 was rank 17, the short list held 1-8-x and 1-1-x.

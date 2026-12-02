@@ -527,6 +527,10 @@ _LOCATION_CLAUSE = re.compile(
 )
 
 
+def states_location_gap(quote: str) -> bool:
+    return bool(_LOCATION_GAP.search(_fold(quote)))
+
+
 def location_clause_mismatch(quote: str, clause: str) -> bool:
     """True when the quote states a weakness of place and the cited clause is not about
     availability, recovery or a separate site."""

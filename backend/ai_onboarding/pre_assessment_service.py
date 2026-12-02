@@ -39,6 +39,7 @@ from .pre_assessment_topics import (
     shortlist_requirements,
     states_absence,
     states_deficiency,
+    states_location_gap,
     states_maintenance_gap,
     states_nonexistence,
     states_obligation_or_plan,
@@ -493,6 +494,10 @@ def decide_outcome(
     if requirement_conditional:
         return Outcome(KIND_POTENTIAL_GAP, verified_clause)
     if maintenance_gap:
+        return Outcome(KIND_PARTIAL, verified_clause)
+    # A weakness of place: the thing exists, it is only kept in the wrong place, so a clause it
+    # weakens is met in part at most (Najd 2-9-3 was Non-compliant in all 3 runs, 2026-12-02).
+    if weakness_type == "insecure_location" or states_location_gap(fact_quote):
         return Outcome(KIND_PARTIAL, verified_clause)
     # Total absence ("staff have never received any training"): a broken clause is broken
     # entirely, whatever strength the model chose. A lighter result than the text is wrong too.
