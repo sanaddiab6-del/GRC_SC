@@ -437,8 +437,10 @@ _DEMAND = re.compile(
 # policy was approved and must be implemented within 2 months" (ISO CITY, 2026-12-01: the model
 # copied "must be implemented within 2 months" as the weakness, A.5.1 became Partially).
 _OBLIGATION_OR_PLAN = re.compile(
-    r"(?<![a-z0-9])(?:must|shall|should|will|plans?|planned|planning|going to|needs? to|has to|have to"
-    r"|is to be|are to be|scheduled|intends?|intended)(?![a-z0-9])"
+    # "plan" only as a verb: "no business continuity plan" is a weakness, not a plan
+    # (2026-12-02: the bare noun turned Al-Noor 3-1-1 from 3/3 to 0/3).
+    r"(?<![a-z0-9])(?:must|shall|should|will|(?:plan|plans|planned|planning|scheduled|intends?|intended)\s+to"
+    r"|going to|needs? to|has to|have to|is to be|are to be)(?![a-z0-9])"
 )
 
 

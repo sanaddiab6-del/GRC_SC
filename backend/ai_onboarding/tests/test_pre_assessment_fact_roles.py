@@ -104,6 +104,18 @@ class PlanIsNotAWeaknessTests(unittest.TestCase):
         self.assertFalse(facts[0].model_weakness)
         self.assertFalse(facts[0].states_deficiency)
 
+    def test_plan_as_a_noun_is_still_a_weakness(self):
+        # 2026-12-02 re-measurement: "no business continuity plan" was dropped as a "plan".
+        from ai_onboarding.pre_assessment_topics import states_obligation_or_plan
+        self.assertFalse(states_obligation_or_plan("no business continuity plan"))
+        self.assertFalse(states_obligation_or_plan("no incident response plan and no plans for one"))
+        self.assertTrue(states_obligation_or_plan("we plan to buy a firewall"))
+        self.assertTrue(states_obligation_or_plan("is scheduled to be reviewed"))
+        f = fact("There is no business continuity plan", role="weakness",
+                 weakness_words="no business continuity plan", subject_words="business continuity plan",
+                 weakness_type="absent")
+        self.assertTrue(f.model_weakness)
+
     def test_case_plan_skips_it_too(self):
         from ai_onboarding.case_plan_service import verify_weaknesses
         self.assertEqual(verify_weaknesses([{"quote": "must be implemented within 2 months",
