@@ -258,8 +258,13 @@ MAX_COPIED_WORDS = 12
 
 
 def _choice(value: Any, allowed: tuple[str, ...]) -> str:
+    """The allowed value the model meant. A cut word that starts only one allowed value counts
+    ("weak" -> weakness: Najd, all 3 runs of 2026-12-01 lost the IT manager's weakness)."""
     text = re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
-    return text if text in allowed else ""
+    if text in allowed:
+        return text
+    starts = [a for a in allowed if len(text) >= 4 and a.startswith(text)]
+    return starts[0] if len(starts) == 1 else ""
 
 
 def copied_words(value: Any, text: str) -> str:

@@ -59,6 +59,14 @@ class ModelWeaknessTests(unittest.TestCase):
                  subject_words="IT department", weakness_type="bad governance")
         self.assertFalse(f.model_weakness)
 
+    def test_cut_role_word_is_read_when_unambiguous(self):
+        # Najd measurement 2026-12-01: the model wrote "role": "weak" in all 3 runs.
+        f = fact(IT_TEAM, role="weak", weakness_words="also handles cybersecurity",
+                 subject_words="IT department", weakness_type="combined_roles")
+        self.assertEqual(f.role, "weakness")
+        self.assertTrue(f.model_weakness)
+        self.assertEqual(fact(IT_TEAM, role="con").role, "")  # too short to tell
+
     def test_type_spelling_is_normalised(self):
         f = fact(IT_TEAM, role="Weakness", weakness_words="also handles cybersecurity",
                  subject_words="IT department", weakness_type="combined roles")
