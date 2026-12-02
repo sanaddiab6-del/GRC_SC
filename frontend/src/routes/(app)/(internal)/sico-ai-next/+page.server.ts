@@ -846,7 +846,7 @@ function planWeaknesses(raw: unknown): { sentence: string; subject_words: string
 }
 
 // Same limit as the backend (pre_assessment_service.MAX_FACTS).
-const PRE_ASSESSMENT_MAX_FACTS = 10;
+const PRE_ASSESSMENT_MAX_FACTS = 13;
 
 const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

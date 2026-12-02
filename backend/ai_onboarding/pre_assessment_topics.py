@@ -53,6 +53,9 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "stor*", "retention", "retain*", "sensitive authentication data", "personal data",
         "personally identifiable", "pii", "privacy", "confidential*", "classif*",
         "trade secret*", "intellectual property",
+        # "full card numbers may appear in the application logs" is about masking (ISO A.8.11
+        # "Data masking"; Nawras, 2026-12-02: that requirement had no term of any topic).
+        "mask*",
     ),
     "encryption_keys": (
         "encrypt*", "cryptograph*", "key management", "cryptographic key*", "tls",
@@ -539,6 +542,9 @@ def _forms(*words: str) -> re.Pattern[str]:
 CLAUSE_WORDS_BY_TYPE: dict[str, re.Pattern[str]] = {
     # An activity never done also breaks the clause that asks for it to be done ("The program must
     # be conducted periodically" for "never received any awareness training").
+    # Not "defining": ISO A.5.1 "Measures include defining scope, setting goals" is about what a policy
+    # contains, not about establishing it (replay 2026-12-02: it let 2 wrong clauses through). The
+    # judge is told which words to copy instead (pre_assessment_llm.clause_hint).
     "absent": _forms("define", "defined", "establish", "established", "establishes", "document", "documented",
                      "implement", "implemented", "implements", "develop", "developed", "develops",
                      "conduct", "conducted", "conducting", "perform", "performed", "provide", "provided"),
@@ -565,10 +571,30 @@ _LEAVERS = re.compile(
     r"\b(?:left\s+the\s+(?:company|firm|organi[sz]ation|university|school)|who\s+left|former\s+(?:employees?|staff|drivers?)"
     r"|leavers?|ex-employees?|departed|departure|resigned|terminated|termination)\b"
 )
+def states_leaver_gap(quote: str) -> bool:
+    return bool(_LEAVERS.search(_fold(quote)))
+
+
 _LEAVER_CLAUSE = re.compile(r"\b(?:remov\w*|revok\w*|revocation|terminat\w*|disabl\w*|deactivat\w*|de-?provision\w*|offboard\w*)")
 
 
 _BACKUP_FORMS = re.compile(r"\bback(?:ed|ing)?[\s-]?ups?\b|\bbackups?\b")
+
+
+# Logs that nobody reviews (Nawras, 2026-12-02: "Application logs are collected, but nobody reviews
+# them"). The logs exist; what is never done is looking at them, so only a clause that asks for
+# monitoring, analysis or review is broken (ISO A.8.15 "to support monitoring", A.8.16 "ongoing
+# monitoring"), and entirely: the activity itself never happens.
+_LOGS = re.compile(r"\b(?:logs?|logging|logged|audit\s+trails?)\b")
+_NOBODY_REVIEWS = re.compile(
+    r"\b(?:nobody|no\s+one|no-one|never|not)\b(?:\s+\w+){0,3}?\s+(?:review|monitor|analy[sz]|check|look\s+at|read)\w*"
+)
+_LOG_REVIEW_CLAUSE = re.compile(r"\b(?:monitor\w*|analy[sz]\w*|review\w*)")
+
+
+def states_log_review_gap(quote: str) -> bool:
+    text = _fold(quote)
+    return bool(_LOGS.search(text) and _NOBODY_REVIEWS.search(text))
 
 
 def _distinctive(text: str) -> set[str]:
@@ -584,6 +610,8 @@ def clause_fits_weakness(clause: str, *, weakness_type: str, weakness_words: str
     text = _fold(clause)
     if _LEAVERS.search(_fold(quote)):
         return bool(_LEAVER_CLAUSE.search(text))
+    if states_log_review_gap(quote):
+        return bool(_LOG_REVIEW_CLAUSE.search(text))
     if not weakness_type:
         return True
     if weakness_type == "not_maintained":
@@ -836,9 +864,19 @@ _GENERIC_SUBJECT_WORDS = frozenset(
 )
 
 
+# Words that name the same subject in other forms (Nawras, 2026-12-02): "Application logs" is the
+# subject of ISO A.8.15 "Logging"; a "third-party call center" that of A.5.19 "Information security
+# in supplier relationships" and A.5.20 "... supplier agreements" (A.5.19 was rank 8).
+_SUBJECT_SAME = {
+    **dict.fromkeys(("log", "logs", "logged", "logging"), "loggi"),
+    **dict.fromkeys(("third-party", "third-parties", "vendor", "vendors", "supplier", "suppliers", "provider",
+                     "providers", "outsourced", "outsourcing", "contractor", "contractors"), "suppl"),
+}
+
+
 def _subject_stems(text: str) -> set[str]:
-    return {w[:5] for w in _WORD_RE.findall(_fold(text))
-            if len(w) >= 4 and w not in _GENERIC_SUBJECT_WORDS and w not in _STOPWORDS}
+    return {_SUBJECT_SAME.get(w, w[:5]) for w in _WORD_RE.findall(_fold(text))
+            if (len(w) >= 4 or w in _SUBJECT_SAME) and w not in _GENERIC_SUBJECT_WORDS and w not in _STOPWORDS}
 
 
 def subject_matches(subject_words: str, requirement_subject: str) -> bool:

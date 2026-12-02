@@ -260,12 +260,12 @@ class CommitInputTests(unittest.TestCase):
         })
         self.assertTrue(form.is_valid(), form.errors)
 
-    def test_up_to_ten_facts_reach_the_commit(self):
+    def test_up_to_max_facts_reach_the_commit(self):
         fact = {"quote": "We do not have a documented cybersecurity strategy", "claim_en": "",
                 "topics": ["governance_policy"], "uncertain": False}
         body = {"framework_id": FRAMEWORK.id, "organization_name": "Najd Water Services", "objective": NAJD}
-        ten = views.CommitInput(data={**body, "facts": [fact] * 10,
-                                      "judgements": [{"fact_index": 9, "items": []}]})
+        ten = views.CommitInput(data={**body, "facts": [fact] * 13,
+                                      "judgements": [{"fact_index": 12, "items": []}]})
         self.assertTrue(ten.is_valid(), ten.errors)
-        eleven = views.CommitInput(data={**body, "facts": [fact] * 11})
+        eleven = views.CommitInput(data={**body, "facts": [fact] * 14})
         self.assertFalse(eleven.is_valid())

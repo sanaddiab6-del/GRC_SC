@@ -41,6 +41,7 @@ from .pre_assessment_topics import (
     states_absence,
     states_deficiency,
     states_location_gap,
+    states_log_review_gap,
     states_maintenance_gap,
     states_nonexistence,
     states_obligation_or_plan,
@@ -49,7 +50,11 @@ from .pre_assessment_topics import (
     weakness_type_from_quote,
 )
 
-MAX_FACTS = 10  # was 6: Masar Logistics states 7 weaknesses in 9 sentences
+MAX_FACTS = 13  # was 10: Nawras Pay states 9 weaknesses, 2 measures in place and 1 doubt
+# Of these, at most MAX_WEAKNESS_FACTS stated weaknesses: the other slots are kept for measures in
+# place and uncertain sentences, which become To be confirmed (Nawras, 2026-12-02: "MFA is enabled
+# on the AWS console" and "All company laptops are encrypted" were crowded out by 10 weaknesses).
+MAX_WEAKNESS_FACTS = 10
 MAX_RAW_FACTS = 20
 # The model's certainty words read as "stated"; anything else is uncertain. Uncertainty is
 # still found by the code in the sentence ("we think", "not sure"), whatever the model says.
@@ -58,7 +63,9 @@ MIN_QUOTE_CHARS = 12
 MAX_QUOTE_SHARE = 0.6
 MAX_CLAIM_CHARS = 140
 MAX_RESULTS_PER_FACT = 3
-MAX_RESULTS_PER_RUN = 15
+# Every judged fact keeps its strongest result whatever this cap (apply_caps): with 15 and no such
+# rule the last facts lost everything (Nawras, 2026-12-02: the logs and card-number sentences).
+MAX_RESULTS_PER_RUN = 20
 MAX_QUOTED_CHARS = 300
 NAME_MAX_CHARS = 200
 
@@ -378,7 +385,20 @@ def verify_facts(raw_facts: Any, objective: str, *, keep_order: bool = False
 
 def _limit(facts: list[VerifiedFact], dropped: list[dict[str, str]], *, keep_order: bool
            ) -> tuple[list[VerifiedFact], list[dict[str, str]]]:
-    ordered = list(facts) if keep_order else sorted(facts, key=_fact_priority)
+    if keep_order:
+        ordered = list(facts)
+    else:
+        ranked = sorted(facts, key=_fact_priority)
+        weaknesses = [f for f in ranked if _fact_priority(f) == 0]
+        others = [f for f in ranked if _fact_priority(f) in (1, 2)]
+        background = [f for f in ranked if _fact_priority(f) == 3]
+        # Weaknesses first, but measures in place and doubts keep their reserved slots; a slot
+        # nobody else needs goes back to the next weakness.
+        first = weaknesses[:MAX_WEAKNESS_FACTS]
+        kept_others = others[:MAX_FACTS - len(first)]
+        rest = weaknesses[MAX_WEAKNESS_FACTS:][:MAX_FACTS - len(first) - len(kept_others)]
+        ordered = first + rest + kept_others
+        ordered += [f for f in ranked if f not in ordered and f not in background] + background
     for fact in ordered[MAX_FACTS:]:
         dropped.append({"reason": "too_many_facts", "quote": fact.quote[:80]})
     return [replace(fact, index=i) for i, fact in enumerate(ordered[:MAX_FACTS])], dropped
@@ -472,7 +492,9 @@ def decide_outcome(
     # Only a thing that does not exist at all is not documented either; an activity never done
     # ("never received any training") does not show that its programme was never approved.
     absent = (weakness_type == "absent" or not weakness_type) and states_nonexistence(fact_quote)
-    maintenance_gap = weakness_type == "not_maintained" or states_maintenance_gap(fact_quote)
+    # Logs nobody reviews: the review never happens at all, whatever type the model chose.
+    maintenance_gap = ((weakness_type == "not_maintained" or states_maintenance_gap(fact_quote))
+                       and not states_log_review_gap(fact_quote))
     missing = missing_anchors(requirement_subject, verified_clause, fact_quote)
     if same_subject:
         implied = ((IMPLIED_BY_TYPE["absent"] if absent else frozenset())
@@ -531,7 +553,8 @@ def apply_caps(
     per_run: int = MAX_RESULTS_PER_RUN,
 ) -> list[PlannedResult]:
     """One result per requirement (the strongest), at most per_fact per fact and per_run
-    in total. Stronger results and earlier facts are kept first."""
+    in total. Stronger results and earlier facts are kept first, but every fact keeps its own
+    strongest result even past per_run: a cap must never make a stated sentence vanish."""
     best: dict[str, PlannedResult] = {}
     for item in planned:
         current = best.get(item.requirement_key)
@@ -542,16 +565,19 @@ def apply_caps(
             best[item.requirement_key] = item
 
     ordered = sorted(best.values(), key=lambda p: (-p.outcome.strength, p.fact_index, p.rank))
-    kept: list[PlannedResult] = []
-    per_fact_count: dict[int, int] = {}
+    own_best = {}
+    for item in ordered:
+        own_best.setdefault(item.fact_index, item)
+    kept: list[PlannedResult] = list(own_best.values()) if per_fact else []
+    per_fact_count: dict[int, int] = {i: 1 for i in own_best} if per_fact else {}
     for item in ordered:
         if len(kept) >= per_run:
             break
-        if per_fact_count.get(item.fact_index, 0) >= per_fact:
+        if item in kept or per_fact_count.get(item.fact_index, 0) >= per_fact:
             continue
         per_fact_count[item.fact_index] = per_fact_count.get(item.fact_index, 0) + 1
         kept.append(item)
-    return kept
+    return sorted(kept, key=lambda p: (-p.outcome.strength, p.fact_index, p.rank))
 
 
 def _ref_from_clause(clause: str, shortlist: list[RequirementCandidate]) -> str | None:

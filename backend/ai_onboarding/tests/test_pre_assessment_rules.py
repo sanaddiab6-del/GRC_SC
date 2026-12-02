@@ -110,12 +110,12 @@ class FactTests(unittest.TestCase):
         self.assertTrue(facts[0].uncertain)
 
     def test_at_most_max_facts_and_no_duplicates(self):
-        objective = ". ".join(f"Finding number {i} is about our backups" for i in range(14)) + "."
+        objective = ". ".join(f"Finding number {i} is about our backups" for i in range(16)) + "."
         raw = [{"quote": f"Finding number {i} is about our backups", "topics": ["backup_continuity"],
-                "certainty": "stated"} for i in range(14)]
+                "certainty": "stated"} for i in range(16)]
         raw.append(dict(raw[0]))
         facts, dropped = rules.verify_facts(raw, objective)
-        self.assertEqual(rules.MAX_FACTS, 10)
+        self.assertEqual(rules.MAX_FACTS, 13)
         self.assertEqual(len(facts), rules.MAX_FACTS)
         self.assertEqual([f.index for f in facts], list(range(rules.MAX_FACTS)))
         self.assertTrue(any(d["reason"] == "too_many_facts" for d in dropped))
@@ -124,7 +124,7 @@ class FactTests(unittest.TestCase):
     def test_stated_weaknesses_are_never_the_facts_left_out(self):
         # Masar Logistics (2026-11-29): 3 stated weaknesses were never checked because the
         # model listed neutral facts first and only 6 were kept.
-        neutral = [f"Office number {i} is in Amman" for i in range(10)]
+        neutral = [f"Office number {i} is in Amman" for i in range(13)]
         weak = ["Backups go to a NAS in the same office", "Our IT policy has never been reviewed"]
         objective = ". ".join(neutral + weak + ["We think the vendor may still have access"]) + "."
         raw = [{"quote": q, "topics": ["governance_policy"], "certainty": "stated"} for q in neutral]
@@ -136,6 +136,32 @@ class FactTests(unittest.TestCase):
         self.assertEqual([f.quote for f in facts[:2]], weak)
         self.assertTrue(facts[2].uncertain)
         self.assertEqual(sum(d["reason"] == "too_many_facts" for d in dropped), 3)
+
+    def test_measures_in_place_and_doubts_keep_their_slots(self):
+        # Nawras Pay (2026-12-02): 10 stated weaknesses crowded out "MFA is enabled ..." and
+        # "All company laptops are encrypted"; they must still be judged (To be confirmed at most).
+        weak = [f"We have no control number {i}" for i in range(12)]
+        kept = ["MFA is enabled on the AWS console", "All company laptops are encrypted",
+                "We think card numbers may appear in the logs"]
+        objective = ". ".join(weak + kept) + "."
+        raw = [{"quote": q, "topics": ["governance_policy"], "certainty": "stated", "role": "weakness"} for q in weak]
+        raw += [{"quote": kept[0], "topics": ["mfa"], "certainty": "stated", "role": "control_in_place"},
+                {"quote": kept[1], "topics": ["encryption_keys"], "certainty": "stated", "role": "control_in_place"},
+                {"quote": kept[2], "topics": ["sensitive_data_storage"], "certainty": "uncertain", "role": "uncertain"}]
+        facts, dropped = rules.verify_facts(raw, objective)
+        quotes = [f.quote for f in facts]
+        self.assertEqual(len(facts), rules.MAX_FACTS)
+        for q in kept:
+            self.assertIn(q, quotes)
+        self.assertEqual(sum(q in weak for q in quotes), rules.MAX_WEAKNESS_FACTS)
+        self.assertEqual(sum(d["reason"] == "too_many_facts" for d in dropped), 2)
+
+    def test_free_reserved_slots_go_back_to_weaknesses(self):
+        weak = [f"We have no control number {i}" for i in range(14)]
+        objective = ". ".join(weak) + "."
+        raw = [{"quote": q, "topics": ["governance_policy"], "certainty": "stated", "role": "weakness"} for q in weak]
+        facts, _dropped = rules.verify_facts(raw, objective)
+        self.assertEqual(len(facts), rules.MAX_FACTS)
 
     def test_commit_keeps_the_order_the_page_sent(self):
         objective = "Office number 1 is in Amman. Backups go to a NAS in the same office."
@@ -399,8 +425,20 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(len(r4), 1)
         self.assertEqual(r4[0].outcome.kind, rules.KIND_NON_COMPLIANT)
 
-        many = [planned(f"x{f}-{r}", f, r, rules.KIND_TO_BE_CONFIRMED) for f in range(6) for r in range(3)]
+        many = [planned(f"x{f}-{r}", f, r, rules.KIND_TO_BE_CONFIRMED) for f in range(8) for r in range(3)]
         self.assertEqual(len(rules.apply_caps(many)), rules.MAX_RESULTS_PER_RUN)
+
+    def test_the_run_cap_never_drops_a_whole_fact(self):
+        # Nawras Pay (2026-12-02): 15 results from the first facts left the logs and card-number
+        # sentences with nothing written.
+        def planned(key, fact, rank, kind):
+            return rules.PlannedResult(key, key, fact, rank, rules.Outcome(kind, "c" * 20), "s")
+
+        strong = [planned(f"n{f}-{r}", f, r, rules.KIND_NON_COMPLIANT) for f in range(7) for r in range(3)]
+        weak = [planned(f"t{f}", f, 0, rules.KIND_TO_BE_CONFIRMED) for f in range(7, 12)]
+        kept = rules.apply_caps(strong + weak)
+        self.assertEqual({k.fact_index for k in kept}, set(range(12)))
+        self.assertEqual(sum(k.outcome.kind == rules.KIND_NON_COMPLIANT for k in kept), rules.MAX_RESULTS_PER_RUN - 5)
 
 
 class ObservationTests(unittest.TestCase):
