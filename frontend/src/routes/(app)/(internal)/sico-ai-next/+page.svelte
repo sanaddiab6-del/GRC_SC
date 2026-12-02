@@ -1409,13 +1409,23 @@
                             <p class="footnote">Step {Math.min(preAssessStep + 1, preAssessSteps)} of {preAssessSteps} · Nothing is saved until the last step.</p>
                         {/if}
                         {#if preAssessResult}
-                            <p class="message" role="status">
-                                Pre-assessment saved as {preAssessResult.ref_id} (v{preAssessResult.version}):
-                                {preAssessResult.summary.non_compliant} non-compliant · {preAssessResult.summary.partially_compliant} partially compliant ·
-                                {preAssessResult.summary.potential_gap} potential gaps · {preAssessResult.summary.to_be_confirmed} to be confirmed ·
-                                {preAssessResult.summary.not_assessed_untouched} not assessed.
-                                <a href={`/compliance-assessments/${preAssessResult.audit_id}`}>Open the audit</a>
-                            </p>
+                            <section class="pa-result" role="status" aria-label="Pre-assessment result">
+                                <div class="pa-result-head">
+                                    <div>
+                                        <span class="pa-result-label">Pre-assessment saved</span>
+                                        <strong class="pa-result-id">{preAssessResult.ref_id}</strong>
+                                        <span class="pa-result-version">v{preAssessResult.version}</span>
+                                    </div>
+                                    <a class="pa-result-open" href={`/compliance-assessments/${preAssessResult.audit_id}`}>Open the audit</a>
+                                </div>
+                                <ul class="pa-result-counts">
+                                    <li class="pa-count pa-nc"><strong>{preAssessResult.summary.non_compliant}</strong><span>Non-compliant</span></li>
+                                    <li class="pa-count pa-partial"><strong>{preAssessResult.summary.partially_compliant}</strong><span>Partially compliant</span></li>
+                                    <li class="pa-count pa-tbc"><strong>{preAssessResult.summary.to_be_confirmed + preAssessResult.summary.potential_gap}</strong><span>To be confirmed</span></li>
+                                    <li class="pa-count pa-na"><strong>{preAssessResult.summary.not_applicable}</strong><span>Not applicable</span></li>
+                                </ul>
+                                <p class="pa-result-note">Preliminary results from the objective only. Every result is in review; "Not applicable" marks requirements the objective does not cover — confirm or change them in the audit.</p>
+                            </section>
                         {/if}
                         {#if preAssessError}<p class="message error" role="alert">{preAssessError}</p>{/if}
                     </div>
@@ -1531,6 +1541,23 @@
     .framework-coverage { margin:20px 0 16px; padding:16px; border:1px solid rgba(134,185,174,.25); border-radius:12px; }
     .framework-coverage-title { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
     .pre-assessment { display:grid; gap:8px; }
+    .pa-result { margin-top:6px; padding:18px; border:1px solid #355166; border-radius:13px; background:#132137; }
+    .pa-result-head { display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; }
+    .pa-result-label { display:block; font-size:12px; color:#9eb4c9; letter-spacing:.04em; margin-bottom:4px; }
+    .pa-result-id { font-size:20px; color:#e9f6f8; letter-spacing:.02em; }
+    .pa-result-version { margin-left:8px; font-size:12px; color:#9eb4c9; }
+    .pa-result-open { background:#73e2c9; color:#082630; border-radius:9px; padding:11px 18px; font-weight:750; font-size:14px; text-decoration:none; }
+    .pa-result-open:hover { background:#8cecd6; }
+    .pa-result-counts { list-style:none; margin:16px 0 0; padding:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+    .pa-count { border-radius:10px; padding:12px; border:1px solid; display:grid; gap:4px; }
+    .pa-count strong { font-size:22px; line-height:1; }
+    .pa-count span { font-size:12px; }
+    .pa-nc { border-color:#975c58; background:#3a2226; color:#f4b8b1; }
+    .pa-partial { border-color:#b58e44; background:#342c1b; color:#f3deaf; }
+    .pa-tbc { border-color:#4b78a8; background:#18283f; color:#b9d6f5; }
+    .pa-na { border-color:#4d5b6a; background:#1b2330; color:#b8c3cf; }
+    .pa-result-note { margin:12px 0 0; font-size:12px; line-height:1.6; color:#9eb4c9; }
+    @media(max-width:800px){ .pa-result-counts { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     .case-plan { margin: 8px 0; }
     .case-plan-assets, .case-plan-counts { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; line-height: 1.5; color: #c9dbe8; }
     .case-plan-counts { columns: 2; }

@@ -754,6 +754,7 @@ export const actions = {
                         partially_compliant: count('partially_compliant'),
                         potential_gap: count('potential_gap'),
                         to_be_confirmed: count('to_be_confirmed'),
+                        not_applicable: count('not_applicable_untouched'),
                         not_assessed_untouched: count('not_assessed_untouched')
                     }
                 }
