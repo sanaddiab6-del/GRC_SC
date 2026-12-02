@@ -173,9 +173,11 @@ class PlanCountTests(unittest.TestCase):
     def test_counts_for_the_four_scenarios(self):
         expected = {
             # assets, chain width, findings, total
-            "petra": (PETRA_MODEL, PETRA, 5, 5, 1, 37),
+            # One chain per stated weakness (Nawras, 2026-12-02): the hosting server and the admin
+            # account share one weakness sentence, so one chain (Petra), the same for Najd's backups.
+            "petra": (PETRA_MODEL, PETRA, 5, 4, 1, 33),
             "iso_city": (ISO_CITY_MODEL, ISO_CITY, 3, 3, 0, 25),
-            "najd": (NAJD_MODEL, NAJD, 3, 3, 5, 39),
+            "najd": (NAJD_MODEL, NAJD, 3, 2, 5, 33),
             # Over 40: policies, control tests and residual go to 1 each first (budget (a)).
             "zaytouna": (ZAYTOUNA_MODEL, ZAYTOUNA, 6, 5, 4, 42),
         }

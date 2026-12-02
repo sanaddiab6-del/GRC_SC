@@ -422,6 +422,10 @@ def _chain_order(assets: list[VerifiedAsset], deficiencies: list[str]) -> list[V
     return order
 
 
+def _sentence_key(sentence: str) -> str:
+    return normalize_text(sentence or "").casefold().rstrip(".!?؟ ")
+
+
 def _ref(activity: int, index: int) -> str:
     return f"draft-{activity:02d}-{index:02d}"
 
@@ -435,7 +439,21 @@ def plan_case(assets: list[VerifiedAsset], deficiencies: list[str]) -> dict[str,
     tests and residual reviews go to one each before the chain is shortened.
     """
     chain_order = _chain_order(assets, deficiencies)
-    width = len(assets)
+    # One chain per stated weakness: a second asset of the same weakness sentence gets no chain of
+    # its own, so the slot goes to the next asset (Nawras, 2026-12-02: threats 05-01 and 05-05 were
+    # both the shared admin account, on the database and on the account).
+    weakness_keys = {_sentence_key(s) for s in deficiencies}
+    chained: set[str] = set()
+    chain: list[VerifiedAsset] = []
+    for a in chain_order:
+        key = _sentence_key(a.sentence)
+        if key in weakness_keys:
+            if key in chained:
+                continue
+            chained.add(key)
+        chain.append(a)
+    chain_order = chain
+    width = len(chain_order)
 
     def total(w: int, t: bool) -> int:
         return sum(_counts(len(assets), w, len(deficiencies), t).values())
@@ -443,7 +461,7 @@ def plan_case(assets: list[VerifiedAsset], deficiencies: list[str]) -> dict[str,
     # Every asset that owns a stated weakness gets a chain, even when that goes over the limit
     # (user, 2026-11-30); the limit only shortens the chain of assets without a weakness.
     owners = {_owner([a.name for a in assets], s) for s in deficiencies} - {None}
-    min_width = min(len(owners), len(assets))
+    min_width = min(len(owners), len(chain_order))
     trimmed = total(width, False) > MAX_TOTAL_DRAFTS
     while width > min_width and total(width, trimmed) > MAX_TOTAL_DRAFTS:
         width -= 1
