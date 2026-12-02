@@ -81,6 +81,28 @@ class ModelWeaknessTests(unittest.TestCase):
         self.assertEqual((f.weakness_words, f.subject_words, f.weakness_type), ("", "", ""))
 
 
+class PlanIsNotAWeaknessTests(unittest.TestCase):
+    ISO_CITY = ("ISO CITY is a university in Amman. All data is hosted on internal on-premise servers, including "
+                "student and staff records. A new internal data protection policy was approved and must be "
+                "implemented within 2 months.")
+
+    def test_obligation_copied_as_weakness_is_not_a_weakness(self):
+        # ISO CITY measurement 2026-12-01: A.5.1 Partially from this plan.
+        facts, _ = rules.verify_facts([{
+            "quote": "A new internal data protection policy was approved and must be implemented within 2 months",
+            "claim_en": "", "topics": ["governance_policy"], "certainty": "stated", "role": "weakness",
+            "weakness_words": "must be implemented within 2 months", "subject_words": "data protection policy",
+            "weakness_type": "not_maintained"}], self.ISO_CITY)
+        self.assertFalse(facts[0].model_weakness)
+        self.assertFalse(facts[0].states_deficiency)
+
+    def test_case_plan_skips_it_too(self):
+        from ai_onboarding.case_plan_service import verify_weaknesses
+        self.assertEqual(verify_weaknesses([{"quote": "must be implemented within 2 months",
+                                             "subject_words": "data protection policy",
+                                             "weakness_type": "not_maintained"}], self.ISO_CITY), [])
+
+
 class ContextTests(unittest.TestCase):
     def test_who_asks_for_compliance_is_never_judged(self):
         f = fact("The Ministry requires us to comply with ECC before the next academic year")

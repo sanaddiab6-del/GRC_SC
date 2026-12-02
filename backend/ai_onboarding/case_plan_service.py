@@ -24,6 +24,7 @@ from .pre_assessment_topics import (
     is_external_demand,
     is_uncertain,
     missing_anchors,
+    states_obligation_or_plan,
     shortlist_requirements,
     states_deficiency,
     topics_for_text,
@@ -356,6 +357,8 @@ def verify_weaknesses(raw: Any, objective: str) -> list[dict[str, str]]:
         verified = verify_quote(str(_field(item, "quote", "sentence") or ""), objective)
         if verified is None or is_uncertain(verified.sentence) or is_external_demand(verified.sentence):
             continue
+        if not states_deficiency(verified.quote) and states_obligation_or_plan(verified.quote):
+            continue  # an obligation or a plan, not a weakness
         kind = re.sub(r"[\s-]+", "_", str(_field(item, "weakness_type") or "").strip().casefold())
         subject = copied_words(_field(item, "subject_words"), verified.sentence)
         key = verified.sentence.casefold()

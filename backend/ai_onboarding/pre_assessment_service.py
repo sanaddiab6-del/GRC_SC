@@ -41,6 +41,7 @@ from .pre_assessment_topics import (
     states_deficiency,
     states_maintenance_gap,
     states_nonexistence,
+    states_obligation_or_plan,
     subject_matches,
     topics_for_text,
 )
@@ -340,7 +341,9 @@ def verify_facts(raw_facts: Any, objective: str, *, keep_order: bool = False
         weakness = {}
         if role == "weakness":
             # The weakness must be in the quote, what it is about in the same sentence.
-            weakness = {"weakness_words": copied_words(raw.get("weakness_words"), verified.quote),
+            words = copied_words(raw.get("weakness_words"), verified.quote)
+            # An obligation or a plan ("must be implemented within 2 months") is not a weakness.
+            weakness = {"weakness_words": "" if states_obligation_or_plan(words) else words,
                         "subject_words": copied_words(raw.get("subject_words"), verified.sentence),
                         "weakness_type": _choice(raw.get("weakness_type"), WEAKNESS_TYPES)}
         facts.append(

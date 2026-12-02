@@ -423,6 +423,19 @@ _DEMAND = re.compile(
 )
 
 
+# An obligation or a plan is not a weakness stated as a fact: "A new internal data protection
+# policy was approved and must be implemented within 2 months" (ISO CITY, 2026-12-01: the model
+# copied "must be implemented within 2 months" as the weakness, A.5.1 became Partially).
+_OBLIGATION_OR_PLAN = re.compile(
+    r"(?<![a-z0-9])(?:must|shall|should|will|plans?|planned|planning|going to|needs? to|has to|have to"
+    r"|is to be|are to be|scheduled|intends?|intended)(?![a-z0-9])"
+)
+
+
+def states_obligation_or_plan(text: str) -> bool:
+    return bool(_OBLIGATION_OR_PLAN.search(_fold(text)))
+
+
 def is_external_demand(text: str) -> bool:
     """A sentence that only says that someone wants compliance. A sentence that also states a
     weakness ("the bank asked us because we still share one password") is not one."""
