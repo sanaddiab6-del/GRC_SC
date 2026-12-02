@@ -278,8 +278,13 @@ def shortlist_requirements(
     topics: Iterable[str],
     claim: str = "",
     k: int = SHORTLIST_SIZE,
+    subject_words: str = "",
 ) -> list[RequirementCandidate]:
     """Return at most k requirements for one fact, best first, deterministic.
+
+    subject_words (what a verified weakness is about, copied from its sentence by the model):
+    requirements on that subject come first, in score order ("cybersecurity policy" -> ECC 1-3-x
+    before 1-8-x "Cybersecurity reviews"; Al-Noor 1-3-4 was rank 17, 2026-12-01).
 
     Parent requirements whose assessable children exist are skipped in favour of the
     children. A fact labelled only context_only gets an empty list.
@@ -340,7 +345,12 @@ def shortlist_requirements(
         scored.append((own + ctx, item.candidate.order, item.candidate))
 
     scored.sort(key=lambda row: (-row[0], row[1]))
-    return [row[2] for row in scored[:k]]
+    ranked = [row[2] for row in scored]
+    if subject_words:
+        own = [c for c in ranked if subject_matches(subject_words, c.subject)]
+        own_keys = {c.key for c in own}
+        ranked = own + [c for c in ranked if c.key not in own_keys]
+    return ranked[:k]
 
 
 # Conditional requirements: "If passwords are used as the only factor..." cannot be
@@ -717,7 +727,8 @@ def requirement_subject(name: str | None, description: str | None) -> str:
 # Words found in most requirements of a framework say nothing about the subject.
 _GENERIC_SUBJECT_WORDS = frozenset(
     """cybersecurity cyber security information organization organisation organizations company
-    companies the our all their its this that with for and of in on""".split()
+    companies the our all their its this that with for and of in on management manager managers
+    requirement requirements""".split()
 )
 
 

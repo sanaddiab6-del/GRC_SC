@@ -227,6 +227,11 @@ class VerifiedFact:
         return " ".join(filter(None, [self.claim, self.subject_words, TYPE_RETRIEVAL_TERMS.get(self.weakness_type, "")]))
 
     @property
+    def retrieval_subject(self) -> str:
+        """What a verified weakness is about: its requirements come first in the short list."""
+        return self.subject_words if self.model_weakness else ""
+
+    @property
     def judgeable(self) -> bool:
         if not any(t != CONTEXT_ONLY for t in self.topics):
             return False
@@ -704,7 +709,8 @@ def plan_run(
         items = judgements_by_fact.get(fact.index)
         if not fact.judgeable or not items:
             continue
-        shortlist = shortlist_requirements(candidates, fact.topics, fact.retrieval_claim)
+        shortlist = shortlist_requirements(candidates, fact.topics, fact.retrieval_claim,
+                                           subject_words=fact.retrieval_subject)
         results, _ignored = plan_fact_results(fact, shortlist, items)
         planned.extend(results)
     return apply_caps(planned)

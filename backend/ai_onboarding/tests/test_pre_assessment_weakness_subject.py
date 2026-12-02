@@ -82,6 +82,18 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(result.kind, rules.KIND_TO_BE_CONFIRMED)
 
 
+class SubjectFirstRetrievalTests(unittest.TestCase):
+    def test_requirements_on_the_weakness_subject_come_first(self):
+        # Al-Noor measurement 2026-12-01: 1-3-4 was rank 17, the short list held 1-8-x and 1-1-x.
+        candidates = [RequirementCandidate(key=r, ref_id=r, text=t, order=i, subject=requirement_subject("", t))
+                      for i, (r, t) in enumerate([("1-8-1", ECC_181), ("1-3-4", ECC_134), ("1-3-1", ECC_131)])]
+        claim = "cybersecurity reviews conducted periodically by the cybersecurity function"
+        self.assertEqual(shortlist_requirements(candidates, ("governance_policy",), claim, k=1)[0].ref_id, "1-8-1")
+        first = shortlist_requirements(candidates, ("governance_policy",), claim, k=1,
+                                       subject_words="cybersecurity policy")[0]
+        self.assertIn(first.ref_id, ("1-3-4", "1-3-1"))
+
+
 class RetrievalTests(unittest.TestCase):
     def test_verified_weakness_brings_the_review_requirement_of_its_subject(self):
         candidates = [RequirementCandidate(key=r, ref_id=r, text=t, order=i, subject=requirement_subject("", t))
