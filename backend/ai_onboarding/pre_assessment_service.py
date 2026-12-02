@@ -659,13 +659,33 @@ def build_observation(outcome: Outcome, *, model: str, day: date, sentence: str)
     return f'{prefix} To be confirmed: related to the objective but not stated clearly — "{said}"'
 
 
-def summarize(results: Iterable[PlannedResult], assessable_total: int) -> dict[str, int]:
+# Company decision (2026-12-02): in a SICO pre-assessment audit, a requirement the run did not
+# touch is saved as Not applicable, by the code, after the judge. The judge itself can never
+# answer Not applicable (RELATIONS has no such value) and no judged result is overwritten.
+UNTOUCHED_RESULT = "not_applicable"
+
+
+def untouched_observation(*, model: str, day: date) -> str:
+    return (f"[SICO AI · {model} · {day.isoformat()}] Not applicable — not covered by the case objective; "
+            "confirm or change during human review.")
+
+
+def summarize(results: Iterable[PlannedResult], assessable_total: int, not_applicable: int = 0) -> dict[str, int]:
     counts = {kind: 0 for kind in RESULT_FOR_KIND}
     for item in results:
         counts[item.outcome.kind] += 1
     written = sum(counts.values())
-    counts["not_assessed_untouched"] = max(0, assessable_total - written)
+    counts["not_applicable_untouched"] = not_applicable
+    counts["not_assessed_untouched"] = max(0, assessable_total - written - not_applicable)
     return counts
+
+
+def results_line(summary: dict[str, int]) -> str:
+    """The audit description's count line (Not applicable instead of Not assessed)."""
+    return (f"Results: {summary.get(KIND_NON_COMPLIANT, 0)} Non-compliant · "
+            f"{summary.get(KIND_PARTIAL, 0)} Partially compliant · "
+            f"{summary.get(KIND_TO_BE_CONFIRMED, 0) + summary.get(KIND_POTENTIAL_GAP, 0)} To be confirmed · "
+            f"{summary.get('not_applicable_untouched', 0)} Not applicable (not covered by the objective).")
 
 
 # --------------------------------------------------------------------------- names and ids
@@ -697,12 +717,14 @@ def perimeter_description(sentences: Iterable[str]) -> str:
     return "\n".join(lines)
 
 
-def audit_description(*, model: str, day: date, sentences: Iterable[str]) -> str:
+def audit_description(*, model: str, day: date, sentences: Iterable[str], summary: dict[str, int] | None = None) -> str:
     lines = [
         f"SICO AI Pre-Assessment · {model} · {day.isoformat()}",
         "Preliminary gap analysis from the case objective only — not a formal audit; "
         "every result needs human review.",
     ]
+    if summary is not None:
+        lines.append(results_line(summary))
     quoted = list(dict.fromkeys(shorten(s) for s in sentences if s))
     if quoted:
         lines.append("Facts used:")
@@ -898,6 +920,8 @@ def commit_pre_assessment(
                 "ref_id": next_audit_ref_id(day.year, ref_ids),
                 "status": "in_progress",
                 "description": audit_description(model=model, day=day, sentences=sentences),
+                # The user who ran it is the author; reviewers stay empty for the human review.
+                **({"authors": [str(user.actor.id)]} if getattr(user, "actor", None) is not None else {}),
             },
             context=context,
         )
@@ -933,26 +957,59 @@ def commit_pre_assessment(
             serializer.save()
             written.append((item, row.pk, observation))
 
+        # Every assessable requirement the run did not touch: Not applicable (company decision),
+        # through the same serializer, kept in review with a note for the human reviewer.
+        untouched_note = untouched_observation(model=model, day=day)
+        untouched_rows = list(
+            RequirementAssessment.objects.select_for_update().filter(
+                compliance_assessment=audit, requirement__assessable=True, selected=True,
+                result=RequirementAssessment.Result.NOT_ASSESSED, status=RequirementAssessment.Status.TODO,
+            ).exclude(pk__in=[pk for _item, pk, _obs in written])
+        )
+        for row in untouched_rows:
+            serializer = RequirementAssessmentWriteSerializer(
+                instance=row,
+                data={"result": UNTOUCHED_RESULT, "status": WRITTEN_STATUS, "observation": untouched_note},
+                partial=True,
+                context=context,
+            )
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+
         # Read back: exactly what was planned was saved, and nothing else in the Audit moved.
         for item, pk, observation in written:
             row = RequirementAssessment.objects.get(pk=pk)
             if (row.result, row.status, row.observation) != (item.outcome.result, item.outcome.status, observation):
                 raise RuntimeError("persisted_state_mismatch")
+        untouched_ids = [row.pk for row in untouched_rows]
+        if RequirementAssessment.objects.filter(pk__in=untouched_ids).exclude(
+            result=UNTOUCHED_RESULT, status=WRITTEN_STATUS, observation=untouched_note
+        ).exists():
+            raise RuntimeError("persisted_state_mismatch")
         touched = RequirementAssessment.objects.filter(compliance_assessment=audit).exclude(
             result=RequirementAssessment.Result.NOT_ASSESSED, status=RequirementAssessment.Status.TODO
         ).count()
-        if touched != len(written):
+        if touched != len(written) + len(untouched_rows):
             raise RuntimeError("persisted_state_mismatch")
         assessable_total = RequirementAssessment.objects.filter(
             compliance_assessment=audit, requirement__assessable=True, selected=True
         ).count()
+        summary = summarize([w[0] for w in written], assessable_total, len(untouched_rows))
+        serializer = ComplianceAssessmentWriteSerializer(
+            instance=audit,
+            data={"description": audit_description(model=model, day=day, sentences=sentences, summary=summary)},
+            partial=True,
+            context=context,
+        )
+        serializer.is_valid(raise_exception=True)
+        audit = serializer.save()
 
     return {
         "audit": {"id": str(audit.id), "name": audit.name, "version": audit.version, "ref_id": audit.ref_id,
                   "status": audit.status, "url": f"/compliance-assessments/{audit.id}"},
         "domain": {"id": str(domain.id), "name": domain.name, "created": created["domain"]},
         "perimeter": {"id": str(perimeter.id), "name": perimeter.name, "created": created["perimeter"]},
-        "summary": summarize([w[0] for w in written], assessable_total),
+        "summary": summary,
         "results": [{"ref_id": w[0].ref_id, "kind": w[0].outcome.kind, "result": w[0].outcome.result}
                     for w in written],
         "not_in_audit": skipped,

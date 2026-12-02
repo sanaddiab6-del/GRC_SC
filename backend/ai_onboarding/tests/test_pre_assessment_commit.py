@@ -138,12 +138,23 @@ class PreAssessmentCommitTests(TestCase):
         self.assertEqual((mfa.result, mfa.status), ("not_assessed", "in_review"))
         self.assertIn("Potential gap", mfa.observation)
         visitors = self.ra(audit.id, "T-9-9")  # not in the strategy fact's short list
-        self.assertEqual((visitors.result, visitors.status, visitors.observation), ("not_assessed", "to_do", None))
+        # Company decision: untouched -> Not applicable, set by the code, kept in review.
+        self.assertEqual((visitors.result, visitors.status), ("not_applicable", "in_review"))
+        self.assertRegex(visitors.observation, r"^\[SICO AI · qwen3:4b-instruct · \d{4}-\d{2}-\d{2}\] Not applicable — "
+                                               r"not covered by the case objective; confirm or change during human review\.$")
+        section = self.ra(audit.id, "T-1")  # not assessable: never touched
+        self.assertEqual((section.result, section.status), ("not_assessed", "to_do"))
 
         self.assertEqual(reply.data["summary"]["non_compliant"], 1)
         self.assertEqual(reply.data["summary"]["potential_gap"], 1)
         self.assertEqual(reply.data["summary"]["to_be_confirmed"], 1)
-        self.assertEqual(reply.data["summary"]["not_assessed_untouched"], 1)
+        self.assertEqual(reply.data["summary"]["not_applicable_untouched"], 1)
+        self.assertEqual(reply.data["summary"]["not_assessed_untouched"], 0)
+        self.assertIn("Results: 1 Non-compliant · 0 Partially compliant · 2 To be confirmed · "
+                      "1 Not applicable (not covered by the objective).", audit.description)
+        # The user who ran it is the author; reviewers stay empty.
+        self.assertEqual([a.user_id for a in audit.authors.all()], [self.admin.id])
+        self.assertFalse(audit.reviewers.exists())
 
     def test_second_run_reuses_domain_and_perimeter_with_next_version(self):
         first = self.commit()
@@ -234,7 +245,9 @@ class PreAssessmentCommitTests(TestCase):
         self.assertEqual(reply.data["results"], [])
         for ref in ("T-1-1", "T-1-2"):
             row = self.ra(reply.data["audit"]["id"], ref)
-            self.assertEqual((row.result, row.status), ("not_assessed", "to_do"))
+            # Never Compliant; Not applicable only from the code's untouched rule, with its note.
+            self.assertEqual((row.result, row.status), ("not_applicable", "in_review"))
+            self.assertIn("Not applicable — not covered by the case objective", row.observation)
 
     def test_feature_off_writes_nothing(self):
         before = self.counts()

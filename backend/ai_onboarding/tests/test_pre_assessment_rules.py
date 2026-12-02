@@ -478,6 +478,10 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(counts["to_be_confirmed"], 1)
         self.assertEqual(counts["non_compliant"], 0)
         self.assertEqual(counts["not_assessed_untouched"], 349)
+        counts = rules.summarize(items, 351, not_applicable=349)
+        self.assertEqual((counts["not_applicable_untouched"], counts["not_assessed_untouched"]), (349, 0))
+        self.assertIn("0 Non-compliant · 0 Partially compliant · 2 To be confirmed · 349 Not applicable",
+                      rules.results_line(counts))
 
 
 class NameAndIdTests(unittest.TestCase):
