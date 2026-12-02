@@ -15,8 +15,11 @@ A816 = ("Monitoring activities This control ensures the ongoing monitoring of sy
 
 
 def _subject(text):
-    name, rest = text.split(" This ", 1)
-    return topics.requirement_subject(name, "This " + rest)
+    if " This " in text:
+        name, rest = text.split(" This ", 1)
+        return topics.requirement_subject(name, "This " + rest)
+    name, rest = text.split(" ", 1)  # "Policy Establish an information security policy ..."
+    return topics.requirement_subject(name, rest)
 
 
 def outcome(quote, clause, text, *, weakness_type="absent", subject="Application logs", words="nobody reviews them",
@@ -95,9 +98,9 @@ class ClauseHintTests(unittest.TestCase):
                                                                                 max_output_tokens=900))
         fact = self.fact(LOGS)
         llm.judge_fact(selection, sentence=fact.sentence, claim="", uncertain=False, shortlist=[], fact=fact)
-        self.assertEqual(sent["clause_to_copy"], llm.LOG_REVIEW_HINT)
+        self.assertEqual(sent["clause_must_ask_for"], llm.LOG_REVIEW_HINT)
         llm.judge_fact(selection, sentence=fact.sentence, claim="", uncertain=True, shortlist=[], fact=fact)
-        self.assertIsNone(sent["clause_to_copy"])
+        self.assertIsNone(sent["clause_must_ask_for"])
 
     def test_the_judge_still_has_no_compliant_or_not_applicable_relation(self):
         self.assertNotIn("compliant", rules.RELATIONS)
@@ -106,3 +109,58 @@ class ClauseHintTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+A51 = ("Policies for information security This control establishes and maintains information security policies "
+       "aligned with organizational objectives. Measures include defining scope, setting goals, and ensuring "
+       "alignment with compliance requirements.")
+S52 = ("Policy Establish an information security policy aligned with the organization's objectives and strategic "
+       "direction, outlining commitments to compliance, continual improvement, and the promotion of information security.")
+A527 = ("Learning from information security incidents This control ensures lessons learned from information security "
+        "incidents are documented and implemented to improve processes. Measures include post-incident reviews, "
+        "action plans, and policy updates.")
+POLICY = "We do not have a documented information security policy"
+
+
+class FittingClauseTests(unittest.TestCase):
+    """Option (a): the judge says the requirement on the weakness's own subject is not met but copies
+    the wrong kind of words; the code takes the requirement's own fragment of the right kind."""
+
+    def policy(self, text, clause):
+        return outcome(POLICY, clause, text, subject="information security policy", words="do not have a documented")
+
+    def test_policy_requirements_cite_their_establishing_words(self):
+        got = self.policy(A51, "defining scope, setting goals, and ensuring alignment with compliance requirements")
+        self.assertEqual(got.kind, rules.KIND_NON_COMPLIANT)
+        self.assertEqual(got.clause, "This control establishes and maintains information security policies aligned "
+                                     "with organizational objectives")
+        got = self.policy(S52, "outlining commitments to compliance, continual improvement")
+        self.assertEqual(got.kind, rules.KIND_NON_COMPLIANT)
+        self.assertTrue(got.clause.startswith("Establish an information security policy aligned"))
+
+    def test_no_fragment_without_a_verified_model_weakness(self):
+        got = outcome(POLICY, "defining scope, setting goals, and ensuring alignment with compliance requirements",
+                      A51, weakness_type="", subject="", words="")
+        self.assertEqual(got.kind, rules.KIND_TO_BE_CONFIRMED)
+
+    def test_a_clause_about_something_the_quote_does_not_show_is_never_replaced(self):
+        # "post-incident reviews" is about reviews: the incident process sentence does not show any.
+        got = outcome("We do not have a process for reporting or handling security incidents",
+                      "post-incident reviews, action plans, and policy updates", A527,
+                      subject="security incidents", words="do not have a process")
+        self.assertEqual(got.kind, rules.KIND_TO_BE_CONFIRMED)
+
+    def test_not_related_and_related_unknown_are_never_upgraded(self):
+        for relation in ("not_related", "related_unknown"):
+            got = outcome(POLICY, "defining scope, setting goals", A51, relation=relation,
+                          subject="information security policy", words="do not have a documented")
+            self.assertIn(got, (None, rules.Outcome(rules.KIND_TO_BE_CONFIRMED)))
+
+    def test_contract_clause_names_the_missing_agreement(self):
+        text = ("Addressing information security within supplier agreements This control addresses information "
+                "security requirements within supplier agreements. Measures include explicit contract clauses, "
+                "compliance audits, and defined penalties for violations.")
+        got = outcome("A third-party call center in Egypt has remote access to customer records, and we have no "
+                      "signed security agreement with them", "explicit contract clauses", text,
+                      subject="third-party call center", words="no signed security agreement")
+        self.assertEqual(got.kind, rules.KIND_NON_COMPLIANT)

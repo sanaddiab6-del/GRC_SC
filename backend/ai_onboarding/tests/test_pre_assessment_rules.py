@@ -425,7 +425,7 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(len(r4), 1)
         self.assertEqual(r4[0].outcome.kind, rules.KIND_NON_COMPLIANT)
 
-        many = [planned(f"x{f}-{r}", f, r, rules.KIND_TO_BE_CONFIRMED) for f in range(8) for r in range(3)]
+        many = [planned(f"x{f}-{r}", f, r, rules.KIND_TO_BE_CONFIRMED) for f in range(12) for r in range(3)]
         self.assertEqual(len(rules.apply_caps(many)), rules.MAX_RESULTS_PER_RUN)
 
     def test_the_run_cap_never_drops_a_whole_fact(self):
@@ -434,10 +434,10 @@ class OutcomeTests(unittest.TestCase):
         def planned(key, fact, rank, kind):
             return rules.PlannedResult(key, key, fact, rank, rules.Outcome(kind, "c" * 20), "s")
 
-        strong = [planned(f"n{f}-{r}", f, r, rules.KIND_NON_COMPLIANT) for f in range(7) for r in range(3)]
-        weak = [planned(f"t{f}", f, 0, rules.KIND_TO_BE_CONFIRMED) for f in range(7, 12)]
+        strong = [planned(f"n{f}-{r}", f, r, rules.KIND_NON_COMPLIANT) for f in range(10) for r in range(3)]
+        weak = [planned(f"t{f}", f, 0, rules.KIND_TO_BE_CONFIRMED) for f in range(10, 15)]
         kept = rules.apply_caps(strong + weak)
-        self.assertEqual({k.fact_index for k in kept}, set(range(12)))
+        self.assertEqual({k.fact_index for k in kept}, set(range(15)))
         self.assertEqual(sum(k.outcome.kind == rules.KIND_NON_COMPLIANT for k in kept), rules.MAX_RESULTS_PER_RUN - 5)
 
 

@@ -32,6 +32,7 @@ from .pre_assessment_topics import (
     WEAKNESS_TYPES,
     RequirementCandidate,
     clause_fits_weakness,
+    fitting_clause,
     is_external_demand,
     is_maintenance_clause,
     is_uncertain,
@@ -65,7 +66,7 @@ MAX_CLAIM_CHARS = 140
 MAX_RESULTS_PER_FACT = 3
 # Every judged fact keeps its strongest result whatever this cap (apply_caps): with 15 and no such
 # rule the last facts lost everything (Nawras, 2026-12-02: the logs and card-number sentences).
-MAX_RESULTS_PER_RUN = 20
+MAX_RESULTS_PER_RUN = 30  # 13 facts: with 20 the To be confirmed of the last facts were cut
 MAX_QUOTED_CHARS = 300
 NAME_MAX_CHARS = 200
 
@@ -495,21 +496,38 @@ def decide_outcome(
     # Logs nobody reviews: the review never happens at all, whatever type the model chose.
     maintenance_gap = ((weakness_type == "not_maintained" or states_maintenance_gap(fact_quote))
                        and not states_log_review_gap(fact_quote))
-    missing = missing_anchors(requirement_subject, verified_clause, fact_quote)
+    implied = frozenset()
     if same_subject:
         implied = ((IMPLIED_BY_TYPE["absent"] if absent else frozenset())
                    | (IMPLIED_BY_TYPE["not_maintained"] if maintenance_gap else frozenset()))
-        missing = [concept for concept in missing if concept not in implied]
-    if missing:
-        # The requirement or the cited clause is about something the quote does not show
+    kind = weakness_type or weakness_type_from_quote(fact_quote)
+
+    def anchored(clause: str) -> bool:
+        # The requirement or the cited clause must not be about something the quote does not show
         # (another account type, a committee instead of a team, MFA never mentioned).
+        return not [c for c in missing_anchors(requirement_subject, clause, fact_quote) if c not in implied]
+
+    def right_kind(clause: str) -> bool:
+        # The clause must be the kind of clause this weakness breaks (define/implement for a missing
+        # thing, the same action for one not maintained, removal for leavers, ...). Without a
+        # verified model type, the type the cue words show (regex floor).
+        return clause_fits_weakness(clause, weakness_type=kind, weakness_words=weakness_words,
+                                    subject_words=subject_words, quote=fact_quote)
+
+    if not anchored(verified_clause):
         return Outcome(KIND_TO_BE_CONFIRMED)
-    # The cited clause must be the kind of clause this weakness breaks (define/implement for a
-    # missing thing, the same action for one not maintained, removal for leavers, ...).
-    # Without a verified model type, the type the cue words show (regex floor).
-    if not clause_fits_weakness(verified_clause, weakness_type=weakness_type or weakness_type_from_quote(fact_quote),
-                                weakness_words=weakness_words, subject_words=subject_words, quote=fact_quote):
-        return Outcome(KIND_TO_BE_CONFIRMED)
+    if not right_kind(verified_clause):
+        # The judge says this requirement about the weakness's own subject is not met, with words
+        # about what the quote shows, but copied the wrong kind of words of it: the requirement's
+        # own fragment of the right kind, if there is exactly one (option (a), user, 2026-12-02;
+        # "establishes and maintains information security policies" for "We do not have a
+        # documented information security policy"; the judge always copied "defining scope").
+        fragment = (fitting_clause(requirement_text, weakness_type=weakness_type, weakness_words=weakness_words,
+                                   subject_words=subject_words, quote=fact_quote)
+                    if same_subject and weakness_type else None)
+        if fragment is None or not (anchored(fragment) and right_kind(fragment)):
+            return Outcome(KIND_TO_BE_CONFIRMED)
+        verified_clause = verify_clause(fragment, requirement_text) or fragment
     # Exists but not maintained ("a policy from 2019 that has never been reviewed"): a clause
     # asking to establish or implement it is not contradicted; a review/update/test clause is,
     # in part only, and only a clause about the same thing ("Cybersecurity reviews" is not

@@ -597,8 +597,13 @@ def states_log_review_gap(quote: str) -> bool:
     return bool(_LOGS.search(text) and _NOBODY_REVIEWS.search(text))
 
 
+_AGREEMENT_FORMS = re.compile(r"\b(?:contracts?|contractual|agreements?)\b")
+
+
 def _distinctive(text: str) -> set[str]:
     text = _BACKUP_FORMS.sub("backup", _fold(text))  # "backed up" names the same thing as "Backups"
+    # "explicit contract clauses" names the same thing as "no signed security agreement" (Nawras A.5.20).
+    text = _AGREEMENT_FORMS.sub("agreement", text)
     return {w[:5] for w in _WORD_RE.findall(text)
             if len(w) >= 5 and w not in _GENERIC_SUBJECT_WORDS and w not in _STOPWORDS}
 
@@ -633,6 +638,45 @@ def clause_fits_weakness(clause: str, *, weakness_type: str, weakness_words: str
     # penetration test", "passwords" for "shares one ... password").
     named = f"{weakness_words} {subject_words}".strip() or quote  # no verified words: the quote itself
     return bool(pattern.search(text) or _distinctive(clause) & _distinctive(named))
+
+
+_FRAGMENT_SPLIT = re.compile(r"(?<=[.;:])\s+|,\s+")
+
+
+def fitting_clause(requirement_text: str, *, weakness_type: str, weakness_words: str, subject_words: str,
+                   quote: str) -> str | None:
+    """The requirement's own words that ask for what this weakness says is missing, when the judge
+    said the requirement is not met but copied other words of it (Nawras / Zaytouna A.5.1: the judge
+    always copied "defining scope, setting goals", never "establishes and maintains information
+    security policies"). Only a fragment of the requirement (sentence or comma part) that is the
+    right kind of clause and names what the weakness is about; None when there is no such fragment
+    or more than one. Every other check still runs on the fragment."""
+    if not subject_words or not weakness_type:
+        return None
+    named = _distinctive(f"{subject_words} {weakness_words}")
+    found = []
+    kind_words = CLAUSE_WORDS_BY_TYPE.get(weakness_type)
+    for fragment in _FRAGMENT_SPLIT.split(requirement_text or ""):
+        fragment = fragment.strip().rstrip(".;:")
+        # The candidate text is "<name> <description>": start at the description ("Policy Establish
+        # an information security policy ..." -> "Establish an information security policy ...").
+        start = fragment.find("This control ")
+        if start > 0:
+            fragment = fragment[start:]
+        elif kind_words is not None:
+            match = kind_words.search(fragment.lower())
+            if match and 0 < match.start() and len(fragment[:match.start()].split()) <= 8 \
+                    and fragment[match.start()].isupper():
+                fragment = fragment[match.start():]
+        if len(fragment) < 12:
+            continue
+        if not (_distinctive(fragment) & named):
+            continue
+        if clause_fits_weakness(fragment, weakness_type=weakness_type, weakness_words=weakness_words,
+                                subject_words=subject_words, quote=quote) and (
+                weakness_type == "not_maintained" or (kind_words is not None and kind_words.search(_fold(fragment)))):
+            found.append(fragment)
+    return found[0] if len(found) == 1 else None
 
 
 def states_location_gap(quote: str) -> bool:
