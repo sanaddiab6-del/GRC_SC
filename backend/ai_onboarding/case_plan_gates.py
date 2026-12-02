@@ -171,7 +171,8 @@ _KIND_STEMS: dict[str, frozenset[str]] = {
     "insecure_location": frozenset({"locat", "room", "site", "sites", "premi", "place", "build", "segre", "isola",
                                     "separ", "offsi", "off-s"}),
     "shared": frozenset({"share", "uniqu"}),
-    "not_maintained": frozenset({"chang", "test", "revie", "maint", "patch", "renew", "revis"}),
+    # "outda": "the policy is outdated" repeats "never been updated" (Al-Noor finding 11-02, 2026-12-02).
+    "not_maintained": frozenset({"chang", "test", "revie", "maint", "patch", "renew", "revis", "outda"}),
     "combined_roles": frozenset({"share", "indep", "separ", "segre", "funct", "divis", "depar", "dutie", "duty"}),
 }
 _KIND_CUES: dict[str, frozenset[str]] = {

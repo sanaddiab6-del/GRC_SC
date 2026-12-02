@@ -74,6 +74,13 @@ class GateKindTests(unittest.TestCase):
                 self.assertEqual(gates.unstated_weaknesses([text], self.OWN, own_types=["insecure_location"]),
                                  [text])
 
+    def test_outdated_repeats_never_updated(self):
+        # Al-Noor drafts measurement 2026-12-02: finding 11-02 rejected for this paraphrase.
+        own = ["We have a cybersecurity policy approved in 2020, but it has never been updated."]
+        text = "The policy is outdated and lacks updates to reflect current threats or organizational changes."
+        self.assertEqual(gates.unstated_weaknesses([text], own, hedge_excuses=False), [text])
+        self.assertEqual(gates.unstated_weaknesses([text], own, hedge_excuses=False, own_types=["not_maintained"]), [])
+
     def test_absent_type_gives_no_excuse(self):
         text = "There is no role-based access control in the data room."
         self.assertEqual(gates.unstated_weaknesses([text], self.OWN, own_types=["absent"]), [text])
