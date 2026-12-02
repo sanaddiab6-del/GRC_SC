@@ -43,7 +43,18 @@ class SubjectMatchTests(unittest.TestCase):
         self.assertFalse(subject_matches("", requirement_subject("", ECC_311)))
 
 
+ECC_1101 = ("A cybersecurity awareness program must be developed and approved. The program must be conducted "
+            "periodically through multiple channels to strengthen the awareness about cybersecurity.")
+
+
 class AbsenceTests(unittest.TestCase):
+    def test_activity_never_done_does_not_show_the_programme_was_never_approved(self):
+        # Najd measurement 2026-12-01: 1-10-1 Non-compliant on "must be developed and approved" x3.
+        result = outcome("Employees have never received any security awareness training", ECC_1101,
+                         "A cybersecurity awareness program must be developed and approved",
+                         weakness_type="absent", subject_words="security awareness training")
+        self.assertEqual(result.kind, rules.KIND_TO_BE_CONFIRMED)
+
     def test_absent_thing_is_not_documented_either(self):
         result = outcome(BCP, ECC_311, "must be defined, documented and approved",
                          weakness_type="absent", subject_words="business continuity plan")

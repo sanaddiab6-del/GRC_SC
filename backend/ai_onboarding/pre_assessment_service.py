@@ -40,6 +40,7 @@ from .pre_assessment_topics import (
     states_absence,
     states_deficiency,
     states_maintenance_gap,
+    states_nonexistence,
     subject_matches,
     topics_for_text,
 )
@@ -451,7 +452,9 @@ def decide_outcome(
     # What the verified weakness is about (model's subject_words, checked in the sentence) is
     # the requirement's own subject: then the kind of gap shows some anchors by itself.
     same_subject = bool(subject_words) and subject_matches(subject_words, requirement_subject)
-    absent = weakness_type == "absent" or (not weakness_type and states_absence(fact_quote))
+    # Only a thing that does not exist at all is not documented either; an activity never done
+    # ("never received any training") does not show that its programme was never approved.
+    absent = (weakness_type == "absent" or not weakness_type) and states_nonexistence(fact_quote)
     maintenance_gap = weakness_type == "not_maintained" or states_maintenance_gap(fact_quote)
     missing = missing_anchors(requirement_subject, verified_clause, fact_quote)
     if same_subject:

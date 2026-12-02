@@ -481,6 +481,15 @@ def states_absence(quote: str) -> bool:
     return bool(_NEVER_DONE.search(text) or _ABSENCE.search(text))
 
 
+def states_nonexistence(quote: str) -> bool:
+    """The thing itself does not exist ("There is no business continuity plan", "we do not
+    have a documented strategy"), not only an activity never done ("employees have never
+    received any training" says nothing about whether a programme was developed and approved;
+    Najd 1-10-1, 2026-12-01)."""
+    text = _fold(quote)
+    return bool(_ABSENCE.search(text)) and not states_maintenance_gap(text)
+
+
 # A weakness of place: "backups ... copied every night to a NAS in the same office". What it
 # contradicts is availability after an incident or a site loss, not "backed up regularly".
 _LOCATION_GAP = re.compile(
