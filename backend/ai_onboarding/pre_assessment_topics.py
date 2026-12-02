@@ -527,8 +527,106 @@ _LOCATION_CLAUSE = re.compile(
 )
 
 
+# The clause an explicit result cites must be the kind of clause the weakness breaks (user rule,
+# 2026-12-02, after 10 wrong explicit results in 3 runs: A.5.1 "defining scope, setting goals",
+# 5.2 "outlining commitments", A.8.13 "regularly and securely" for backups never tested, 1-3-4
+# "Changes and reviews must be approved and documented", A.5.15 "access control mechanisms"
+# for leavers). Verb forms only: "reviews" as a noun is not a review clause.
+def _forms(*words: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(w) for w in words) + r")(?![a-z0-9])")
+
+
+CLAUSE_WORDS_BY_TYPE: dict[str, re.Pattern[str]] = {
+    # An activity never done also breaks the clause that asks for it to be done ("The program must
+    # be conducted periodically" for "never received any awareness training").
+    "absent": _forms("define", "defined", "establish", "established", "establishes", "document", "documented",
+                     "implement", "implemented", "implements", "develop", "developed", "develops",
+                     "conduct", "conducted", "conducting", "perform", "performed", "provide", "provided"),
+    # "User authentication based on username and password": each user has his own login.
+    "shared": _forms("unique", "uniquely", "individual", "individually", "identity", "identities", "assigned",
+                     "username", "usernames"),
+    "combined_roles": _forms("independent", "independence", "separate", "separated", "separation", "segregation",
+                             "segregated", "conflict", "conflicting", "conflicts", "dedicated"),
+}
+# Not maintained: the clause must ask for the same action the weakness says is not done.
+_MAINTENANCE_ACTIONS = (
+    (_forms("updated", "update", "reviewed", "review", "revised", "revise"),
+     _forms("review", "reviewed", "update", "updated", "revise", "revised", "maintain", "maintains", "maintained")),
+    (_forms("tested", "test", "testing", "verified", "restored"),
+     _forms("test", "tested", "tests", "testing", "verified", "verify", "verification", "restore", "restored", "restoration")),
+    (_forms("changed", "change", "rotated", "rotate", "renewed"),
+     _forms("change", "changed", "rotate", "rotated", "rotation", "renew", "renewed", "update", "updated", "updates")),
+    (_forms("patched", "patch", "patching"), _forms("patch", "patched", "patching", "update", "updated", "updates")),
+)
+_MAINTENANCE_ANY = _forms("review", "reviewed", "update", "updated", "periodic", "periodically", "regularly")
+_PERIODICITY = _forms("periodic", "periodically", "regular", "regularly")
+# Accounts of people who left: only a removal / revocation clause is broken.
+_LEAVERS = re.compile(
+    r"\b(?:left\s+the\s+(?:company|firm|organi[sz]ation|university|school)|who\s+left|former\s+(?:employees?|staff|drivers?)"
+    r"|leavers?|ex-employees?|departed|departure|resigned|terminated|termination)\b"
+)
+_LEAVER_CLAUSE = re.compile(r"\b(?:remov\w*|revok\w*|revocation|terminat\w*|disabl\w*|deactivat\w*|de-?provision\w*|offboard\w*)")
+
+
+_BACKUP_FORMS = re.compile(r"\bback(?:ed|ing)?[\s-]?ups?\b|\bbackups?\b")
+
+
+def _distinctive(text: str) -> set[str]:
+    text = _BACKUP_FORMS.sub("backup", _fold(text))  # "backed up" names the same thing as "Backups"
+    return {w[:5] for w in _WORD_RE.findall(text)
+            if len(w) >= 5 and w not in _GENERIC_SUBJECT_WORDS and w not in _STOPWORDS}
+
+
+def clause_fits_weakness(clause: str, *, weakness_type: str, weakness_words: str, subject_words: str,
+                         quote: str) -> bool:
+    """Whether the cited clause is the kind of clause this weakness breaks. Unknown or other
+    types (insecure_location: Partially at most anyway; insufficient) keep the other rules."""
+    text = _fold(clause)
+    if _LEAVERS.search(_fold(quote)):
+        return bool(_LEAVER_CLAUSE.search(text))
+    if not weakness_type:
+        return True
+    if weakness_type == "not_maintained":
+        said = _fold(weakness_words or quote)
+        actions = [clause_forms for weakness_forms, clause_forms in _MAINTENANCE_ACTIONS if weakness_forms.search(said)]
+        if actions and any(p.search(text) for p in actions):
+            return True
+        # Or a periodicity clause about the same thing ("critical information is backed up regularly"
+        # for "Backups ... never been tested"); "regularly and securely" alone names nothing.
+        named = f"{weakness_words} {subject_words} {quote}"
+        if _PERIODICITY.search(text) and _distinctive(clause) & _distinctive(named):
+            return True
+        return not actions and bool(_MAINTENANCE_ANY.search(text)) and bool(_distinctive(clause) & _distinctive(named))
+    pattern = CLAUSE_WORDS_BY_TYPE.get(weakness_type)
+    if pattern is None:
+        return True
+    # Or the clause names the same thing as the weakness ("receive ... awareness training" for
+    # "never received security awareness training", "penetration tests" for "never had a
+    # penetration test", "passwords" for "shares one ... password").
+    named = f"{weakness_words} {subject_words}".strip() or quote  # no verified words: the quote itself
+    return bool(pattern.search(text) or _distinctive(clause) & _distinctive(named))
+
+
 def states_location_gap(quote: str) -> bool:
     return bool(_LOCATION_GAP.search(_fold(quote)))
+
+
+_SHARED_QUOTE = re.compile(r"\b(?:share|shares|shared|sharing)\b|\bsame\s+(?:password|account|login|credentials?)\b")
+
+
+def weakness_type_from_quote(quote: str) -> str:
+    """The kind of weakness by the cue words alone, for a fact whose model type was not verified
+    (Zaytouna run 1, 2026-12-01: the weakness words were not copied exactly, so A.8.13
+    "regularly and securely" passed for "backups ... have never been tested")."""
+    if states_maintenance_gap(quote):
+        return "not_maintained"
+    if states_location_gap(quote):
+        return "insecure_location"
+    if _SHARED_QUOTE.search(_fold(quote)):
+        return "shared"
+    if states_absence(quote):
+        return "absent"
+    return ""
 
 
 def location_clause_mismatch(quote: str, clause: str) -> bool:

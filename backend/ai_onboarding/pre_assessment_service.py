@@ -31,6 +31,7 @@ from .pre_assessment_topics import (
     TYPE_RETRIEVAL_TERMS,
     WEAKNESS_TYPES,
     RequirementCandidate,
+    clause_fits_weakness,
     is_external_demand,
     is_maintenance_clause,
     is_uncertain,
@@ -45,6 +46,7 @@ from .pre_assessment_topics import (
     states_obligation_or_plan,
     subject_matches,
     topics_for_text,
+    weakness_type_from_quote,
 )
 
 MAX_FACTS = 10  # was 6: Masar Logistics states 7 weaknesses in 9 sentences
@@ -448,6 +450,7 @@ def decide_outcome(
     fact_quote: str,
     weakness_type: str = "",
     subject_words: str = "",
+    weakness_words: str = "",
 ) -> Outcome | None:
     """Turn the judge's answer for one requirement into what may be written.
 
@@ -478,6 +481,12 @@ def decide_outcome(
     if missing:
         # The requirement or the cited clause is about something the quote does not show
         # (another account type, a committee instead of a team, MFA never mentioned).
+        return Outcome(KIND_TO_BE_CONFIRMED)
+    # The cited clause must be the kind of clause this weakness breaks (define/implement for a
+    # missing thing, the same action for one not maintained, removal for leavers, ...).
+    # Without a verified model type, the type the cue words show (regex floor).
+    if not clause_fits_weakness(verified_clause, weakness_type=weakness_type or weakness_type_from_quote(fact_quote),
+                                weakness_words=weakness_words, subject_words=subject_words, quote=fact_quote):
         return Outcome(KIND_TO_BE_CONFIRMED)
     # Exists but not maintained ("a policy from 2019 that has never been reviewed"): a clause
     # asking to establish or implement it is not contradicted; a review/update/test clause is,
@@ -604,6 +613,7 @@ def plan_fact_results(
             fact_quote=fact.quote,
             weakness_type=fact.weakness_type if fact.model_weakness else "",
             subject_words=fact.subject_words if fact.model_weakness else "",
+            weakness_words=fact.weakness_words if fact.model_weakness else "",
         )
         if outcome is not None:
             planned.append(PlannedResult(candidate.key, candidate.ref_id, fact.index, rank, outcome, fact.sentence))
