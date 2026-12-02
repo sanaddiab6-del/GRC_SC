@@ -81,7 +81,7 @@ class RequirementReviewTests(unittest.TestCase):
         for name, spec in schema['properties']['attributes']['properties'].items():
             self.assertEqual(spec.get('maxLength'), 180, name)
 
-    def test_other_activities_keep_the_requirement_id_and_bounds(self):
+    def test_other_activities_get_no_requirement_id_and_keep_bounds(self):
         self.assertEqual(
             quality.quality_wire_schema_for('requirement_reviews')['properties']['attributes']
             ['properties']['framework_requirement_reference'],
@@ -92,7 +92,9 @@ class RequirementReviewTests(unittest.TestCase):
                 objective='Request evidence for the proposed privileged access control.',
                 phase=8, draft_index=1, prior_drafts=[], case_context=self.context,
                 authorized_requirements=[dict(CHOSEN, description='privileged access evidence export')])
-        self.assertIn(CHOSEN['requirement_id'], self.calls[0]['prompt'])
+        # No internal id for the model (Nawras draft-08-01 printed one); the reference is enough.
+        self.assertNotIn(CHOSEN['requirement_id'], self.calls[0]['prompt'])
+        self.assertIn(CHOSEN['reference'], self.calls[0]['prompt'])
 
 
 if __name__ == '__main__':

@@ -79,11 +79,14 @@ class DropUnfinishedSentenceTests(unittest.TestCase):
         text = 'A shorter field that simply has no final period'
         self.assertEqual(self.drop(text, 180, min_length=3), text)
 
-    def test_text_is_kept_when_trimming_would_break_a_minimum(self):
+    def test_draft_is_rejected_when_trimming_would_break_a_minimum(self):
+        # Was: the cut text was kept, and the page showed a field cut mid-word (Nawras draft-07-05,
+        # draft-08-01, 2026-12-02). Now the draft is rejected and asked again with the reason.
         text = at_limit('Short. ' + 'x' * 160, 180)
-        self.assertEqual(self.drop(text, 180, min_length=170), text)
-        single = 'y' * 180
-        self.assertEqual(self.drop(single, 180, min_length=3), single)
+        with self.assertRaisesRegex(ValueError, 'field_cut_mid_sentence'):
+            self.drop(text, 180, min_length=170)
+        with self.assertRaisesRegex(ValueError, 'field_cut_mid_sentence'):
+            self.drop('y' * 180, 180, min_length=3)
 
     def test_generation_trims_before_the_gates(self):
         case = CjkGateTests('test_clean_english_draft_is_accepted')

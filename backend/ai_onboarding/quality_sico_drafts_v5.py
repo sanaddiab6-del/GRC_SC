@@ -17,8 +17,8 @@ from ai_onboarding.sico_ai_case_draft_views import DRAFT_ACTIVITIES
 from ai_onboarding.llm_config import CAPABILITY_GRC_CAPABILITY_SELECTION
 from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies, weakness_types
 from ai_onboarding.case_plan_gates import (REPAIRABLE_FAILURES, offending_sentences, planned_draft_failure,
-                                           sentences, unknown_framework_references)
-from ai_onboarding.pre_assessment_topics import states_deficiency
+                                           sentences, starts_with_reference, unknown_framework_references)
+from ai_onboarding.pre_assessment_topics import states_deficiency, weakness_type_from_quote
 
 # Prefix, required type-specific fields, concrete drafting instructions.
 CONTRACTS = {
@@ -252,16 +252,59 @@ def drop_unfinished_sentence(text, max_length, *, min_length=0, min_distinct_wor
     if len(text) < max_length - 2:
         return text
     body = text.rstrip()
-    ends = [m.end() for m in _SENTENCE_END.finditer(body[:-1] + ' ')]
+    ends = [m.end() for m in _SENTENCE_END.finditer(body + ' ')]
+    if ends and ends[-1] == len(body) and not re.search(r'(?:^|\s)[A-Za-z]{1,2}\.$', body):
+        # It ends with a complete sentence anyway (not a list number "4." or a cut reference "A.").
+        return body
     ends = [e for e in ends if e < len(body)]
+    # No complete sentence to cut back to, or the complete part is too short: the field would be
+    # shown cut mid-word (Nawras draft-07-05, draft-08-01, 2026-12-02), so the draft is rejected
+    # and the page asks again with the reason.
     if not ends:
-        return text
+        raise ValueError('field_cut_mid_sentence')
     shorter = body[:ends[-1]].rstrip()
     if len(shorter) < min_length:
-        return text
+        raise ValueError('field_cut_mid_sentence')
     if min_distinct_words and len(set(re.findall(r'\b\w+\b', shorter.casefold()))) < min_distinct_words:
-        return text
+        raise ValueError('field_cut_mid_sentence')
     return shorter
+
+
+def cut_at_sentence(text, limit):
+    """Text the code writes itself, at most `limit` characters, cut after a complete sentence (or,
+    with none, after a whole word with "…"), never in the middle of a word."""
+    text = str(text or '').strip()
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    ends = [m.end() for m in _SENTENCE_END.finditer(head + ' ') if m.end() <= limit]
+    if ends and ends[-1] >= limit // 3:
+        return head[:ends[-1]].rstrip()
+    head = text[:limit - 1]
+    return (head[:head.rfind(' ')].rstrip(' ,;:') if ' ' in head else head) + '…'
+
+
+# Internal ids (requirement UUIDs) never reach a draft: the model is no longer sent them, and one
+# it writes anyway is replaced by the requirement's reference (Nawras draft-08-01, 2026-12-02).
+_UUID = re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', re.IGNORECASE)
+
+
+def without_internal_ids(d, references_by_id):
+    """A copy of the draft where each known requirement UUID is written as its reference. None
+    when an unknown UUID remains (the draft is then rejected)."""
+    out = deepcopy(d)
+
+    def fix(text):
+        return _UUID.sub(lambda m: references_by_id.get(m.group(0).casefold(), m.group(0)), text)
+
+    for key in ('title', 'content', 'evidence_request', 'verification_question'):
+        if key in out:
+            out[key] = fix(out[key])
+    for a in out['attributes']:
+        a['proposed_value'] = fix(a['proposed_value'])
+    texts = [out.get(k, '') for k in ('title', 'content', 'evidence_request', 'verification_question')]
+    texts += [a['proposed_value'] for a in out['attributes']]
+    return None if any(_UUID.search(str(t)) for t in texts) else out
 
 
 def output_rules_for(activity, schema):
@@ -345,6 +388,20 @@ REJECTION_HINTS = {
                                     'not have. Cite only references listed in the request, or none.'),
     'cross_subject_leak': ('The draft used words from a weakness of another subject. Write only about '
                            'planned_subject_from_objective and objective_quote_VERIFIED.'),
+    # Nawras (2026-12-02).
+    'shared_account_kept': ('The draft fixed a shared account by keeping it for fewer people. The fix is one '
+                            'individual named account per person; never restrict the shared account to one person '
+                            'or accept a single admin account.'),
+    'invented_implementation': ('The draft said a control is already implemented, in place or enabled. A proposed '
+                                'control is a proposal: write what should be implemented and how to confirm it.'),
+    'invented_name': ('The draft named a product, cloud service or role (for example AWS RDS, CISO) that the text '
+                      'does not name. Use only names in the text, or a generic role to be assigned.'),
+    'definitive_violation': 'The finding said something violates a requirement. Write that it may not meet it.',
+    'field_cut_mid_sentence': ('A field reached its maximum length and was cut in the middle of a sentence. Keep '
+                               'every field well under its limit and end it with a complete sentence.'),
+    'repair_left_dangling_text': ("The draft's first sentence was not usable and the next one pointed back to it. "
+                                  'Make the first sentence state the subject itself.'),
+    'internal_id_in_text': 'The draft printed an internal id. Cite a requirement only by its reference, such as A.5.1.',
 }
 _SCHEMA_RULES = {'type', 'required', 'minLength', 'maxLength', 'pattern', 'enum',
                  'minItems', 'maxItems', 'additionalProperties'}
@@ -672,9 +729,10 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         'existing_SICO_service_field_hints': SICO_SERVICE_CONTRACT_HINTS.get(code, ''),
         # Activity 10 never receives the internal requirement id: the model only has
         # to copy `reference`, and the server already knows the id (see the result).
+        # No internal requirement id for any activity: the model only needs `reference`, and one
+        # it copied ended in a draft as "requirement e2f34432-..." (Nawras draft-08-01, 2026-12-02).
         'potentially_relevant_authorized_requirements_NOT_ASSESSED': [
             {'reference': row.get('reference'),
-             **({} if code == 'requirement_reviews' else {'requirement_id': row.get('requirement_id')}),
              'requirement_name': str(row.get('requirement_name') or '')[:120],
              'description': str(row.get('description') or '')[:300]}
             for row in allowed_requirement_list
@@ -709,13 +767,27 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     stated_sentences = {x.casefold() for x in deficiencies}
     if planned_quote and planned_quote.casefold() in stated_sentences and planned_quote not in gate_own:
         gate_own.append(planned_quote)
-    # Their kind as the model typed it: a claim of the same kind in other words is not new.
-    own_types = weakness_types(gate_own, stated_weaknesses)
+    # Their kind as the model typed it: a claim of the same kind in other words is not new. A
+    # weakness the model did not type gets the kind its cue words show ("share one administrator
+    # account" -> shared), so the shared-account gate also applies to it.
+    own_types = list(dict.fromkeys(weakness_types(gate_own, stated_weaknesses)
+                                   + [t for t in map(weakness_type_from_quote, gate_own) if t]))
     if planned:
         prompt_payload['planned_subject_from_objective'] = planned_subject or None
         prompt_payload['objective_quote_VERIFIED'] = planned_quote or None
         prompt_payload['mandatory_parent_reference'] = parent_reference or None
         prompt_payload['weaknesses_the_text_states_for_this_subject'] = own_weaknesses
+        # Nawras (2026-12-02): rules the gates check, stated up front.
+        rules_now = ['Name no product, cloud service or role (for example AWS RDS, CISO) that the case '
+                     'objective does not name; use a generic role to be assigned instead.']
+        if 'shared' in own_types:
+            rules_now.append('The weakness is a shared account: the fix is one individual named account per '
+                             'person. Never restrict the shared account to one person or accept a single admin account.')
+        if code in ('applied_controls', 'control_effectiveness'):
+            rules_now.append('A control is a proposal: never say it is already implemented, in place or enabled.')
+        if code == 'audit_findings':
+            rules_now.append("Never write that something violates a requirement; write that it may not meet it.")
+        prompt_payload['rules_for_this_draft'] = rules_now
         if planned_subject:
             prompt_payload['title_must_start_with'] = subject_title(prefix, planned_subject, '') + ' — '
     if code == 'audit_findings' and criterion_requirement:
@@ -751,6 +823,11 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         {'field': field, 'proposed_value': output['attributes'][field]}
         for field in fields
     ]}
+    references_by_id = {str(r.get('requirement_id')).casefold(): str(r.get('reference'))
+                        for r in list(authorized_requirements) if r.get('requirement_id') and r.get('reference')}
+    d = without_internal_ids(d, references_by_id)
+    if d is None:
+        raise ValueError('internal_id_in_text')
     # A planned draft's title starts with its subject ("Risk scenario: Website — ..."), so two
     # drafts about different assets no longer look alike to the unchanged duplicate gates.
     # The subject check below still reads the model's own title.
@@ -831,6 +908,11 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             if cleaned is not None and planned_subject and code != 'assets' and \
                     not _subject_named(planned_subject, model_title + ' ' + cleaned['content']):
                 cleaned = None
+            if cleaned is not None and cleaned['content'] != d['content'] and \
+                    starts_with_reference(cleaned['content']) and not starts_with_reference(d['content']):
+                # The deleted first sentence left "This gap ..." pointing at nothing (draft-11-05).
+                cleaned = None
+                failure = 'repair_left_dangling_text'
             if cleaned is not None and failure_of(cleaned) is None:
                 d = cleaned
                 removed_sentences += [{'gate': gate, 'sentence': x} for x, gate in bad]
@@ -841,7 +923,7 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             # The observed condition is the objective's own sentence, written by the code.
             for a in d['attributes']:
                 if a['field'] == 'observed_condition_pending':
-                    a['proposed_value'] = f'Stated in the objective: "{planned_quote}"'[:PLANNED_QUOTE_MAX_CHARS]
+                    a['proposed_value'] = f'Stated in the objective: "{cut_at_sentence(planned_quote, PLANNED_QUOTE_MAX_CHARS - 30)}"'
     if code == 'audit_findings' and criterion_requirement:
         # The evaluation criterion is the framework requirement chosen by the code, never a
         # number the model made up ("72 hours").
@@ -849,7 +931,8 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
             str(criterion_requirement.get('description') or '').strip()
         for a in d['attributes']:
             if a['field'] == 'evaluation_criterion':
-                a['proposed_value'] = f"{criterion_requirement.get('reference')}: {label}"[:300]
+                ref = str(criterion_requirement.get('reference'))
+                a['proposed_value'] = f"{ref}: {cut_at_sentence(label, 298 - len(ref))}"
     ref=f'draft-{phase+1:02d}-{draft_index:02d}'
     result = {
       'activity_number':phase+1,'activity_code':code,'activity_name':name,

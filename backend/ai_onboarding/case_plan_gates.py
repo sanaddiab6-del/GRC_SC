@@ -95,8 +95,13 @@ def _stems(text: str) -> set[str]:
 _SHARE_VERB = re.compile(r"\b(?:share|shares|sharing)\b", re.IGNORECASE)
 
 
+# "the absence of MFA" states a missing measure as much as "no MFA" (Nawras, 2026-12-02: the objective
+# says MFA is enabled on the AWS console).
+_ABSENCE_OF = re.compile(r"\babsence\s+of\b", re.IGNORECASE)
+
+
 def _states_weakness(sentence: str) -> bool:
-    return states_deficiency(_SHARE_VERB.sub(" ", sentence))
+    return states_deficiency(_SHARE_VERB.sub(" ", sentence)) or bool(_ABSENCE_OF.search(sentence))
 
 
 def sentences(texts: Iterable[str]) -> list[str]:
@@ -123,7 +128,7 @@ def invented_years(texts: Iterable[str], own_texts: Iterable[str], framework: st
 # What a weakness sentence says is missing: the words right after "lack/no/not/never/without"
 # ("lack of password rotation" -> password, rotation; "no hashing" -> hashing). Adjectives that
 # are a weakness by themselves ("unencrypted") are their own claim.
-_CLAIM_CUES = frozenset({"lack", "lacks", "lacking", "no", "not", "never", "without", "missing", "absent",
+_CLAIM_CUES = frozenset({"lack", "lacks", "lacking", "no", "not", "never", "without", "missing", "absent", "absence",
                          "none", "nor", "shared", "share", "shares", "sharing", "same", "still", "only"})
 # "shared access", "shared setup": the sharing itself is the claim, whatever follows it.
 _SHARE_CUES = frozenset({"shared", "share", "shares", "sharing"})
@@ -318,8 +323,104 @@ def invented_positive_facts(texts: Iterable[str], objective: str) -> list[str]:
     return found
 
 
+# A shared account is fixed by one individual named account per person (ISO A.5.16, A.8.2, A.8.5),
+# never by keeping it for fewer people (Nawras, 2026-12-02: draft-07-01 "restrict the shared account
+# to one developer", draft-13-01 "pass if only one admin account exists", against draft-12-04).
+SHARED_FIX_ACTIVITIES = frozenset({"applied_controls", "control_effectiveness", "remediation", "policies",
+                                   "evidence_requests", "residual_risk"})
+_KEEPS_SHARED = re.compile(
+    r"\b(?:restrict\w*|limit\w*|confin\w*|reduc\w*|assign\w*)\s+(?:the\s+)?(?:use\s+of\s+)?(?:the\s+)?"
+    r"(?:shared|single|common)\s+(?:\w+\s+){0,2}?(?:accounts?|logins?|credentials?|passwords?)\s+to\s+"
+    r"(?:one|a\s+single|a\s+designated|a\s+named|only)\b"
+    r"|\bonly\s+one\s+(?:\w+\s+){0,2}?(?:accounts?|logins?|users?|admins?|administrators?)\s+"
+    r"(?:exists?|is\s+used|remains?|is\s+present|is\s+found|is\s+active)\b"
+    r"|\b(?:one|a\s+single)\s+(?:designated\s+|named\s+)?(?:developer|administrator|admin|person|user|engineer)\s+"
+    r"(?:uses?|holds?|keeps?|owns?|manages?)\s+(?:the\s+)?shared\b"
+    r"|\b(?:keep|retain|continue\s+(?:to\s+use|using))\s+(?:the\s+)?shared\s+(?:\w+\s+)?(?:accounts?|logins?|credentials?|passwords?)\b",
+    re.IGNORECASE,
+)
+
+
+def keeps_shared_account(texts: Iterable[str]) -> list[str]:
+    """Sentences that fix a shared account by keeping it for fewer people."""
+    return [s for s in sentences(texts) if _KEEPS_SHARED.search(s)]
+
+
+# A proposed control is a proposal: "backups are implemented via AWS RDS", "a control is implemented"
+# state an implementation the objective never mentions (Nawras, 2026-12-02). A sentence whose words
+# are all in the objective ("MFA is enabled on the AWS console") repeats the text and is not counted.
+IMPLEMENTATION_ACTIVITIES = frozenset({"applied_controls", "control_effectiveness"})
+_IMPLEMENTED = re.compile(
+    r"\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:currently\s+|already\s+|now\s+|fully\s+)?"
+    r"(?:implemented|in\s+place|deployed|configured|enabled|enforced|operational|installed|performed|conducted)\b",
+    re.IGNORECASE,
+)
+_CONDITION_WORDS = re.compile(r"\b(?:once|when|after|until|if|unless|whether)\b", re.IGNORECASE)
+_TOKEN = re.compile(r"[a-z][a-z0-9]{2,}")
+_IMPLEMENTATION_GENERIC = frozenset("""
+    the and for are was were been has have via with into from this that its their our all any
+    implemented place deployed configured enabled enforced operational installed performed conducted
+    currently already now fully control controls measure measures
+""".split())
+
+
+def _tokens(text: str) -> set[str]:
+    return {w[:5] for w in _TOKEN.findall((text or "").casefold()) if w not in _IMPLEMENTATION_GENERIC}
+
+
+def invented_implementations(texts: Iterable[str], objective: str) -> list[str]:
+    """Sentences that state a control or measure as already implemented when the objective does not."""
+    known = _tokens(objective)
+    found = []
+    for sentence in sentences(texts):
+        match = _IMPLEMENTED.search(sentence)
+        if not match or _NORMATIVE.search(sentence) or _CONDITION_WORDS.search(sentence[:match.start()]):
+            continue
+        words = _tokens(sentence)
+        if words and words <= known:
+            continue  # the objective's own statement
+        found.append(sentence)
+    return found
+
+
+# Products, cloud services and roles a draft must not add when the objective does not name them
+# (Nawras, 2026-12-02: "AWS RDS", "the CISO" for a company that names neither).
+_NAMED_THINGS = re.compile(
+    r"\b(?:aws|amazon|rds|s3|ec2|azure|gcp|google\s+cloud|active\s+directory|entra(?:\s+id)?|okta|splunk"
+    r"|crowdstrike|sentinel|microsoft\s+defender|hashicorp|kubernetes|servicenow|jira|ciso|cio|cto|dpo)\b",
+    re.IGNORECASE,
+)
+
+
+def invented_names(texts: Iterable[str], objective: str) -> list[str]:
+    """Sentences naming a product, cloud service or role that the objective does not name."""
+    named = {m.group(0).casefold() for m in _NAMED_THINGS.finditer(objective or "")}
+    named = {re.sub(r"\s+", " ", n) for n in named}
+    return [s for s in sentences(texts)
+            if any(re.sub(r"\s+", " ", m.group(0).casefold()) not in named for m in _NAMED_THINGS.finditer(s))]
+
+
+# A finding is a possible finding: "may not meet", never "violates" (user, 2026-12-02).
+_VIOLATION = re.compile(r"\bviolat\w*|\bin\s+breach\s+of\b", re.IGNORECASE)
+
+
+def definitive_violations(texts: Iterable[str]) -> list[str]:
+    return [s for s in sentences(texts) if _VIOLATION.search(s)]
+
+
+# What is left after a repair must still read as a text: a content that now starts with "This
+# gap ..." or "It ..." points at a sentence that was deleted (Nawras draft-11-05, 2026-12-02).
+_ANAPHOR_START = re.compile(r"^\W*(?:this|these|that|those|it|its|they|their|such|the\s+same)\b", re.IGNORECASE)
+
+
+def starts_with_reference(text: str) -> bool:
+    return bool(_ANAPHOR_START.search(text or ""))
+
+
 # Gates whose failing sentences the generator may delete instead of rejecting the draft.
-REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact", "invented_positive_fact"})
+REPAIRABLE_FAILURES = frozenset({"invented_year", "unstated_weakness_as_fact", "invented_positive_fact",
+                                 "shared_account_kept", "invented_implementation", "invented_name",
+                                 "definitive_violation"})
 
 
 def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_weaknesses: list[str],
@@ -344,7 +445,25 @@ def offending_sentences(texts: list[str], *, code: str, planned_quote: str, own_
         taken = {x for x, _ in found}
         found += [(x, "invented_positive_fact") for x in invented_positive_facts([content], objective)
                   if x not in taken]
+    for gate, bad in _new_gate_sentences(code, texts, objective, own_types):
+        taken = {x for x, _ in found}
+        found += [(x, gate) for x in bad if x not in taken]
     return found
+
+
+def _new_gate_sentences(code: str, texts: list[str], objective: str, own_types: Iterable[str]
+                        ) -> list[tuple[str, list[str]]]:
+    """The Nawras gates (2026-12-02), in order, each with its failing sentences."""
+    out = []
+    if code in SHARED_FIX_ACTIVITIES and "shared" in tuple(own_types):
+        out.append(("shared_account_kept", keeps_shared_account(texts)))
+    if code in IMPLEMENTATION_ACTIVITIES:
+        out.append(("invented_implementation", invented_implementations(texts, objective)))
+    if objective:
+        out.append(("invented_name", invented_names(texts, objective)))
+    if code == "audit_findings":
+        out.append(("definitive_violation", definitive_violations(texts)))
+    return out
 
 
 def planned_draft_failure(*, code: str, title: str, content: str, texts: list[str], planned_quote: str,
@@ -364,6 +483,9 @@ def planned_draft_failure(*, code: str, title: str, content: str, texts: list[st
         return "unstated_weakness_as_fact"
     if code in POSITIVE_FACT_ACTIVITIES and invented_positive_facts([content], objective):
         return "invented_positive_fact"
+    for gate, bad in _new_gate_sentences(code, texts, objective, own_types):
+        if bad:
+            return gate
     # cross_subject_leak is not applied (user, 2026-11-30): it rejected context words such as
     # "warehouse" in an ERP draft; isolating links is the main fix for cross-subject drafts.
     return None
