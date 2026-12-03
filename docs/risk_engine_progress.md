@@ -114,3 +114,11 @@ A rating now has two separate fields, likelihood and impact. Each field is kept 
   - The model now always quotes the asset sentence for impact.
   - When that sentence names no data (06-01, 06-02, 06-03), the gate correctly makes impact `not_rated`. It did so even where another sentence names the data: for the production database, "processes card payments for online merchants".
   - Only one risk is rated, so there is no differentiation note.
+
+### WP 2 closed (2026-12-03): known limits
+
+- **Nawras result:** 1 of 4 A6 drafts was fully rated (06-04 customer records). The other three have a likelihood but their impact is `not_rated`.
+- **Why:** the model picks the asset's own sentence for impact even when that sentence does not name the affected data, and the gate then correctly makes impact `not_rated`.
+  - For the production database, another sentence does name the data ("processes card payments for online merchants"), but the model did not use it.
+- **Future fix (not now):** the code pre-selects the objective sentence or sentences that contain the asset's data anchors and passes only those as the allowed impact quotes (an enum or a short list), so the model cannot quote a sentence without data.
+- **Not changed (separate WP):** the A5 `unstated_weakness_as_fact` gate still cuts some chains (06-05 was not made in the last run).
