@@ -363,7 +363,7 @@ class AiRemediationActionCommitService:
             "name": title[:200],
             "description": self._build_description(field_prefix, payload),
             "status": AppliedControl.Status.TO_DO,
-            "priority": PRIORITY_MAP[payload["priority"]],
+            "priority": PRIORITY_MAP.get(payload["priority"]),  # not_set -> empty
             "findings": linked_finding_ids,
             "assets": linked_asset_ids,
         }
@@ -590,10 +590,12 @@ class AiRemediationActionCommitService:
         if linked_control:
             sections.append(f"Related applied control: {linked_control}")
 
+        confidence = payload.get("confidence")
         sections.append(
             "Source: AI Step 6A remediation suggestion "
-            f"{payload.get('temporary_id')} (advisory, confidence "
-            f"{payload.get('confidence')}, review_status {payload.get('review_status')}). "
+            f"{payload.get('temporary_id')} (advisory"
+            + (f", confidence {confidence}" if confidence is not None else "")
+            + f", review_status {payload.get('review_status')}). "
             "Written deterministically in Step 6B after human approval."
         )
 

@@ -16,6 +16,10 @@ PRIORITY_CHOICES = (
 
 REVIEW_STATUS_CHOICES = ("pending_review",)
 
+# A SICO case draft carries no priority or confidence: nothing is written for them
+# (2026-12-03, case drafts -> engagement commit).
+NOT_SET = "not_set"
+
 
 class StrictSerializer(serializers.Serializer):
     def to_internal_value(self, data):
@@ -78,7 +82,8 @@ class RemediationActionPayloadSerializer(StrictSerializer):
     linked_control_title = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, max_length=500
     )
-    priority = serializers.ChoiceField(choices=PRIORITY_CHOICES)
+    # NOT_SET: a SICO case draft has no priority; AppliedControl.priority stays empty.
+    priority = serializers.ChoiceField(choices=(*PRIORITY_CHOICES, NOT_SET))
     suggested_owner = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, max_length=200
     )
@@ -92,7 +97,7 @@ class RemediationActionPayloadSerializer(StrictSerializer):
         child=serializers.CharField(max_length=500), required=False, allow_empty=True
     )
     rationale = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    confidence = serializers.FloatField(min_value=0.0, max_value=1.0)
+    confidence = serializers.FloatField(min_value=0.0, max_value=1.0, required=False, allow_null=True)
     review_status = serializers.ChoiceField(choices=REVIEW_STATUS_CHOICES)
 
     def validate(self, attrs):

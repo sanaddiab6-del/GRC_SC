@@ -15,6 +15,10 @@ DECISION_CHOICES = ("create", "reuse", "reject", "defer")
 
 REVIEW_STATUS_CHOICES = ("pending_review",)
 
+# A SICO case draft carries no advisory rating: the scenario is saved unrated and no
+# rating text is written (2026-12-03, case drafts -> engagement commit).
+NOT_RATED = "not_rated"
+
 
 class StrictSerializer(serializers.Serializer):
     def to_internal_value(self, data):
@@ -148,14 +152,15 @@ class RiskScenarioPayloadSerializer(StrictSerializer):
         required=False, allow_blank=True, allow_null=True, max_length=500
     )
     impact_description = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    likelihood = serializers.ChoiceField(choices=LIKELIHOOD_CHOICES)
-    impact = serializers.ChoiceField(choices=IMPACT_CHOICES)
-    risk_level = serializers.ChoiceField(choices=RISK_LEVEL_CHOICES)
+    # NOT_RATED: a SICO case draft has no advisory rating; nothing is written for it.
+    likelihood = serializers.ChoiceField(choices=(*LIKELIHOOD_CHOICES, NOT_RATED))
+    impact = serializers.ChoiceField(choices=(*IMPACT_CHOICES, NOT_RATED))
+    risk_level = serializers.ChoiceField(choices=(*RISK_LEVEL_CHOICES, NOT_RATED))
     rationale = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     recommended_next_steps = serializers.ListField(
         child=serializers.CharField(max_length=500), required=False, allow_empty=True
     )
-    confidence = serializers.FloatField(min_value=0.0, max_value=1.0)
+    confidence = serializers.FloatField(min_value=0.0, max_value=1.0, required=False, allow_null=True)
     review_status = serializers.ChoiceField(choices=REVIEW_STATUS_CHOICES)
 
     def validate(self, attrs):

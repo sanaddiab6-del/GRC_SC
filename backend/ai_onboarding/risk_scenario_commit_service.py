@@ -1062,7 +1062,7 @@ def _build_description(payload: dict[str, Any]) -> str:
     advisory_rating = ", ".join(
         f"{key.replace('_', ' ')}={payload.get(key)}"
         for key in UNRATED_ADVISORY_FIELDS
-        if payload.get(key)
+        if payload.get(key) and payload.get(key) != "not_rated"
     )
     if advisory_rating:
         lines.append(
