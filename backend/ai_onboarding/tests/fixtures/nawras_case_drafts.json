@@ -1,0 +1,1065 @@
+{
+ "source": "Real case-plan run 2026-12-03, fictional Nawras Pay gold scenario, model qwen3:4b-instruct (cp_nawras.log). Sanitized: only the generator draft fields are kept (no raw model output, timings or prompts).",
+ "drafts": [
+  {
+   "draft_reference": "draft-04-01",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: Card payments — payment processing service",
+   "content": "Nawras Pay's card payments asset enables online merchants to process transactions via a secure payment platform. This service operates as a backend application integrated with AWS infrastructure, handling real-time transaction data and customer payment details. The asset ensures merchant payments are processed accurately and securely within the organization's network. It connects to a central database and relies on authenticated endpoints to validate card inputs and authorize transactions.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "payment processing application"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "Enable online merchants to accept card payments through secure transaction processing"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Backend developer responsible for application maintenance and updates"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "Confidential – contains financial transaction data"
+    }
+   ],
+   "evidence_request": "Provide a documented description of the card payment application's architecture and data flow within the system.",
+   "verification_question": "Does the card payment application have a documented data flow and authentication mechanism for transaction processing?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-04-02",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: AWS platform — core infrastructure service",
+   "content": "The AWS platform serves as the foundational infrastructure for Nawras Pay's payment operations. It hosts all backend services, including transaction processing and data storage, enabling real-time card payments across online merchants. This asset ensures operational continuity and supports the platform's scalability and availability. As a critical system, it must remain accessible and secure to maintain service integrity and customer trust.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "cloud-based infrastructure platform"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "Enable secure, scalable, and reliable processing of card payments for online merchants"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Backend operations lead responsible for platform uptime and service delivery"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "Confidential — contains payment transaction data and merchant details"
+    }
+   ],
+   "evidence_request": "Provide a documented statement from the operations lead confirming AWS platform responsibilities and current operational scope.",
+   "verification_question": "Does the operations lead confirm AWS platform responsibilities include managing backend services and transaction processing?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-04-03",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: Production database — core data store",
+   "content": "The production database is a critical asset that stores transactional data for card payments. It operates as a central data store within Nawras Pay's payment platform, enabling real-time processing and reporting. As a key component of the payment system, it supports all merchant transactions and business operations. Without secure access controls, the database is vulnerable to unauthorized modifications or data breaches.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "core data store"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "store and manage transactional card payment data for real-time processing"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "backend developer assigned to database operations"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "confidential, high sensitivity"
+    }
+   ],
+   "evidence_request": "Provide documentation showing current access assignments to the production database.",
+   "verification_question": "Does the production database currently have one administrator account per backend developer?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-04-04",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: Internal systems — employee access records",
+   "content": "The internal systems hold active employee access records, including those of departed staff. This asset enables operational continuity but poses a risk if outdated accounts remain active. It supports access control for internal tools and services, allowing staff to perform duties. Without timely deactivation, it creates a potential access gap that could be exploited by unauthorized actors. The system is critical for day-to-day operations and identity management within Nawras Pay.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "internal systems"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "Enable access to internal tools and services for operational staff"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "IT operations manager"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "Confidential"
+    }
+   ],
+   "evidence_request": "Provide a list of active employee accounts with last login dates and roles, including those of former staff.",
+   "verification_question": "Do any former employee accounts still have active access rights in the internal systems?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-04-05",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: Application logs — collected but unreviewed",
+   "content": "Application logs are collected across the payment platform but remain unreviewed by any staff member. Without periodic review, the system lacks visibility into potential misuse or system errors. This asset supports real-time incident detection and audit trail integrity for compliance purposes.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "application logs"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "Support real-time monitoring and incident detection in payment processing"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Operations manager responsible for log oversight"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "Confidential — contains transactional and operational data"
+    }
+   ],
+   "evidence_request": "Provide a sample log entry and confirm if any staff member has reviewed logs in the past 90 days.",
+   "verification_question": "Does any staff member currently review application logs for operational anomalies or security events?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-04-06",
+   "record_type": "Asset",
+   "accepted": true,
+   "title": "Asset: Customer records — sensitive customer data store",
+   "content": "Customer records are a critical data store holding sensitive customer information. This asset enables service delivery by storing customer profiles, transaction history, and contact details. The system operates as a database within the payment platform, accessible only through authorized endpoints. Without secure access controls, unauthorized parties could exploit remote access to extract or alter data. The asset is vital for business continuity and regulatory compliance, yet current access arrangements lack formal agreements with third parties.",
+   "proposed_attributes": [
+    {
+     "field": "asset_type",
+     "proposed_value": "data store"
+    },
+    {
+     "field": "business_purpose",
+     "proposed_value": "store and manage customer profiles and transaction history for service delivery"
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "data governance officer"
+    },
+    {
+     "field": "information_classification",
+     "proposed_value": "confidential"
+    }
+   ],
+   "evidence_request": "Provide documentation of the current access method used by the Egyptian call center to retrieve customer records.",
+   "verification_question": "Does the Egyptian call center have a formal, signed security agreement in place for accessing customer records?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-05-01",
+   "record_type": "Threat / Vulnerability",
+   "accepted": true,
+   "title": "Threat hypothesis: Production database — shared admin account misuse",
+   "content": "The production database has a shared administrator account used by three backend developers. This creates a risk of unauthorized access or privilege escalation if one developer acts maliciously or negligently. Without individualized accounts, the system lacks accountability and audit trail integrity. This undermines operational security and compliance with access control principles.",
+   "proposed_attributes": [
+    {
+     "field": "asset_reference",
+     "proposed_value": "draft-04-03"
+    },
+    {
+     "field": "threat_source",
+     "proposed_value": "Shared administrator account among three backend developers"
+    },
+    {
+     "field": "weakness_hypothesis",
+     "proposed_value": "Lack of individualized administrative access due to shared account usage"
+    },
+    {
+     "field": "impact_if_realized",
+     "proposed_value": "Unauthorized modifications to production data could occur, with no clear accountability or audit trail"
+    }
+   ],
+   "evidence_request": "Verify if individual administrative access is currently assigned to each backend developer or if only one shared account exists.",
+   "verification_question": "Does each backend developer have a separate, individually assigned administrator account on the production database?",
+   "related_draft_references": [
+    "draft-04-03"
+   ]
+  },
+  {
+   "draft_reference": "draft-05-02",
+   "record_type": "Threat / Vulnerability",
+   "accepted": false,
+   "rejection_reason": "unstated_weakness_as_fact",
+   "related_draft_references": [
+    "draft-04-04"
+   ]
+  },
+  {
+   "draft_reference": "draft-05-03",
+   "record_type": "Threat / Vulnerability",
+   "accepted": true,
+   "title": "Threat hypothesis: Application logs — unreviewed logs enabling unauthorized activity detection",
+   "content": "An attacker could exploit this to hide malicious actions undetected. Without review, anomalies or breaches go unnoticed, increasing exposure to insider threats or data exfiltration.",
+   "proposed_attributes": [
+    {
+     "field": "asset_reference",
+     "proposed_value": "draft-04-05"
+    },
+    {
+     "field": "threat_source",
+     "proposed_value": "Unreviewed application logs"
+    },
+    {
+     "field": "weakness_hypothesis",
+     "proposed_value": "No personnel reviews application logs for suspicious activity"
+    },
+    {
+     "field": "impact_if_realized",
+     "proposed_value": "Unauthorized actions may go undetected, enabling data exfiltration or system compromise"
+    }
+   ],
+   "evidence_request": "Provide a sample log review schedule or documentation showing who reviews logs and when.",
+   "verification_question": "Does the organization have a documented process for reviewing application logs for suspicious activity?",
+   "related_draft_references": [
+    "draft-04-05"
+   ]
+  },
+  {
+   "draft_reference": "draft-05-04",
+   "record_type": "Threat / Vulnerability",
+   "accepted": false,
+   "rejection_reason": "unstated_weakness_as_fact",
+   "related_draft_references": [
+    "draft-04-06"
+   ]
+  },
+  {
+   "draft_reference": "draft-05-05",
+   "record_type": "Threat / Vulnerability",
+   "accepted": false,
+   "rejection_reason": "unstated_weakness_as_fact",
+   "related_draft_references": [
+    "draft-04-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-06-01",
+   "record_type": "RiskScenario",
+   "accepted": true,
+   "title": "Risk scenario: Production database — shared admin account misuse",
+   "content": "A threat exists where the shared administrator account on the production database can be exploited by any of the three backend developers. This creates a risk of unauthorized access, data compromise, or malicious activity. The weakness is explicitly stated in the objective quote: the developers share one account. An attack could result in system compromise or data exposure. A candidate mitigation is to assign individual administrator accounts to each developer, reducing the risk of misuse or accidental overreach.",
+   "proposed_attributes": [
+    {
+     "field": "asset_reference",
+     "proposed_value": "production database"
+    },
+    {
+     "field": "threat_event",
+     "proposed_value": "unauthorized access via shared administrator account"
+    },
+    {
+     "field": "business_impact",
+     "proposed_value": "potential data exposure or system compromise affecting payment processing"
+    },
+    {
+     "field": "treatment_option",
+     "proposed_value": "assign individual administrator accounts to each backend developer"
+    }
+   ],
+   "evidence_request": "Provide documentation confirming the current access structure of the production database and the roles of each backend developer.",
+   "verification_question": "Does each backend developer have a separate, individually assigned administrator account on the production database?",
+   "related_draft_references": [
+    "draft-05-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-06-02",
+   "record_type": "RiskScenario",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-05-02"
+   ]
+  },
+  {
+   "draft_reference": "draft-06-03",
+   "record_type": "RiskScenario",
+   "accepted": true,
+   "title": "Risk scenario: Application logs — unreviewed logs enabling unauthorized activity detection",
+   "content": "Application logs are collected but nobody reviews them, creating a critical weakness. An attacker could exploit this gap to perform unauthorized actions without detection. Without regular review, the organization cannot identify or respond to threats in real time. This poses a direct risk to system integrity and operational security. A breach could result in financial loss or reputational damage.",
+   "proposed_attributes": [
+    {
+     "field": "asset_reference",
+     "proposed_value": "application logs"
+    },
+    {
+     "field": "threat_event",
+     "proposed_value": "unreviewed logs enabling unauthorized activity detection"
+    },
+    {
+     "field": "business_impact",
+     "proposed_value": "Potential compromise of system integrity and financial loss due to undetected attacks"
+    },
+    {
+     "field": "treatment_option",
+     "proposed_value": "Implement a scheduled review process for application logs by a designated security staff member"
+    }
+   ],
+   "evidence_request": "Provide documentation showing current log collection procedures and access controls for logs.",
+   "verification_question": "Does the organization have a documented process for reviewing application logs on a regular basis?",
+   "related_draft_references": [
+    "draft-05-03"
+   ]
+  },
+  {
+   "draft_reference": "draft-06-04",
+   "record_type": "RiskScenario",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-05-04"
+   ]
+  },
+  {
+   "draft_reference": "draft-06-05",
+   "record_type": "RiskScenario",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-05-05"
+   ]
+  },
+  {
+   "draft_reference": "draft-07-01",
+   "record_type": "AppliedControl",
+   "accepted": true,
+   "title": "Applied control: Production database — individual admin accounts",
+   "content": "To enforce accountability and reduce risk, implement individual administrator accounts for each backend developer. Each account must be uniquely assigned, configured with minimal privileges, and restricted to database operations relevant to their role. Control must be enforced through role-based access and regular access reviews. Monitor account activity logs to detect anomalies and ensure compliance with access policies. This control supports the organization's objective by addressing the shared account weakness directly and ensures consistent operational security.",
+   "proposed_attributes": [
+    {
+     "field": "linked_risk_reference",
+     "proposed_value": "draft-06-01"
+    },
+    {
+     "field": "control_objective",
+     "proposed_value": "Ensure that production database access is managed by individual, accountable accounts to prevent unauthorized or overlapping administrative actions."
+    },
+    {
+     "field": "implementation_steps",
+     "proposed_value": "Assign one administrator account per developer; configure role-based access; implement access logging; conduct quarterly access reviews."
+    },
+    {
+     "field": "test_method",
+     "proposed_value": "Review access logs for 30 days to verify no shared account activity; confirm each account is tied to a specific developer."
+    }
+   ],
+   "evidence_request": "Provide a list of current database administrator accounts and their assigned developers.",
+   "verification_question": "Do the database administrator accounts currently assigned to developers match one individual per developer?",
+   "related_draft_references": [
+    "draft-06-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-07-02",
+   "record_type": "AppliedControl",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-06-02"
+   ]
+  },
+  {
+   "draft_reference": "draft-07-03",
+   "record_type": "AppliedControl",
+   "accepted": true,
+   "title": "Applied control: Application logs — unreviewed logs enabling unauthorized activity detection",
+   "content": "Application logs are collected but not reviewed, creating a gap in monitoring for suspicious activity. To enforce accountability, logs must be systematically reviewed by a designated staff member. This control implements a daily review process to detect anomalies and restrict unauthorized access. The process requires configuration of log retention and automated alerts for unusual access patterns. Monitoring and reviewing logs will ensure timely detection of breaches and support incident response. Control implementation must be documented and tested quarterly to verify effectiveness.",
+   "proposed_attributes": [
+    {
+     "field": "linked_risk_reference",
+     "proposed_value": "draft-06-03"
+    },
+    {
+     "field": "control_objective",
+     "proposed_value": "Ensure application logs are reviewed to detect unauthorized activity and support incident response."
+    },
+    {
+     "field": "implementation_steps",
+     "proposed_value": "Assign a staff member to review logs daily; configure automated alerts for unusual access; document review process and schedule; test detection capability quarterly."
+    },
+    {
+     "field": "test_method",
+     "proposed_value": "Review a sample of logs from the past 30 days to verify detection of anomalous access events."
+    }
+   ],
+   "evidence_request": "Provide a record of daily log review activities and a sample of reviewed logs showing detection of unusual access events.",
+   "verification_question": "Has a staff member reviewed application logs on a daily basis to detect unauthorized access attempts?",
+   "related_draft_references": [
+    "draft-06-03"
+   ]
+  },
+  {
+   "draft_reference": "draft-07-04",
+   "record_type": "AppliedControl",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-06-04"
+   ]
+  },
+  {
+   "draft_reference": "draft-07-05",
+   "record_type": "AppliedControl",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-06-05"
+   ]
+  },
+  {
+   "draft_reference": "draft-08-01",
+   "record_type": "Policy",
+   "accepted": true,
+   "title": "Policy: Documented Information Security Policy",
+   "content": "Nawras Pay shall establish a documented information security policy to govern the handling of sensitive data. This policy must be created, maintained, and updated in accordance with ISO/IEC 27001:2022. It shall define acceptable use, access controls, and responsibilities for all personnel. The policy must be accessible to authorized staff and shall prohibit unauthorized access or disclosure of information. All updates must be approved by the designated security officer and recorded in version control.",
+   "proposed_attributes": [
+    {
+     "field": "policy_scope",
+     "proposed_value": "All information assets, personnel, and systems used by Nawras Pay in processing card payments."
+    },
+    {
+     "field": "mandatory_requirements",
+     "proposed_value": "The policy shall be created, updated, and controlled per ISO/IEC 27001:2022, 7.5.2 and 7.5.3, including version control and access management."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Designated staff member responsible for maintaining and updating the policy content."
+    },
+    {
+     "field": "approval_role",
+     "proposed_value": "Security officer must approve all policy updates and ensure alignment with organizational objectives."
+    }
+   ],
+   "evidence_request": "Provide a draft version of the information security policy document with version history and approval records.",
+   "verification_question": "Does the organization have a current, approved version of its information security policy in place?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-09-01",
+   "record_type": "Evidence",
+   "accepted": true,
+   "title": "Evidence request: Production database — shared admin account access",
+   "content": "Collect evidence of the production database administrator account access configuration. Request documentation showing how the three backend developers share one administrator account, including access logs and account assignment records. This artifact supports verification of the current access structure and identifies the shared account setup. The evidence must be provided by the database administration team within 10 business days. Acceptance criteria: the artifact must clearly state the shared account configuration and list all three developers with access rights.",
+   "proposed_attributes": [
+    {
+     "field": "linked_control_reference",
+     "proposed_value": "draft-07-01"
+    },
+    {
+     "field": "artifact_to_collect",
+     "proposed_value": "Documentation of production database administrator account access configuration"
+    },
+    {
+     "field": "request_purpose",
+     "proposed_value": "Verify the current access structure of the shared administrator account"
+    },
+    {
+     "field": "request_scope",
+     "proposed_value": "The production database administrator account and its access assignment to the three backend developers"
+    },
+    {
+     "field": "request_owner_role",
+     "proposed_value": "Database administration team lead"
+    },
+    {
+     "field": "collection_period",
+     "proposed_value": "10 business days"
+    },
+    {
+     "field": "acceptance_criteria",
+     "proposed_value": "The artifact must clearly state the shared account configuration and list all three developers with access rights"
+    }
+   ],
+   "evidence_request": "Provide documentation showing how the three backend developers share one administrator account on the production database, including access assignment records and access logs.",
+   "verification_question": "Does the documentation confirm that the three backend developers share one administrator account on the production database?",
+   "related_draft_references": [
+    "draft-07-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-09-02",
+   "record_type": "Evidence",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-07-02"
+   ]
+  },
+  {
+   "draft_reference": "draft-09-03",
+   "record_type": "Evidence",
+   "accepted": true,
+   "title": "Evidence request: Application logs — unreviewed logs enabling unauthorized activity detection",
+   "content": "Application logs are collected but never reviewed, creating a gap in detecting unauthorized activity. The organization lacks a process to request, collect, and export these logs for audit. This gap increases the risk of undetected breaches. Evidence must be provided to confirm the existence and availability of logs, and that a review process is proposed. The request is limited to logs from the last 90 days, covering all application services.",
+   "proposed_attributes": [
+    {
+     "field": "linked_control_reference",
+     "proposed_value": "draft-07-03"
+    },
+    {
+     "field": "artifact_to_collect",
+     "proposed_value": "Application logs from the last 90 days, exported in CSV format"
+    },
+    {
+     "field": "request_purpose",
+     "proposed_value": "To verify that logs are collected and that a review process is proposed"
+    },
+    {
+     "field": "request_scope",
+     "proposed_value": "All application logs generated over the past 90 days from production systems"
+    },
+    {
+     "field": "request_owner_role",
+     "proposed_value": "Security operations team member responsible for log management"
+    },
+    {
+     "field": "collection_period",
+     "proposed_value": "Last 90 days"
+    },
+    {
+     "field": "acceptance_criteria",
+     "proposed_value": "Logs must be provided in CSV format and show at least one instance of activity that could indicate unauthorized access"
+    }
+   ],
+   "evidence_request": "Collect and export application logs from the last 90 days in CSV format, covering all production services.",
+   "verification_question": "Does the organization have a process to review application logs for unauthorized activity?",
+   "related_draft_references": [
+    "draft-07-03"
+   ]
+  },
+  {
+   "draft_reference": "draft-09-04",
+   "record_type": "Evidence",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-07-04"
+   ]
+  },
+  {
+   "draft_reference": "draft-09-05",
+   "record_type": "Evidence",
+   "accepted": false,
+   "rejection_reason": "parent_not_accepted",
+   "related_draft_references": [
+    "draft-07-05"
+   ]
+  },
+  {
+   "draft_reference": "draft-10-01",
+   "record_type": "RequirementAssessment",
+   "accepted": true,
+   "title": "Requirement review: Information security policy documentation",
+   "content": "The organization lacks a documented information security policy, which is a core requirement under ISO/IEC 27001:2022. This gap prevents effective alignment of security practices with organizational objectives. A formal review must assess the applicability of A.5.1 to Nawras Pay's operations. The review will evaluate whether policy development is feasible and necessary given current operational structure and staff awareness. This assessment supports the mapping of security objectives to business functions and ensures compliance with mandatory policy establishment requirements.",
+   "proposed_attributes": [
+    {
+     "field": "framework_requirement_reference",
+     "proposed_value": "A.5.1"
+    },
+    {
+     "field": "review_method",
+     "proposed_value": "Assess applicability of A.5.1 to current operations through stakeholder interviews and objective analysis"
+    },
+    {
+     "field": "evidence_needed",
+     "proposed_value": "A written assessment confirming the need for a documented information security policy"
+    },
+    {
+     "field": "review_status",
+     "proposed_value": "needs_evidence"
+    }
+   ],
+   "evidence_request": "Provide a written assessment of whether a documented information security policy is necessary for Nawras Pay's operations.",
+   "verification_question": "Does the organization currently have a documented information security policy?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-10-02",
+   "record_type": "RequirementAssessment",
+   "accepted": true,
+   "title": "Requirement review: Information security risk assessment process",
+   "content": "The organization has never conducted an information security risk assessment. This requirement mandates a formal process to assess risks using defined criteria for confidentiality, integrity, and availability. The review must evaluate threats specific to payment processing operations. A structured mapping method is needed to assess applicability of risk criteria to operational activities. The process must be implemented with documented intervals and review actions to ensure consistency and reliability in results.",
+   "proposed_attributes": [
+    {
+     "field": "framework_requirement_reference",
+     "proposed_value": "6.1.2"
+    },
+    {
+     "field": "review_method",
+     "proposed_value": "Assess planned risks using defined criteria for confidentiality, integrity, and availability through a structured mapping process."
+    },
+    {
+     "field": "evidence_needed",
+     "proposed_value": "Documentation of a risk assessment process with defined intervals and threat evaluation criteria."
+    },
+    {
+     "field": "review_status",
+     "proposed_value": "needs_evidence"
+    }
+   ],
+   "evidence_request": "Provide documentation of a formal process for conducting information security risk assessments with defined intervals and threat evaluation criteria.",
+   "verification_question": "Does the organization have a documented process for assessing information security risks using defined criteria for confidentiality, integrity, and availability?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-10-03",
+   "record_type": "RequirementAssessment",
+   "accepted": true,
+   "title": "Requirement review: Security awareness training implementation",
+   "content": "The organization lacks documented security awareness training for staff. This violates ISO/IEC 27001:2022 A.6.3, which mandates regular training to ensure staff understand security practices. A review must assess whether training programs exist and are applied to all staff. The applicability of A.6.3 requires mapping training records to employee roles and frequency. This review evaluates the current state of training delivery and identifies gaps in coverage and delivery methods.",
+   "proposed_attributes": [
+    {
+     "field": "framework_requirement_reference",
+     "proposed_value": "A.6.3"
+    },
+    {
+     "field": "review_method",
+     "proposed_value": "Assess training records and staff onboarding materials for evidence of scheduled sessions and content delivery"
+    },
+    {
+     "field": "evidence_needed",
+     "proposed_value": "Documentation of training programs, attendance records, and employee feedback on training content"
+    },
+    {
+     "field": "review_status",
+     "proposed_value": "needs_evidence"
+    }
+   ],
+   "evidence_request": "Provide training program schedules, attendance logs, and content materials for all staff.",
+   "verification_question": "Do training sessions occur regularly and are they documented for all staff members?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-11-01",
+   "record_type": "Finding",
+   "accepted": true,
+   "title": "Potential finding: Missing documented information security policy",
+   "content": "Nawras Pay lacks a formally documented information security policy, which is essential for guiding secure operations. Without such a policy, there is no defined approach to managing information security risks or enforcing acceptable use. This absence may hinder consistent implementation of security controls across staff and systems. The policy gap could result in inconsistent practices and unmanaged access to sensitive data, increasing vulnerability to misuse or breaches.",
+   "proposed_attributes": [
+    {
+     "field": "observed_condition_pending",
+     "proposed_value": "Stated in the objective: \"We do not have a documented information security policy.\""
+    },
+    {
+     "field": "evaluation_criterion",
+     "proposed_value": "A.5.1: Policies for information security"
+    },
+    {
+     "field": "potential_impact",
+     "proposed_value": "Lack of a policy increases risk of inconsistent security practices and uncontrolled access to sensitive data."
+    },
+    {
+     "field": "substantiation_needed",
+     "proposed_value": "Evidence of a documented information security policy, including versioned records and approval history, must be provided."
+    }
+   ],
+   "evidence_request": "Provide a copy of the current information security policy or a formal statement confirming its absence with date and responsible person.",
+   "verification_question": "Does Nawras Pay have a formally documented information security policy approved by authorized personnel?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-11-02",
+   "record_type": "Finding",
+   "accepted": true,
+   "title": "Potential finding: Missing information security risk assessment",
+   "content": "Nawras Pay has not conducted an information security risk assessment, despite operational exposure to threats such as unauthorized access and data breaches. This omission fails to align with ISO/IEC 27001:2022 requirement 6.1.2, which mandates a formal process for evaluating information security risks. Without such an assessment, the organization lacks a structured approach to identify, analyze, and mitigate threats to its systems and data. The absence of a documented risk assessment process creates uncertainty about how vulnerabilities are identified and managed in the absence of formal evaluation.",
+   "proposed_attributes": [
+    {
+     "field": "observed_condition_pending",
+     "proposed_value": "Stated in the objective: \"We have never performed an information security risk assessment.\""
+    },
+    {
+     "field": "evaluation_criterion",
+     "proposed_value": "6.1.2: Information security risk assessment requirement"
+    },
+    {
+     "field": "potential_impact",
+     "proposed_value": "Without a formal risk assessment, threats to confidentiality, integrity, and availability remain unquantified and unmitigated."
+    },
+    {
+     "field": "substantiation_needed",
+     "proposed_value": "Evidence of a documented risk assessment process or a record of its absence with justification."
+    }
+   ],
+   "evidence_request": "Provide documentation of any information security risk assessment conducted, or a statement explaining why none was performed.",
+   "verification_question": "Has Nawras Pay conducted or documented an information security risk assessment in accordance with ISO/IEC 27001:2022 6.1.2?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-11-03",
+   "record_type": "Finding",
+   "accepted": true,
+   "title": "Potential finding: Missing staff security awareness training",
+   "content": "The organization states staff have never received security awareness training. This indicates a gap in employee education on information security practices. Without training, staff may lack understanding of threats like phishing or social engineering. The absence of training could result in unintentional actions that compromise system integrity or data confidentiality.",
+   "proposed_attributes": [
+    {
+     "field": "observed_condition_pending",
+     "proposed_value": "Stated in the objective: \"Staff have never received security awareness training.\""
+    },
+    {
+     "field": "evaluation_criterion",
+     "proposed_value": "A.6.3: Information security awareness, education and training"
+    },
+    {
+     "field": "potential_impact",
+     "proposed_value": "Staff may inadvertently expose systems to threats due to lack of security knowledge"
+    },
+    {
+     "field": "substantiation_needed",
+     "proposed_value": "Evidence of training records or documentation showing staff participation in security awareness programs"
+    }
+   ],
+   "evidence_request": "Provide records of any security awareness training sessions or materials delivered to staff",
+   "verification_question": "Have any security awareness training sessions been conducted for staff at Nawras Pay?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-11-04",
+   "record_type": "Finding",
+   "accepted": true,
+   "title": "Potential finding: Shared administrator account on production database",
+   "content": "The three backend developers share one administrator account on the production database. This arrangement lacks individualized access controls and may increase the risk of unauthorized actions or accidental misconfigurations. Without separate accounts, accountability is reduced and any incident involving the database cannot be clearly attributed to a specific person. The practice contradicts best practices for privileged access management by failing to implement role-based access and individual account assignment.",
+   "proposed_attributes": [
+    {
+     "field": "observed_condition_pending",
+     "proposed_value": "Stated in the objective: \"The three backend developers share one administrator account on the production database.\""
+    },
+    {
+     "field": "evaluation_criterion",
+     "proposed_value": "A.8.2: Privileged access rights"
+    },
+    {
+     "field": "potential_impact",
+     "proposed_value": "Increased risk of unauthorized changes, reduced accountability, and difficulty in tracing actions to individuals."
+    },
+    {
+     "field": "substantiation_needed",
+     "proposed_value": "Documentation confirming the shared account configuration and access logs showing usage by the three developers."
+    }
+   ],
+   "evidence_request": "Provide access logs and configuration records showing the shared administrator account and its usage by the three backend developers.",
+   "verification_question": "Do the three backend developers currently share one administrator account on the production database?",
+   "related_draft_references": [
+    "draft-09-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-11-05",
+   "record_type": "Finding",
+   "accepted": true,
+   "title": "Potential finding: Active accounts for terminated employees",
+   "content": "The organization's internal systems retain login accounts for employees who have left. This may expose systems to unauthorized access or misuse. Without a defined procedure, the risk of compromised access increases. Verification requires evidence of account retention and absence of access revocation procedures.",
+   "proposed_attributes": [
+    {
+     "field": "observed_condition_pending",
+     "proposed_value": "Stated in the objective: \"Accounts of employees who left the company are still active in our internal systems.\""
+    },
+    {
+     "field": "evaluation_criterion",
+     "proposed_value": "A.6.5: Responsibilities after termination or change of employment"
+    },
+    {
+     "field": "potential_impact",
+     "proposed_value": "Unauthorized access to sensitive systems or data by former employees"
+    },
+    {
+     "field": "substantiation_needed",
+     "proposed_value": "Evidence of active accounts for terminated staff and absence of access revocation process"
+    }
+   ],
+   "evidence_request": "Provide a list of terminated employees with active accounts and the access revocation process in place.",
+   "verification_question": "Do current systems retain active accounts for employees who have left, and is there a documented process to revoke such access?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-12-01",
+   "record_type": "TaskNode",
+   "accepted": true,
+   "title": "Remediation task: Implement documented information security policy",
+   "content": "The organization lacks a formal information security policy. A policy must be created to define security objectives, responsibilities, and procedures. This remediation action will implement a written policy aligned with ISO/IEC 27001:2022. The policy will cover access control, data protection, incident response, and staff responsibilities. Corrective action includes drafting, reviewing, and finalizing the policy document. Implementation will be completed within 30 days. This action resolves the absence of a formal policy and supports compliance with ISO/IEC 27001:2022 requirement 6.1.3.",
+   "proposed_attributes": [
+    {
+     "field": "linked_finding_or_risk",
+     "proposed_value": "draft-11-01"
+    },
+    {
+     "field": "corrective_steps",
+     "proposed_value": "Draft a policy document based on ISO/IEC 27001:2022, conduct internal review, obtain approval, and publish it in the organization’s knowledge base."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Operations Manager, responsible for policy development and implementation"
+    },
+    {
+     "field": "completion_evidence",
+     "proposed_value": "Final version of the information security policy signed and stored in the organization’s official records"
+    }
+   ],
+   "evidence_request": "Provide the final version of the drafted information security policy document signed by authorized personnel.",
+   "verification_question": "Has the organization finalized and implemented a documented information security policy in accordance with ISO/IEC 27001:2022?",
+   "related_draft_references": [
+    "draft-11-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-12-02",
+   "record_type": "TaskNode",
+   "accepted": true,
+   "title": "Remediation task: Implement information security risk assessment",
+   "content": "Nawras Pay must implement a documented information security risk assessment to evaluate threats to confidentiality, integrity, and availability. This action corrects the absence of a formal assessment process, ensuring alignment with ISO/IEC 27001:2022 requirements. The remediation includes defining assessment criteria, identifying relevant assets, and documenting findings. The action resolves a critical gap in the organization's security posture and supports future risk treatment decisions.",
+   "proposed_attributes": [
+    {
+     "field": "linked_finding_or_risk",
+     "proposed_value": "Potential finding: Missing information security risk assessment"
+    },
+    {
+     "field": "corrective_steps",
+     "proposed_value": "Define assessment scope, identify key assets, evaluate threats using defined criteria, document results, and approve the assessment report."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Designated security lead responsible for coordinating the assessment process and ensuring compliance with ISO/IEC 27001:2022"
+    },
+    {
+     "field": "completion_evidence",
+     "proposed_value": "A signed, approved risk assessment report with documented evaluation of threats to confidentiality, integrity, and availability"
+    }
+   ],
+   "evidence_request": "Provide a signed risk assessment report completed by the designated security lead, including threat evaluation and scope definition.",
+   "verification_question": "Has the organization completed a documented risk assessment using defined criteria for confidentiality, integrity, and availability?",
+   "related_draft_references": [
+    "draft-11-02"
+   ]
+  },
+  {
+   "draft_reference": "draft-12-03",
+   "record_type": "TaskNode",
+   "accepted": true,
+   "title": "Remediation task: Implement security awareness training for staff",
+   "content": "Staff have never received security awareness training, creating a gap in foundational security knowledge. To resolve this, a tailored training program must be developed and delivered to all employees. The program should cover phishing recognition, password hygiene, and incident reporting procedures. This action will correct the deficiency and ensure staff are equipped to identify and respond to common threats. Implementation will occur within the next 30 days, with completion verified through attendance records and post-training assessments.",
+   "proposed_attributes": [
+    {
+     "field": "linked_finding_or_risk",
+     "proposed_value": "Potential finding: Missing staff security awareness training (draft-11-03)"
+    },
+    {
+     "field": "corrective_steps",
+     "proposed_value": "Develop a training module, schedule sessions, deliver training, and verify attendance and completion via records."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Department head of operations to lead and coordinate training delivery"
+    },
+    {
+     "field": "completion_evidence",
+     "proposed_value": "Training attendance logs and post-training assessment results from all staff"
+    }
+   ],
+   "evidence_request": "Provide attendance logs and post-training assessment results from all staff members.",
+   "verification_question": "Have all staff completed the security awareness training and provided assessment results?",
+   "related_draft_references": [
+    "draft-11-03"
+   ]
+  },
+  {
+   "draft_reference": "draft-12-04",
+   "record_type": "TaskNode",
+   "accepted": true,
+   "title": "Remediation task: Implement one administrator account per backend developer",
+   "content": "The shared administrator account on the production database must be resolved by assigning a unique individual account to each backend developer. This action corrects the security flaw of uncontrolled access and ensures accountability. Each developer will be issued a dedicated account with minimal required privileges. The remediation will be implemented within 14 days. This action resolves access control weaknesses and aligns with ISO/IEC 27001:2022 requirement 8.3 on risk treatment.",
+   "proposed_attributes": [
+    {
+     "field": "linked_finding_or_risk",
+     "proposed_value": "Potential finding: Shared administrator account on production database"
+    },
+    {
+     "field": "corrective_steps",
+     "proposed_value": "Assign a unique administrator account to each backend developer; configure role-based access; validate access permissions; document changes in the system access log."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "Backend development team lead to oversee implementation and validate access assignments."
+    },
+    {
+     "field": "completion_evidence",
+     "proposed_value": "Access logs showing individual accounts assigned and active, with no shared access records."
+    }
+   ],
+   "evidence_request": "Provide access logs showing individual accounts assigned to each backend developer and no shared access entries.",
+   "verification_question": "Do access logs confirm that each backend developer has a unique, individually assigned administrator account with no shared access?",
+   "related_draft_references": [
+    "draft-11-04"
+   ]
+  },
+  {
+   "draft_reference": "draft-12-05",
+   "record_type": "TaskNode",
+   "accepted": true,
+   "title": "Remediation task: Correct inactive employee accounts",
+   "content": "The organization currently has active employee accounts for terminated staff. This creates a potential security exposure as inactive accounts may be exploited. A remediation action is required to identify and deactivate all terminated employee accounts. The process must be implemented to ensure only active personnel have access. This action directly addresses the stated issue and reduces the risk of unauthorized access. The implementation must be completed within 14 days and verified through system logs.",
+   "proposed_attributes": [
+    {
+     "field": "linked_finding_or_risk",
+     "proposed_value": "Potential finding: Active accounts for terminated employees"
+    },
+    {
+     "field": "corrective_steps",
+     "proposed_value": "Identify all terminated employees; verify account status; deactivate inactive accounts; document the process and outcomes."
+    },
+    {
+     "field": "owner_role",
+     "proposed_value": "IT Operations Manager responsible for system access management"
+    },
+    {
+     "field": "completion_evidence",
+     "proposed_value": "System audit log showing deactivation of terminated employee accounts with timestamps"
+    }
+   ],
+   "evidence_request": "Provide a list of terminated employees and corresponding account deactivation records from the last 12 months.",
+   "verification_question": "Have all terminated employee accounts been deactivated and verified in the system logs?",
+   "related_draft_references": [
+    "draft-11-05"
+   ]
+  },
+  {
+   "draft_reference": "draft-13-01",
+   "record_type": "AppliedControl / Evidence",
+   "accepted": true,
+   "title": "Control test: Production database — individual admin accounts",
+   "content": "A test procedure is proposed to verify that each backend developer has a dedicated administrator account on the production database. This involves inspecting access records and account assignments over a one-month sample period. The test will verify that no shared administrator account exists across multiple users. The procedure includes reviewing account ownership logs and confirming individual account assignments. Evidence must show that each developer has a unique, individually assigned account. This control supports separation of duties and reduces unauthorized access risk. The test procedure ensures that access is properly scoped and managed.",
+   "proposed_attributes": [
+    {
+     "field": "linked_control_reference",
+     "proposed_value": "draft-07-01"
+    },
+    {
+     "field": "test_procedure",
+     "proposed_value": "Inspect account ownership records for each backend developer over a one-month period to confirm individual account assignments."
+    },
+    {
+     "field": "sample_or_period",
+     "proposed_value": "One month of access logs and account assignments"
+    },
+    {
+     "field": "pass_fail_criteria",
+     "proposed_value": "All backend developers have individually assigned, non-shared administrator accounts; no shared account exists across users."
+    }
+   ],
+   "evidence_request": "Provide access logs and account assignment records for the production database covering the last 30 days, showing individual developer account ownership.",
+   "verification_question": "Do the access logs confirm that each backend developer has a unique, individually assigned administrator account on the production database?",
+   "related_draft_references": [
+    "draft-07-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-14-01",
+   "record_type": "ComplianceAssessment",
+   "accepted": true,
+   "title": "Review package: Objective alignment review",
+   "content": "This review ensures the objective is clearly linked to operational activities. The objective must be reviewed to confirm it is accurately reflected in current processes. A decision to approve or sign-off the objective alignment is required. The review must include a formal sign-off from the responsible team to confirm consistency with organizational goals. This step supports the integrity of the security posture through structured human review.",
+   "proposed_attributes": [
+    {
+     "field": "review_package",
+     "proposed_value": "Objective alignment with operational activities"
+    },
+    {
+     "field": "reviewer_roles",
+     "proposed_value": "Team lead, security coordinator"
+    },
+    {
+     "field": "approval_checks",
+     "proposed_value": "Verification of objective relevance, process consistency, and stakeholder input"
+    },
+    {
+     "field": "outstanding_decisions",
+     "proposed_value": "Final sign-off on objective implementation path"
+    }
+   ],
+   "evidence_request": "Provide a documented statement confirming the objective is reflected in current operations.",
+   "verification_question": "Has the objective been reviewed and confirmed in current operational activities?",
+   "related_draft_references": []
+  },
+  {
+   "draft_reference": "draft-15-01",
+   "record_type": "RiskAcceptance",
+   "accepted": true,
+   "title": "Residual risk review: Production database — shared admin account misuse",
+   "content": "The production database has a shared administrator account among three backend developers, as stated in the objective. This configuration violates the principle of least privilege and increases the risk of unauthorized access. Daily backups exist but have never been tested for restoration, creating a potential data loss scenario. A conditional review is required to confirm whether the shared account is actively used and whether access logs are monitored. The risk is directly tied to the stated weakness and operational practices, not external factors.",
+   "proposed_attributes": [
+    {
+     "field": "risk_reference",
+     "proposed_value": "draft-06-01"
+    },
+    {
+     "field": "treatment_assumptions",
+     "proposed_value": "The shared account is currently in use and no individual account has been implemented yet."
+    },
+    {
+     "field": "reassessment_method",
+     "proposed_value": "Review access logs quarterly and validate backup restoration capability within 30 days of any incident."
+    },
+    {
+     "field": "acceptance_authority",
+     "proposed_value": "The technical lead must approve the retention of the shared account only if access logs are continuously monitored and reviewed monthly."
+    }
+   ],
+   "evidence_request": "Provide access logs from the last 90 days showing activity on the shared production database account.",
+   "verification_question": "Do the three backend developers currently share access to the production database administrator account?",
+   "related_draft_references": [
+    "draft-06-01"
+   ]
+  },
+  {
+   "draft_reference": "draft-16-01",
+   "record_type": "ComplianceAssessment / Finding",
+   "accepted": true,
+   "title": "Management report: Assessment methodology and scope",
+   "content": "This report outlines the methodology and scope for assessing information security alignment with organizational objectives. The assessment approach includes defining criteria, scope, and responsibilities per ISO/IEC 27001:2022. Coverage remains unknown due to absence of documented policies or risk assessments. Management must decide on audit frequency, responsibilities, and reporting mechanisms. The summary identifies gaps in policy and training, with no verified metrics. This report establishes a foundation for future internal audits and policy development.",
+   "proposed_attributes": [
+    {
+     "field": "report_audience",
+     "proposed_value": "Management and governance bodies responsible for information security oversight"
+    },
+    {
+     "field": "sections_and_metrics",
+     "proposed_value": "Methodology, scope, coverage, responsibilities; metric status unknown pending verification"
+    },
+    {
+     "field": "evidence_limitations",
+     "proposed_value": "No documented policies, training records, or prior audits exist to support current assessment"
+    },
+    {
+     "field": "decisions_requested",
+     "proposed_value": "Management must approve the audit scope, define responsibilities, and establish reporting cadence"
+    }
+   ],
+   "evidence_request": "Provide documentation of any existing information security policies, training records, or prior audits conducted by the organization.",
+   "verification_question": "Has the organization formally defined and documented its information security objectives and policies?",
+   "related_draft_references": []
+  }
+ ]
+}
