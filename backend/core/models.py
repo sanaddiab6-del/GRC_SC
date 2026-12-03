@@ -6991,12 +6991,20 @@ class ComplianceAssessment(Assessment):
             self.get_requirement_assessments(include_non_assessable=False)
         )
         total_cnt = len(requirement_assessments)
+        # SICO pre-assessment: untouched rows set to Not applicable by the AI and not yet
+        # reviewed by a human are not "assessed" (no marker -> no change).
+        from ai_onboarding.models import PreAssessmentAutoNotApplicable
+
+        auto_na = PreAssessmentAutoNotApplicable.pending_ids(self.id)
         assessed_cnt = len(
             [
                 r
                 for r in requirement_assessments
-                if (r.result != RequirementAssessment.Result.NOT_ASSESSED)
-                or r.score != None
+                if str(r.id) not in auto_na
+                and (
+                    (r.result != RequirementAssessment.Result.NOT_ASSESSED)
+                    or r.score != None
+                )
             ]
         )
         return int((assessed_cnt / total_cnt) * 100) if total_cnt > 0 else 0

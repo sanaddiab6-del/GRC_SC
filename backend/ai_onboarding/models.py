@@ -60,3 +60,39 @@ class EngagementExecution(models.Model):
             ),
         ]
         ordering = ['created_at']
+
+
+class PreAssessmentAutoNotApplicable(models.Model):
+    """Marks a requirement assessment that a SICO pre-assessment set to Not applicable because
+    the case objective did not cover it (company decision, 2026-12-02).
+
+    Only a marker: the result lives in the CISO Assistant row. The row is "auto N/A" while the
+    marker exists AND the row is still Not applicable AND still in review; once a human changes
+    the status or the result, it counts normally. Audits without markers (manual, non-SICO) are
+    never affected. Progress and the report's spider chart do not count auto N/A rows.
+    """
+
+    requirement_assessment_id = models.UUIDField(primary_key=True)
+    compliance_assessment_id = models.UUIDField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    @classmethod
+    def pending_q(cls, prefix: str = '') -> models.Q:
+        """Rows still auto N/A; prefix is the lookup path to the requirement assessment
+        (e.g. 'requirement_assessments__' from a ComplianceAssessment)."""
+        return models.Q(**{
+            f'{prefix}id__in': cls.objects.values('requirement_assessment_id'),
+            f'{prefix}result': 'not_applicable',
+            f'{prefix}status': 'in_review',
+        })
+
+    @classmethod
+    def pending_ids(cls, compliance_assessment_id) -> set[str]:
+        from core.models import RequirementAssessment
+
+        return {str(pk) for pk in RequirementAssessment.objects.filter(
+            cls.pending_q(), compliance_assessment_id=compliance_assessment_id,
+        ).values_list('id', flat=True)}

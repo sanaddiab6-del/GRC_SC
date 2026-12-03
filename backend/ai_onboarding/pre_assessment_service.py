@@ -855,6 +855,7 @@ def commit_pre_assessment(
     """
     from django.db import connection, transaction
 
+    from ai_onboarding.models import PreAssessmentAutoNotApplicable
     from core.models import ComplianceAssessment, Perimeter, RequirementAssessment
     from core.serializers import (
         ComplianceAssessmentWriteSerializer,
@@ -1003,6 +1004,14 @@ def commit_pre_assessment(
         if RequirementAssessment.objects.filter(pk__in=untouched_ids).exclude(
             result=UNTOUCHED_RESULT, status=WRITTEN_STATUS, observation=untouched_note
         ).exists():
+            raise RuntimeError("persisted_state_mismatch")
+        # Marker: these rows are "auto N/A" (not counted by progress or the report) until a
+        # human changes their status or result.
+        PreAssessmentAutoNotApplicable.objects.bulk_create([
+            PreAssessmentAutoNotApplicable(requirement_assessment_id=pk, compliance_assessment_id=audit.id)
+            for pk in untouched_ids
+        ])
+        if len(PreAssessmentAutoNotApplicable.pending_ids(audit.id)) != len(untouched_ids):
             raise RuntimeError("persisted_state_mismatch")
         touched = RequirementAssessment.objects.filter(compliance_assessment=audit).exclude(
             result=RequirementAssessment.Result.NOT_ASSESSED, status=RequirementAssessment.Status.TODO

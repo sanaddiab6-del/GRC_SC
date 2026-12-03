@@ -2235,7 +2235,9 @@ class ComplianceAssessmentListSerializer(BaseModelSerializer):
         if not obj.selected_implementation_groups:
             # Fast path: use SQL annotations (no implementation group filtering needed)
             total = getattr(obj, "total_requirements", 0)
-            assessed = getattr(obj, "assessed_requirements", 0)
+            assessed = getattr(obj, "assessed_requirements", 0) - getattr(
+                obj, "auto_not_applicable_requirements", 0
+            )
         else:
             # Use prefetched requirement_assessments filtered by implementation groups
             selected_groups = set(obj.selected_implementation_groups)
@@ -2245,12 +2247,18 @@ class ComplianceAssessmentListSerializer(BaseModelSerializer):
                 if selected_groups & set(ra.requirement.implementation_groups or [])
             ]
             total = len(ras)
+            from ai_onboarding.models import PreAssessmentAutoNotApplicable
+
+            auto_na = PreAssessmentAutoNotApplicable.pending_ids(obj.id)
             assessed = len(
                 [
                     ra
                     for ra in ras
-                    if ra.result != RequirementAssessment.Result.NOT_ASSESSED
-                    or ra.score is not None
+                    if str(ra.id) not in auto_na
+                    and (
+                        ra.result != RequirementAssessment.Result.NOT_ASSESSED
+                        or ra.score is not None
+                    )
                 ]
             )
         return int((assessed / total) * 100) if total else 0

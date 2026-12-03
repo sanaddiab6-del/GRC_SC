@@ -451,11 +451,32 @@ def gen_audit_context(id, doc, tree, lang):
             break
     print(category_scores)
 
+    # SICO pre-assessment: untouched rows set to Not applicable by the AI and not yet
+    # reviewed by a human are left out of the spider chart (OK count and section total).
+    # Audits without markers (manual, non-SICO) are unchanged.
+    from ai_onboarding.models import PreAssessmentAutoNotApplicable
+
+    auto_na_ids = PreAssessmentAutoNotApplicable.pending_ids(id)
+
+    def auto_na_count(node_data):
+        own = (
+            1
+            if node_data.get("assessable", False)
+            and node_data.get("ra_id") in auto_na_ids
+            else 0
+        )
+        return own + sum(
+            auto_na_count(child) for child in node_data.get("children", {}).values()
+        )
+
     for key, content in tree.items():
-        total = sum(result_counts[content["urn"]].values())
-        ok_items = result_counts[content["urn"]].get("compliant", 0) + result_counts[
-            content["urn"]
-        ].get("not_applicable", 0)
+        auto_na = auto_na_count(content) if auto_na_ids else 0
+        total = sum(result_counts[content["urn"]].values()) - auto_na
+        ok_items = (
+            result_counts[content["urn"]].get("compliant", 0)
+            + result_counts[content["urn"]].get("not_applicable", 0)
+            - auto_na
+        )
         ok_perc = ceil(ok_items / total * 100) if total > 0 else 0
         not_ok_count = total - ok_items
         name = content["node_content"].split(":")[0]

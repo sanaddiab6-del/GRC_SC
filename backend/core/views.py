@@ -130,6 +130,7 @@ except Exception:
 
 from core.helpers import *
 from ai_onboarding.advisory_transaction import advisory_rollback_transaction
+from ai_onboarding.models import PreAssessmentAutoNotApplicable
 from ai_onboarding.evidence_freshness_review_guardrails import (
     EvidenceFreshnessReviewValidationError,
     validate_evidence_freshness_review_request_guardrails,
@@ -9799,6 +9800,15 @@ class ComplianceAssessmentViewSet(BaseModelViewSet):
                     | Q(requirement_assessments__score__isnull=False),
                     requirement_assessments__requirement__assessable=True,
                 ),
+                distinct=True,
+            ),
+            # SICO pre-assessment auto N/A (not yet reviewed): subtracted from assessed.
+            auto_not_applicable_requirements=Count(
+                "requirement_assessments",
+                filter=PreAssessmentAutoNotApplicable.pending_q(
+                    "requirement_assessments__"
+                )
+                & Q(requirement_assessments__requirement__assessable=True),
                 distinct=True,
             ),
         )
