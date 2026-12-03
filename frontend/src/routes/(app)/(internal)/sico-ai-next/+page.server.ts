@@ -702,6 +702,69 @@ export const actions = {
             return fail(502, { pre_assessment_error: 'One AI pre-assessment step failed. Nothing was saved.' });
         }
     },
+    // Review & save to SICO (2026-12-03): plan / preview / save one stage of the accepted case
+    // drafts through the backend adapter and the engagement prepare -> approve -> commit path.
+    case_save_scope: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { case_save_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        const payload: Record<string, unknown> = {
+            organization_name: String(form.get('organization_name') ?? '').trim().slice(0, 150)
+        };
+        const frameworkId = String(form.get('framework_id') ?? '');
+        if (PRE_ASSESSMENT_UUID.test(frameworkId)) payload.framework_id = frameworkId;
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/case-drafts/save/scope/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { case_save_error: caseSaveMessage(data) });
+            return { case_save_scope: data };
+        } catch {
+            return fail(502, { case_save_error: 'SICO could not list where the case can be saved.' });
+        }
+    },
+    case_save_review: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { case_save_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        let drafts: unknown;
+        try {
+            const raw = String(form.get('drafts') ?? '[]');
+            if (raw.length > 250000) throw new Error('too long');
+            drafts = JSON.parse(raw);
+            if (!Array.isArray(drafts) || drafts.length > 60) throw new Error('invalid');
+        } catch {
+            return fail(400, { case_save_error: 'Invalid case drafts.' });
+        }
+        const action = String(form.get('action') ?? '');
+        const uuid = (key: string) => {
+            const value = String(form.get(key) ?? '');
+            return PRE_ASSESSMENT_UUID.test(value) ? value : null;
+        };
+        const payload: Record<string, unknown> = {
+            action,
+            folder_id: uuid('folder_id'),
+            risk_assessment_id: uuid('risk_assessment_id'),
+            compliance_assessment_id: uuid('compliance_assessment_id'),
+            framework_id: uuid('framework_id'),
+            organization_name: String(form.get('organization_name') ?? '').trim().slice(0, 150),
+            objective: String(form.get('objective') ?? '').trim().slice(0, 4000),
+            drafts
+        };
+        if (!['plan', 'preview', 'save'].includes(action) || !payload.folder_id) {
+            return fail(400, { case_save_error: 'Choose where to save the case first.' });
+        }
+        if (action === 'save') {
+            payload.stage = String(form.get('stage') ?? '').slice(0, 40);
+            payload.prepared_digest = String(form.get('prepared_digest') ?? '').slice(0, 64);
+            payload.confirm_reviewed = form.get('confirm_reviewed') === 'true';
+        }
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/case-drafts/save/review/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { case_save_error: caseSaveMessage(data) });
+            return { case_save_review: data };
+        } catch {
+            return fail(502, { case_save_error: 'SICO could not review the case. Nothing was saved.' });
+        }
+    },
     pre_assessment_commit: async (event) => {
         if (!hasAiOnboardingSession(event)) return fail(401, { pre_assessment_error: 'Sign in again.' });
         const form = await event.request.formData();
@@ -878,4 +941,12 @@ function preAssessmentJudgement(raw: any): Record<string, string> {
         relation: String(raw?.relation ?? '').slice(0, 40),
         violated_clause: String(raw?.violated_clause ?? '').slice(0, 600)
     };
+}
+
+function caseSaveMessage(value: unknown): string {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        const detail = (value as Record<string, unknown>).detail;
+        if (typeof detail === 'string' && detail.trim()) return detail.slice(0, 500);
+    }
+    return 'The case review was refused. Nothing was saved.';
 }

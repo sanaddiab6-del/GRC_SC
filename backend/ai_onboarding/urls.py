@@ -344,3 +344,11 @@ urlpatterns += [
     path('workforce/assistant/case-plan/assets/', CasePlanAssetsView.as_view(),
          name='sico-ai-case-plan-assets'),
 ]
+
+# SICO case page "Review & save to SICO": endpoint glue over case_draft_commit_adapter and the
+# engagement prepare -> approve -> commit path. No new writer; commit flags are only read.
+from .case_draft_save_views import CaseDraftSaveReviewView, CaseDraftSaveScopeView
+urlpatterns += [
+    path('workforce/case-drafts/save/scope/', CaseDraftSaveScopeView.as_view(), name='sico-case-drafts-save-scope'),
+    path('workforce/case-drafts/save/review/', CaseDraftSaveReviewView.as_view(), name='sico-case-drafts-save-review'),
+]

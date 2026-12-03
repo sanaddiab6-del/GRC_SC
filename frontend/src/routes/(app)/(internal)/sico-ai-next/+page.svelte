@@ -61,6 +61,18 @@
     let preAssessStep = $state(0);
     let preAssessSteps = $state(0);
     let preAssessResult = $state<Record<string, any> | null>(null);
+    // Review & save to SICO: the accepted case drafts become native records, stage by stage,
+    // through preview (dry-run) -> approval of the exact digest -> commit. Flags are read only.
+    let saveScope = $state<Record<string, any> | null>(null);
+    let saveDomainId = $state('');
+    let saveRiskAssessmentId = $state('');
+    let saveAuditId = $state('');
+    let savePlan = $state<Record<string, any> | null>(null);
+    let savePreview = $state<Record<string, any> | null>(null);
+    let saveConfirmed = $state(false);
+    let saveBusy = $state(false);
+    let saveError = $state('');
+    let saveNotice = $state('');
     // Case plan: how many drafts each activity gets, decided by the backend from the
     // objective (assets with verified quotes, stated deficiencies). Without a plan (older
     // checkpoints, or the plan could not be read) the page makes one draft per activity.
@@ -521,6 +533,7 @@
             draftedCaseStages = []; draftedCaseScope = qualityScopeKey();
             authorizedFrameworkSource = null; authorizedSourceRows = []; frameworkSourceSummary = '';
             preAssessResult = null; preAssessError = '';
+            saveScope = null; savePlan = null; savePreview = null; saveError = ''; saveNotice = ''; saveConfirmed = false;
             casePlan = null; casePlanNote = '';
         } else if (draftedCaseScope !== qualityScopeKey()) {
             draftedCaseError = 'The three inputs changed. Restore original inputs or start a new draft case.';
@@ -1022,12 +1035,131 @@
         }
         if (parsed.type !== 'success') {
             const body = parsed.type === 'failure' ? (parsed.data as Record<string, any>) : null;
-            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? 'The requested operation could not finish.'));
+            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? 'The requested operation could not finish.'));
             // Allowlisted rejection codes only (quality_draft_one); unused by other actions.
             if (body?.rejection) Object.assign(failure, { rejection: body.rejection });
             throw failure;
         }
         return parsed;
+    }
+
+    // ---- Review & save to SICO -------------------------------------------------------------
+    // Accepted drafts as they were generated, plus every planned slot that was not accepted
+    // (with the gate's code when there was one), so the backend can say why it is skipped.
+    function caseSaveDrafts(): Record<string, unknown>[] {
+        const accepted = qualityDrafts
+            .filter((r) => r?.draft?.status === 'new_unsaved_ai_draft_pending_verification')
+            .map((r) => ({
+                draft_reference: r.draft.draft_reference, accepted: true,
+                record_type: String(r.draft.record_type ?? '').slice(0, 90),
+                title: String(r.draft.title ?? '').slice(0, 110),
+                content: String(r.draft.content ?? '').slice(0, 700),
+                proposed_attributes: (r.draft.proposed_attributes ?? []).slice(0, 8),
+                evidence_request: String(r.draft.evidence_request ?? '').slice(0, 300),
+                verification_question: String(r.draft.verification_question ?? '').slice(0, 300),
+                related_draft_references: (r.draft.related_draft_references ?? []).slice(0, 3),
+                ...(r.draft.proposed_rating ? { proposed_rating: r.draft.proposed_rating } : {})
+            }));
+        const done = new Set(accepted.map((d) => d.draft_reference));
+        const missing = (casePlan?.slots ?? []).filter((slot) => !done.has(slot.draft_reference)).map((slot) => {
+            const code = (lastRejectionBySlot[slot.draft_reference] as Record<string, any> | undefined)?.failure_reason;
+            return {
+                draft_reference: slot.draft_reference, accepted: false,
+                ...(typeof code === 'string' && /^[a-z][a-z0-9_]{1,63}$/.test(code) ? { rejection_reason: code } : {}),
+                related_draft_references: slot.parent_reference ? [slot.parent_reference] : []
+            };
+        });
+        return [...accepted, ...missing].slice(0, 60);
+    }
+
+    function caseSaveFields(action: string, extra: Record<string, string> = {}): Record<string, string> {
+        return {
+            action, folder_id: saveDomainId, risk_assessment_id: saveRiskAssessmentId,
+            compliance_assessment_id: saveAuditId,
+            framework_id: String(authorizedFrameworkSource?.framework_id ?? ''),
+            organization_name: organization.trim(), objective: instruction.trim(),
+            drafts: JSON.stringify(caseSaveDrafts()), ...extra
+        };
+    }
+
+    function saveDomain(): Record<string, any> | null {
+        return (saveScope?.domains ?? []).find((d: Record<string, any>) => d.id === saveDomainId) ?? null;
+    }
+
+    function pickSaveDefaults() {
+        const domain = saveDomain();
+        const risks = (domain?.risk_assessments ?? []) as Record<string, any>[];
+        saveRiskAssessmentId = String((risks.find((r) => r.rates_proposals) ?? risks[0])?.id ?? '');
+        saveAuditId = String(domain?.audits?.[0]?.id ?? '');
+    }
+
+    async function caseSaveRun(task: () => Promise<void>) {
+        if (saveBusy) return;
+        saveBusy = true; saveError = '';
+        try {
+            await task();
+        } catch (error) {
+            saveError = error instanceof Error ? error.message : 'The case review could not finish. Nothing was saved.';
+        } finally {
+            saveBusy = false;
+        }
+    }
+
+    function openCaseSave() {
+        void caseSaveRun(async () => {
+            const response = await sicoPostAction('case_save_scope', {
+                organization_name: organization.trim(),
+                framework_id: String(authorizedFrameworkSource?.framework_id ?? '')
+            });
+            saveScope = (response.data as Record<string, any>)?.case_save_scope ?? null;
+            saveDomainId = String(saveScope?.suggested_domain_id ?? saveScope?.domains?.[0]?.id ?? '');
+            pickSaveDefaults();
+            if (saveDomainId) await refreshCaseSavePlan();
+        });
+    }
+
+    async function refreshCaseSavePlan() {
+        savePreview = null; saveConfirmed = false; saveNotice = '';
+        const response = await sicoPostAction('case_save_review', caseSaveFields('plan'));
+        savePlan = (response.data as Record<string, any>)?.case_save_review ?? null;
+    }
+
+    function changeCaseSaveScope(domainChanged: boolean) {
+        if (domainChanged) pickSaveDefaults();
+        void caseSaveRun(refreshCaseSavePlan);
+    }
+
+    function previewCaseSaveStage() {
+        void caseSaveRun(async () => {
+            saveNotice = ''; saveConfirmed = false;
+            const response = await sicoPostAction('case_save_review', caseSaveFields('preview'));
+            const data = (response.data as Record<string, any>)?.case_save_review ?? null;
+            savePlan = data;
+            savePreview = data?.preview ?? null;
+        });
+    }
+
+    function approveAndSaveStage() {
+        const preview = savePreview;
+        if (!preview?.can_save || !saveConfirmed) return;
+        void caseSaveRun(async () => {
+            const response = await sicoPostAction('case_save_review', caseSaveFields('save', {
+                stage: String(preview.stage), prepared_digest: String(preview.prepared_digest),
+                confirm_reviewed: 'true'
+            }));
+            savePlan = (response.data as Record<string, any>)?.case_save_review ?? null;
+            savePreview = null; saveConfirmed = false;
+            const label = savePlan?.stages?.find((s: Record<string, any>) => s.stage === preview.stage)?.label ?? preview.stage;
+            saveNotice = `${label} saved to SICO. Open the new records from the links below.`;
+        });
+    }
+
+    function stageLabel(stage: string): string {
+        return savePlan?.stages?.find((s: Record<string, any>) => s.stage === stage)?.label ?? stage;
+    }
+
+    function proposedText(value: unknown): string {
+        return typeof value === 'string' && value && value !== 'not_rated' ? `Proposed: ${value}` : 'Not rated';
     }
 
     // Extract facts (1 request), judge each fact (1 request each), then save one new audit.
@@ -1446,6 +1578,127 @@
             </form>
             {#if draftedCaseError}<p class="message error" role="alert">{draftedCaseError}</p>{/if}
             {#if draftedCaseNotice}<p class="message" role="status">{draftedCaseNotice}</p>{/if}
+            {#if !draftedCaseBusy && qualityDrafts.length > 0 && authorizedFrameworkSource?.framework_id}
+                <section class="pa-result cs-panel" aria-label="Review and save to SICO">
+                    <div class="pa-result-head">
+                        <div>
+                            <span class="pa-result-label">Review &amp; save to SICO</span>
+                            <strong class="pa-result-id">{qualityDrafts.length} accepted drafts</strong>
+                        </div>
+                        {#if !saveScope}
+                            <button type="button" class="pa-result-open" disabled={saveBusy} onclick={openCaseSave}>
+                                {saveBusy ? 'Loading…' : 'Review drafts for saving'}
+                            </button>
+                        {/if}
+                    </div>
+                    {#if saveScope}
+                        {#if (saveScope.domains ?? []).length === 0}
+                            <p class="cs-off" role="status">No organization (domain) is available to save into. Run the AI Pre-Assessment or create the domain first.</p>
+                        {:else}
+                            <div class="cs-scope">
+                                <label>Organization (domain)
+                                    <select bind:value={saveDomainId} disabled={saveBusy} onchange={() => changeCaseSaveScope(true)}>
+                                        {#each saveScope.domains as domain (domain.id)}<option value={domain.id}>{domain.name}</option>{/each}
+                                    </select>
+                                </label>
+                                <label>Risk assessment
+                                    <select bind:value={saveRiskAssessmentId} disabled={saveBusy} onchange={() => changeCaseSaveScope(false)}>
+                                        <option value="">None (risks are not saved)</option>
+                                        {#each saveDomain()?.risk_assessments ?? [] as ra (ra.id)}
+                                            <option value={ra.id}>{ra.name} · {ra.matrix ?? 'no matrix'}{ra.rates_proposals ? ' · rates proposals' : ''}</option>
+                                        {/each}
+                                    </select>
+                                </label>
+                                <label>Audit (optional)
+                                    <select bind:value={saveAuditId} disabled={saveBusy} onchange={() => changeCaseSaveScope(false)}>
+                                        <option value="">None</option>
+                                        {#each saveDomain()?.audits ?? [] as audit (audit.id)}<option value={audit.id}>{audit.name}</option>{/each}
+                                    </select>
+                                </label>
+                            </div>
+                        {/if}
+                        {#if saveScope.commits_disabled_message}
+                            <p class="cs-off" role="status">{saveScope.commits_disabled_message}</p>
+                        {/if}
+                    {/if}
+                    {#if savePlan}
+                        <div class="cs-stages">
+                            {#each savePlan.stages as stage (stage.stage)}
+                                <div class={`cs-stage cs-${stage.state}`}>
+                                    <div class="cs-stage-head">
+                                        <strong>{stage.label}</strong>
+                                        <span class="cs-state">{stage.state === 'saved' ? 'Saved' : stage.state === 'pending' ? 'Not saved yet' : 'Nothing to save'}</span>
+                                        <span class="cs-count">{stage.will_save.length} to save · {stage.skipped.length} skipped</span>
+                                    </div>
+                                    {#if stage.will_save.length}
+                                        <ul class="cs-items">
+                                            {#each stage.will_save as item (item.draft_reference)}
+                                                <li>
+                                                    <span class="cs-ref">{item.draft_reference}</span>
+                                                    <span class="cs-title">{item.title}</span>
+                                                    {#if item.native}<a class="cs-link" href={item.native.url}>Open {item.native.kind}</a>{/if}
+                                                    {#if item.note}<span class="cs-note">{item.note}</span>{/if}
+                                                    {#if item.rating}
+                                                        <dl class="cs-rating">
+                                                            <dt>Likelihood</dt><dd>{proposedText(item.rating.likelihood)}</dd>
+                                                            <dt>Impact</dt><dd>{proposedText(item.rating.impact)}</dd>
+                                                            <dt>Inherent</dt><dd>{proposedText(item.rating.inherent_level)}</dd>
+                                                            <dt>Current</dt><dd>Not rated – needs evidence</dd>
+                                                            <dt>Treatment</dt><dd>{proposedText(item.rating.treatment)}</dd>
+                                                            <dt>Target</dt><dd>{item.rating.target_level ? `Proposed: ${item.rating.target_likelihood} / ${item.rating.target_impact} (${item.rating.target_level})` : 'Not rated'}</dd>
+                                                        </dl>
+                                                        {#if item.rating.note}<span class="cs-note">{item.rating.note}</span>{/if}
+                                                    {/if}
+                                                </li>
+                                            {/each}
+                                        </ul>
+                                    {/if}
+                                    {#if stage.skipped.length}
+                                        <details class="cs-skipped"><summary>Skipped ({stage.skipped.length})</summary>
+                                            <ul>{#each stage.skipped as item (item.draft_reference)}<li><span class="cs-ref">{item.draft_reference}</span> {item.title !== item.draft_reference ? item.title : ''} — {item.reason_text}</li>{/each}</ul>
+                                        </details>
+                                    {/if}
+                                </div>
+                            {/each}
+                            {#if (savePlan.out_of_scope ?? []).length}
+                                <details class="cs-skipped"><summary>Not saved by this panel ({savePlan.out_of_scope.length})</summary>
+                                    <ul>{#each savePlan.out_of_scope as item (item.draft_reference)}<li><span class="cs-ref">{item.draft_reference}</span> {item.title} — {item.reason_text}</li>{/each}</ul>
+                                </details>
+                            {/if}
+                        </div>
+                        {#if savePreview}
+                            <div class="cs-preview" role="status">
+                                <strong>Preview: {stageLabel(savePreview.stage)}</strong>
+                                <span class="cs-digest">Digest {String(savePreview.prepared_digest ?? '').slice(0, 12)}…</span>
+                                {#each savePreview.reviewer_notes ?? [] as note}<p class="cs-warn">{note}</p>{/each}
+                                {#each savePreview.blocking_errors ?? [] as issue}<p class="message error">{issue.detail || issue.code}</p>{/each}
+                                {#if (savePreview.warnings ?? []).length}
+                                    <details><summary>Warnings ({savePreview.warnings.length})</summary>
+                                        <ul>{#each savePreview.warnings as issue}<li>{issue.detail || issue.code}</li>{/each}</ul>
+                                    </details>
+                                {/if}
+                                {#if savePreview.can_save}
+                                    <label class="cs-confirm"><input type="checkbox" bind:checked={saveConfirmed} disabled={saveBusy} /> I reviewed exactly this preview.</label>
+                                {:else if savePreview.save_disabled_message}
+                                    <p class="cs-off">{savePreview.save_disabled_message}</p>
+                                {/if}
+                                <button type="button" class="pa-result-open" disabled={saveBusy || !savePreview.can_save || !saveConfirmed} onclick={approveAndSaveStage}>
+                                    {saveBusy ? 'Saving…' : `Approve & save ${stageLabel(savePreview.stage)}`}
+                                </button>
+                            </div>
+                        {:else if savePlan.next_stage}
+                            <button type="button" class="pa-result-open cs-action" disabled={saveBusy} onclick={previewCaseSaveStage}>
+                                {saveBusy ? 'Preparing…' : `Preview ${stageLabel(savePlan.next_stage)}`}
+                            </button>
+                        {:else}
+                            <p class="pa-result-note">Every stage with drafts to save is saved.</p>
+                        {/if}
+                        <p class="pa-result-note">Saved records stay proposals: controls to do, evidence requested, findings identified, risks with proposed ratings only. Nothing is verified by evidence.</p>
+                    {/if}
+                    {#if saveNotice}<p class="message" role="status">{saveNotice}</p>{/if}
+                    {#if saveError}<p class="message error" role="alert">{saveError}</p>{/if}
+                </section>
+            {/if}
             {#if draftedCaseBusy || qualityDrafts.length > 0 || authorizedFrameworkSource}
                 <div class="framework-coverage" aria-label="New SICO GRC case draft results">
                     <div class="framework-coverage-title">
@@ -1568,6 +1821,35 @@
     .pa-na { border-color:#4d5b6a; background:#1b2330; color:#b8c3cf; }
     .pa-result-note { margin:12px 0 0; font-size:12px; line-height:1.6; color:#9eb4c9; }
     @media(max-width:800px){ .pa-result-counts { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    .cs-panel { margin-top:14px; display:grid; gap:12px; }
+    .cs-panel button.pa-result-open { border:0; cursor:pointer; }
+    .cs-panel button.pa-result-open:disabled { opacity:.5; cursor:not-allowed; }
+    .cs-action { justify-self:start; }
+    .cs-scope { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+    .cs-scope label { display:grid; gap:4px; font-size:12px; color:#9eb4c9; }
+    .cs-off { margin:0; padding:10px 12px; border-radius:10px; border:1px solid #b58e44; background:#342c1b; color:#f3deaf; font-size:13px; }
+    .cs-stages { display:grid; gap:10px; }
+    .cs-stage { border:1px solid #355166; border-radius:10px; padding:12px; background:#0f1b2d; }
+    .cs-saved { border-color:#3f8f7d; }
+    .cs-stage-head { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
+    .cs-state { font-size:12px; color:#9eb4c9; }
+    .cs-saved .cs-state { color:#73e2c9; }
+    .cs-count { font-size:12px; color:#9eb4c9; margin-left:auto; }
+    .cs-items { list-style:none; margin:10px 0 0; padding:0; display:grid; gap:8px; }
+    .cs-items li { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; font-size:13px; color:#dbe8f2; }
+    .cs-ref { font-family:monospace; font-size:12px; color:#9eb4c9; }
+    .cs-link { color:#73e2c9; font-size:12px; font-weight:700; }
+    .cs-note { flex-basis:100%; font-size:12px; color:#9eb4c9; }
+    .cs-rating { flex-basis:100%; margin:4px 0 0; display:grid; grid-template-columns:repeat(6,auto minmax(0,1fr)); gap:4px 8px; font-size:12px; }
+    .cs-rating dt { color:#9eb4c9; }
+    .cs-rating dd { margin:0; color:#e9f6f8; }
+    .cs-skipped { font-size:12px; color:#9eb4c9; margin-top:8px; }
+    .cs-skipped ul { margin:6px 0 0; padding-left:18px; display:grid; gap:4px; }
+    .cs-preview { display:grid; gap:8px; padding:12px; border:1px solid #4b78a8; border-radius:10px; background:#18283f; }
+    .cs-digest { font-family:monospace; font-size:12px; color:#9eb4c9; }
+    .cs-warn { margin:0; padding:8px 10px; border-radius:8px; border:1px solid #b58e44; background:#342c1b; color:#f3deaf; font-size:12px; }
+    .cs-confirm { display:flex; gap:8px; align-items:center; font-size:13px; color:#dbe8f2; }
+    @media(max-width:800px){ .cs-scope { grid-template-columns:1fr; } .cs-rating { grid-template-columns:auto minmax(0,1fr); } }
     .case-plan { margin: 8px 0; }
     .case-plan-assets, .case-plan-counts { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; line-height: 1.5; color: #c9dbe8; }
     .case-plan-counts { columns: 2; }

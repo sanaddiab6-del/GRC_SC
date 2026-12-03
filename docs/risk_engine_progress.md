@@ -122,3 +122,35 @@ A rating now has two separate fields, likelihood and impact. Each field is kept 
   - For the production database, another sentence does name the data ("processes card payments for online merchants"), but the model did not use it.
 - **Future fix (not now):** the code pre-selects the objective sentence or sentences that contain the asset's data anchors and passes only those as the allowed impact quotes (an enum or a short list), so the model cannot quote a sentence without data.
 - **Not changed (separate WP):** the A5 `unstated_weakness_as_fact` gate still cuts some chains (06-05 was not made in the last run).
+
+## WP 3: "Review & save to SICO" in the case page (2026-12-03)
+
+After a case finishes, the user reviews the accepted drafts and saves them as native records, one stage at a time. Every save goes through the existing adapter and the engagement path: prepare (dry-run) → approval of the exact digest by this user → commit. There is no new writer, and the commit flags are only read.
+
+- **Backend glue:** `ai_onboarding/case_draft_save_views.py`.
+  - `POST ai/workforce/case-drafts/save/scope/` (read-only) lists the readable domains with their risk assessments and audits. Each risk assessment shows its matrix and whether it rates proposals (5x5 ISO-27005). The domain whose name matches the organization is the default.
+  - `POST ai/workforce/case-drafts/save/review/` has three actions:
+    - `plan`: for each stage (assets, controls, risks, evidence & findings, remediation), the drafts that will be saved and the skipped ones with a reason (rejected by a gate, parent not saved, out of scope, no risk assessment). Risks carry their rating view. No write.
+    - `preview`: creates or reuses the case's engagement (same user, domain, assessments and objective) and runs the dry-run of the next unsaved stage. Returns its digest, warnings, blocking errors and reviewer notes.
+    - `save`: refused with 403 if the flags are off. Otherwise it records the approval of the previewed digest (409 if it differs) and commits through the adapter.
+  - A draft changed after the preview is refused by the coordinator (409). Another user gets 404.
+- **Case page** (`sico-ai-next`): one panel after generation, in the style of the pre-assessment result card.
+  - Scope selectors: domain, risk assessment, optional audit.
+  - One card per stage: what will be saved and a "Skipped (n)" list with reasons.
+  - Each risk shows Likelihood, Impact, Inherent, Treatment and Target as "Proposed: …" or "Not rated". Current always shows "Not rated – needs evidence".
+  - Buttons: "Preview <stage>" → a checkbox "I reviewed exactly this preview" → "Approve & save <stage>". The result shows "Open …" links to each new asset, control, risk, evidence and finding.
+  - With the flag off, the panel shows a clear message, the preview works and the save button stays disabled.
+- **Tests (PostgreSQL test DB):**
+  - `test_case_draft_save.py`: 10 tests (plan save/skip lists without writes, no risk assessment, rating view, preview → save of every stage with links, flag off, changed after preview, explicit review required, another user, scope).
+  - All ai_onboarding tests: 520 passed. The one failure is the pre-existing database-name guard.
+- **svelte-check:**
+  - The full project run runs out of memory (4 GB heap).
+  - A run limited to the route (a temporary tsconfig, deleted afterwards): 0 errors in the two changed files. The 371 errors reported are pre-existing, in other files.
+- **Not done:**
+  - No image rebuild, so the panel is not live.
+  - The flags stay off.
+  - No live DB change.
+- **Known limits:**
+  - The drafts are held by the browser. Only the risk rating gate runs again at save time; the content gates do not. The human approval covers the exact content.
+  - Saving needs an existing domain; the panel does not create domains or risk assessments.
+  - Risks are rated only on a 5x5 ISO-27005 risk assessment, and that matrix is not loaded on the live platform.
