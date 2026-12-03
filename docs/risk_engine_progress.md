@@ -36,3 +36,22 @@ Branch `feature/sico-grc-45`, not pushed. Flags stay off. Tests run on the dispo
 - **Affected asset:** the A4 asset draft named by the planned subject is sent as `affected_asset_profile`: its name, information classification and business purpose.
 - **Context fields:** the case page sends only those two attributes for asset drafts (`PreviousDraft.proposed_attributes`; every other field is dropped).
   - The frontend change needs an image rebuild before it is live (not done).
+
+### Step 2: Code gates (a failed field becomes `not_rated`; the draft is not rejected)
+
+A rating now has two separate fields, likelihood and impact. Each field is kept or set to `not_rated` on its own, so the reviewer sees which one failed. The inherent rating (and the native save) needs both fields.
+
+| Gate | Drop code |
+|---|---|
+| The likelihood quote's sentence only supposes a fact ("we think", "may", "might", "not sure", "probably", "could") | `likelihood_quote_uncertain` |
+| The impact quote names neither the affected asset nor its data. Anchor words come from the A4 draft's name, classification and business purpose; generic words like "confidential" and "store" are ignored | `impact_quote_names_no_asset_or_data` |
+| The impact quote is the likelihood sentence, and that sentence names no data from the asset's classification or purpose | `impact_quote_is_the_likelihood_sentence` |
+| The affected asset is not known (no A4 draft for the planned subject) | `affected_asset_unknown` |
+| For mitigate/transfer/avoid, the target is not lower than inherent on likelihood or impact | `target_not_lower_than_inherent` |
+
+- **Accept:** the code sets the target to the inherent rating and ignores the model's target (`set_by_code: accept_keeps_inherent`).
+- **Adapter:** gates the rating again with the A4 asset draft of the chain.
+- **Writer (defence in depth):**
+  - refuses a mitigate/transfer/avoid target equal to inherent (`proposed_target_not_lower`);
+  - refuses an accept target that differs from inherent (`proposed_accept_changes_rating`).
+- **Prompt:** the rules now state these gates.

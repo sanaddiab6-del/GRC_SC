@@ -295,7 +295,9 @@ def _as_raw(rating: dict) -> dict:
     raw = {"proposed_treatment": risk_rating.NOT_RATED}
     inherent = rating.get("inherent") if isinstance(rating, dict) else None
     for name in ("likelihood", "impact"):
-        x = inherent.get(name) if isinstance(inherent, dict) else None
+        x = rating.get(name) if isinstance(rating, dict) else None  # each field, even if the other failed
+        if not isinstance(x, dict) and isinstance(inherent, dict):
+            x = inherent.get(name)
         x = x if isinstance(x, dict) else {}
         raw[name] = x.get("label", risk_rating.NOT_RATED)
         raw[f"{name}_objective_quote"], raw[f"{name}_reason"] = x.get("quote", ""), x.get("reason", "")
@@ -309,16 +311,19 @@ def _as_raw(rating: dict) -> dict:
     return raw
 
 
-def proposed_rating_payload(engagement, risk: dict) -> dict | None:
-    """The writer's proposed_rating for an A6 draft, re-gated on the case objective and the
-    assessment's own matrix. None when nothing is rated (the risk is saved unrated)."""
+def proposed_rating_payload(engagement, risk: dict, by_ref: dict | None = None) -> dict | None:
+    """The writer's proposed_rating for an A6 draft, re-gated on the case objective, the
+    assessment's own matrix and the A4 asset draft it is built on. None when nothing is rated."""
     if not isinstance(risk.get("proposed_rating"), dict):
         return None
     matrix = _assessment_matrix(engagement)
     if matrix is None:
         return None
+    by_ref = by_ref or {}
+    asset_ref = _chain_asset(risk["draft_reference"], by_ref) if risk.get("draft_reference") in by_ref else None
     rating = risk_rating.validate_proposed_rating(_as_raw(risk["proposed_rating"]),
-                                                  objective=engagement.objective or "", matrix=matrix)
+                                                  objective=engagement.objective or "", matrix=matrix,
+                                                  asset=risk_rating.asset_profile(by_ref.get(asset_ref)))
     if not risk_rating.is_rated(rating) and rating["treatment"] == risk_rating.NOT_RATED:
         return None
 
@@ -368,7 +373,7 @@ def _risk_scenarios_payload(engagement, plan, drafts, native):
                               "recommended_next_steps": ([f"Proposed treatment (draft): {risk_attrs['treatment_option']}"]
                                                          if risk_attrs.get("treatment_option") else []),
                               "confidence": None, "review_status": "pending_review",
-                              **({"proposed_rating": rated} if (rated := proposed_rating_payload(engagement, risk))
+                              **({"proposed_rating": rated} if (rated := proposed_rating_payload(engagement, risk, plan["by_ref"]))
                                  else {})}})
     return {"approved": True, "folder_reference": str(engagement.folder_id),
             "assessment_reference": str(engagement.risk_assessment_id), "decisions": decisions}

@@ -578,9 +578,19 @@ class AiRiskScenarioCommitService:
         if inherent:
             scalars["inherent_proba"], scalars["inherent_impact"] = inherent
             target = pair("target")
+            strategy = rating.get("proposed_treatment")
             if target and (target[0] > inherent[0] or target[1] > inherent[1]):
                 self.warnings.append({"code": "proposed_target_above_inherent", "field": field_name,
                                       "detail": "A proposed target above the inherent rating is not saved."})
+                target = None
+            elif target and strategy in PROPOSED_TREATMENTS_SET_ON_COMMIT and target == inherent:
+                self.warnings.append({"code": "proposed_target_not_lower", "field": field_name,
+                                      "detail": f"A {strategy} target must be lower than the inherent rating; "
+                                                "it is not saved."})
+                target = None
+            elif target and strategy == "accept" and target != inherent:
+                self.warnings.append({"code": "proposed_accept_changes_rating", "field": field_name,
+                                      "detail": "Accepting a risk keeps its inherent rating; the target is not saved."})
                 target = None
             if target:
                 scalars["residual_proba"], scalars["residual_impact"] = target

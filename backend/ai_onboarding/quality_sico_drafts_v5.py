@@ -987,7 +987,7 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     }
     if rating_matrix:
         result['draft']['proposed_rating'] = risk_rating.validate_proposed_rating(
-            raw_rating, objective=objective, matrix=rating_matrix)
+            raw_rating, objective=objective, matrix=rating_matrix, asset=rating_asset)
     if planned:
         result['planned'] = {'subject': planned_subject or None, 'quote': planned_quote or None,
                              'parent_reference': parent_reference or None}

@@ -12,7 +12,11 @@ Plan M06, steps 12, 17, 18 (2026-12-03). Pure functions, no model call, no datab
 - Treatment is a proposal only: mitigate, transfer, avoid or accept. "accept" never creates a
   RiskAcceptance and never sets the scenario's treatment (that needs the platform's own
   acceptance workflow).
-- Target (after treatment) is proposed: never above the inherent rating, equal to it for accept.
+- Target (after treatment) is proposed: for mitigate/transfer/avoid strictly lower than the inherent
+  rating on likelihood or impact (never higher); for accept the code sets it to the inherent rating.
+- Rating quality (2026-12-03): a likelihood quote must state the exposure as a fact (no "we think",
+  "may", "not sure"); an impact quote must name the affected asset or its data (anchor words of the
+  A4 asset draft), and may be the likelihood sentence only if that sentence names the data.
 - Current is never proposed here: it stays not rated until verified control evidence exists.
 """
 from __future__ import annotations
@@ -22,7 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .case_plan_gates import invented_years
+from .case_plan_gates import invented_years, sentences
 
 MATRIX_URN = "urn:intuitem:risk:matrix:5x5-iso27005"
 MATRIX_LIBRARY_FILE = "risk-matrix-5x5-iso-27005.yaml"
@@ -156,10 +160,15 @@ PROMPT_RULES = (
     "If the objective gives no basis for a value, answer not_rated. not_rated is a correct answer.",
     "Use the meaning of each label: likelihood follows the exposure the objective states; impact follows "
     "the affected data or asset in affected_asset_profile (its classification and business purpose).",
+    "likelihood_objective_quote: a sentence that states the exposure as a fact, never one that only "
+    "supposes it (we think, may, not sure).",
+    "impact_objective_quote: words that name the affected asset or its data (see affected_asset_profile); "
+    "use a different sentence from the likelihood quote unless that sentence names the data.",
     "Never mention an incident, breach, loss, fine, amount, year or past event the objective does not state.",
     "proposed_treatment is a proposal only (mitigate, transfer, avoid or accept) with a reason; "
-    "target_likelihood and target_impact are the expected rating after that treatment and are never "
-    "higher than the inherent rating. For accept, the target equals the inherent rating.",
+    "target_likelihood and target_impact are the expected rating after that treatment: for mitigate, "
+    "transfer or avoid, lower than the inherent rating on likelihood or impact (never higher); for "
+    "accept, the target equals the inherent rating.",
 )
 
 
@@ -231,42 +240,121 @@ def _clean_text(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _pair(raw: dict, matrix: dict, objective: str, prefix: str = "") -> tuple[dict | None, str | None]:
-    """A rated likelihood/impact pair with its quotes and reasons, or (None, drop code)."""
+# A sentence that only supposes a fact ("We think ... may appear ..., but we are not sure") cannot
+# ground a likelihood: likelihood needs a stated exposure.
+_UNCERTAIN = re.compile(
+    r"\b(?:we\s+(?:think|believe|suspect|assume|guess)|may|might|maybe|perhaps|possibly|probably|could|"
+    r"not\s+sure|unsure|unclear|it\s+seems|apparently|we\s+do\s+not\s+know)\b", re.IGNORECASE)
+# Words of an asset's classification or purpose that do not name data ("confidential", "store").
+_GENERIC = frozenset("""
+    the and for with our from into that this are its all any use used using data information store stores stored
+    storing manage manages managing management enable enables support supports supporting contain contains
+    containing service services real time high highly sensitivity sensitive confidential restricted public secret
+    internal classification level secure scalable reliable reliability tools staff delivery core main
+    process processing processes provide provides availability integrity critical
+""".split())
+_ANCHOR_WORD = re.compile(r"[a-z][a-z0-9]{2,}")
+
+
+def _stems(text: str, skip=frozenset()) -> set[str]:
+    return {w[:5] for w in _ANCHOR_WORD.findall(str(text or "").casefold()) if w not in skip}
+
+
+def anchors(asset: dict | None) -> tuple[set[str], set[str]]:
+    """(asset name stems, data stems from its classification and business purpose)."""
+    if not asset:
+        return set(), set()
+    name = _stems(asset.get("name"), frozenset({"the", "and", "for", "with", "our"}))
+    data = _stems(f"{asset.get('information_classification', '')} {asset.get('business_purpose', '')}",
+                  _GENERIC)
+    return name, data
+
+
+def sentence_of(quote: str, objective: str) -> tuple[int | None, str]:
+    """Position and text of the objective sentence that contains the quote."""
+    q = f" {_norm(quote)} "
+    for n, sentence in enumerate(sentences([objective])):
+        if q in f" {_norm(sentence)} ":
+            return n, sentence
+    return None, quote
+
+
+def _field(name: str, raw: dict, matrix: dict, objective: str) -> tuple[dict | None, str | None]:
+    axis = "probability" if name == "likelihood" else "impact"
+    label = raw.get(name)
+    if label in (None, "", NOT_RATED):
+        return None, "no_basis_not_rated"
+    index = index_of(matrix, axis, label)
+    if index is None:
+        return None, "label_not_in_matrix"
+    quote = _clean_text(raw.get(f"{name}_objective_quote"), QUOTE_MAX_CHARS)
+    reason = _clean_text(raw.get(f"{name}_reason"), REASON_MAX_CHARS)
+    if not quote_in_objective(quote, objective):
+        return None, "quote_not_in_objective"
+    if len(reason) < 10:
+        return None, "reason_missing"
+    if invented_in_reason(reason, objective):
+        return None, "invented_fact_in_reason"
+    return {"label": label, "index": index, "quote": quote, "reason": reason}, None
+
+
+def _target(raw: dict, matrix: dict) -> tuple[dict | None, str | None]:
     picked = {}
     for name, axis in (("likelihood", "probability"), ("impact", "impact")):
-        label = raw.get(prefix + name)
+        label = raw.get(f"target_{name}")
         if label in (None, "", NOT_RATED):
             return None, "no_basis_not_rated"
         index = index_of(matrix, axis, label)
         if index is None:
             return None, "label_not_in_matrix"
         picked[name] = {"label": label, "index": index}
-        if not prefix:  # the inherent rating carries the evidence; the target follows the treatment
-            quote = _clean_text(raw.get(f"{name}_objective_quote"), QUOTE_MAX_CHARS)
-            reason = _clean_text(raw.get(f"{name}_reason"), REASON_MAX_CHARS)
-            if not quote_in_objective(quote, objective):
-                return None, "quote_not_in_objective"
-            if len(reason) < 10:
-                return None, "reason_missing"
-            if invented_in_reason(reason, objective):
-                return None, "invented_fact_in_reason"
-            picked[name].update(quote=quote, reason=reason)
     return picked, None
 
 
-def validate_proposed_rating(raw: Any, *, objective: str, matrix: dict) -> dict:
-    """Cleaned proposal for one A6 draft. Fields that fail a gate become not_rated."""
+def validate_proposed_rating(raw: Any, *, objective: str, matrix: dict, asset: dict | None = None) -> dict:
+    """Cleaned proposal for one A6 draft. Fields that fail a gate become not_rated.
+
+    asset: the affected asset (asset_profile of the A4 draft); its name, classification and
+    business purpose are the words an impact quote must name.
+    """
     raw = raw if isinstance(raw, dict) else {}
     out = {"status": "proposed_not_verified", "matrix_urn": matrix["urn"], "matrix": matrix["name"],
-           "inherent": NOT_RATED, "treatment": NOT_RATED, "target": NOT_RATED,
-           "current": NOT_RATED, "dropped": {}}
-    inherent, why = _pair(raw, matrix, objective)
-    if inherent:
-        p, i = inherent["likelihood"]["index"], inherent["impact"]["index"]
-        out["inherent"] = {**inherent, "level": level_of(matrix, p, i)}
+           "asset": (asset or {}).get("name"), "likelihood": NOT_RATED, "impact": NOT_RATED,
+           "inherent": NOT_RATED, "treatment": NOT_RATED, "target": NOT_RATED, "current": NOT_RATED,
+           "dropped": {}}
+    likelihood, why = _field("likelihood", raw, matrix, objective)
+    if likelihood and _UNCERTAIN.search(sentence_of(likelihood["quote"], objective)[1]):
+        likelihood, why = None, "likelihood_quote_uncertain"
+    if likelihood:
+        out["likelihood"] = likelihood
     else:
-        out["dropped"]["inherent"] = why
+        out["dropped"]["likelihood"] = why
+
+    impact, why = _field("impact", raw, matrix, objective)
+    if impact:
+        name_stems, data_stems = anchors(asset)
+        quote_stems = _stems(impact["quote"])
+        same = likelihood is not None and (
+            sentence_of(impact["quote"], objective)[0] is not None
+            and sentence_of(impact["quote"], objective)[0] == sentence_of(likelihood["quote"], objective)[0])
+        if not asset:
+            impact, why = None, "affected_asset_unknown"
+        elif not quote_stems & (name_stems | data_stems):
+            impact, why = None, "impact_quote_names_no_asset_or_data"
+        elif same and not quote_stems & data_stems:
+            impact, why = None, "impact_quote_is_the_likelihood_sentence"
+    if impact:
+        out["impact"] = impact
+    else:
+        out["dropped"]["impact"] = why
+
+    inherent = None
+    if likelihood and impact:
+        inherent = {"likelihood": likelihood, "impact": impact,
+                    "level": level_of(matrix, likelihood["index"], impact["index"])}
+        out["inherent"] = inherent
+    else:
+        out["dropped"]["inherent"] = "needs_likelihood_and_impact"
 
     strategy = raw.get("proposed_treatment")
     reason = _clean_text(raw.get("treatment_reason"), REASON_MAX_CHARS)
@@ -283,21 +371,28 @@ def validate_proposed_rating(raw: Any, *, objective: str, matrix: dict) -> dict:
     else:
         out["treatment"] = {"strategy": strategy, "reason": reason}
 
-    if inherent and out["treatment"] != NOT_RATED:
-        target, why = _pair(raw, matrix, objective, prefix="target_")
+    if not inherent or out["treatment"] == NOT_RATED:
+        out["dropped"]["target"] = "needs_inherent_and_treatment"
+        return out
+    p, i = likelihood["index"], impact["index"]
+    if out["treatment"]["strategy"] == "accept":
+        # Accepting changes nothing: the target is the inherent rating (written by the code).
+        target = {"likelihood": {"label": likelihood["label"], "index": p},
+                  "impact": {"label": impact["label"], "index": i}, "set_by_code": "accept_keeps_inherent"}
+        why = None
+    else:
+        target, why = _target(raw, matrix)
         if target:
             tp, ti = target["likelihood"]["index"], target["impact"]["index"]
-            p, i = inherent["likelihood"]["index"], inherent["impact"]["index"]
             if tp > p or ti > i:
-                why, target = "target_above_inherent", None
-            elif out["treatment"]["strategy"] == "accept" and (tp, ti) != (p, i):
-                why, target = "accept_changes_rating", None
-        if target:
-            out["target"] = {**target, "level": level_of(matrix, tp, ti)}
-        else:
-            out["dropped"]["target"] = why
+                target, why = None, "target_above_inherent"
+            elif (tp, ti) == (p, i):
+                target, why = None, "target_not_lower_than_inherent"
+    if target:
+        out["target"] = {**target, "level": level_of(matrix, target["likelihood"]["index"],
+                                                      target["impact"]["index"])}
     else:
-        out["dropped"]["target"] = "needs_inherent_and_treatment"
+        out["dropped"]["target"] = why
     return out
 
 
@@ -317,7 +412,7 @@ def rationale_text(rating: dict) -> str:
             x = inherent[name]
             parts.append(f"Inherent {name} {x['label']}: {x['reason']} Objective: \"{x['quote']}\".")
     else:
-        parts.append("Inherent rating: not rated (the objective gives no basis).")
+        parts.append("Inherent rating: not rated (a rating needs a supported likelihood and impact).")
     parts.append("Current rating: not rated (no verified control evidence).")
     treatment = rating.get("treatment")
     if isinstance(treatment, dict):

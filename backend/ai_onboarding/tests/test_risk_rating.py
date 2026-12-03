@@ -24,7 +24,10 @@ OBJECTIVE = (
     "Our platform runs on AWS. We do not have a documented information security policy. "
     "The three backend developers share one administrator account on the production database. "
     "Application logs are collected, but nobody reviews them. "
-    "MFA is enabled on the AWS console for all administrators."
+    "A third-party call center in Egypt has remote access to customer records, and we have no signed "
+    "security agreement with them. "
+    "MFA is enabled on the AWS console for all administrators. "
+    "We think some full card numbers may appear in the application logs, but we are not sure."
 )
 P = ["1 - unlikely", "2 - rather unlikely", "3 - likely", "4 - very likely", "5 - almost certain"]
 I = ["1 - minor", "2 - significant", "3 - serious", "4 - critical", "5 - catastrophic"]
@@ -41,6 +44,14 @@ ASSET_DRAFT = {
          "proposed_value": "store and manage transactional card payment data for real-time processing"},
         {"field": "information_classification", "proposed_value": "confidential, high sensitivity"}],
 }
+
+
+DB_ASSET = risk_rating.asset_profile(ASSET_DRAFT)
+CUSTOMER_ASSET = {"name": "Customer records", "information_classification": "confidential",
+                  "business_purpose": "store and manage customer profiles and transaction history for service delivery"}
+LOGS_ASSET = {"name": "Application logs",
+              "information_classification": "Confidential — contains transactional and operational data",
+              "business_purpose": "Support real-time monitoring and incident detection in payment processing"}
 
 
 def raw_rating(**changes):
@@ -85,8 +96,9 @@ class RatingGateTests(TestCase):
     def setUp(self):
         self.m = library_matrix()
 
-    def gate(self, **changes):
-        return risk_rating.validate_proposed_rating(raw_rating(**changes), objective=OBJECTIVE, matrix=self.m)
+    def gate(self, asset=DB_ASSET, **changes):
+        return risk_rating.validate_proposed_rating(raw_rating(**changes), objective=OBJECTIVE, matrix=self.m,
+                                                    asset=asset)
 
     def test_selected_matrix_is_5x5_iso_27005(self):
         self.assertEqual(self.m["urn"], "urn:intuitem:risk:matrix:5x5-iso27005")
@@ -104,14 +116,16 @@ class RatingGateTests(TestCase):
     def test_label_not_on_the_matrix_is_not_rated(self):
         for changes in ({"likelihood": "high"}, {"impact": "4 - Critical"}, {"likelihood": "4"}):
             out = self.gate(**changes)
+            field = next(iter(changes))
             self.assertEqual(out["inherent"], "not_rated", changes)
-            self.assertEqual(out["dropped"]["inherent"], "label_not_in_matrix")
+            self.assertEqual(out[field], "not_rated", changes)
+            self.assertEqual(out["dropped"][field], "label_not_in_matrix")
             self.assertEqual(out["target"], "not_rated")
 
     def test_rationale_must_quote_the_objective(self):
         out = self.gate(likelihood_objective_quote="developers frequently abuse the shared account")
-        self.assertEqual(out["dropped"]["inherent"], "quote_not_in_objective")
-        self.assertEqual(self.gate(impact_objective_quote="card payments")["dropped"]["inherent"],
+        self.assertEqual(out["dropped"]["likelihood"], "quote_not_in_objective")
+        self.assertEqual(self.gate(impact_objective_quote="card payments")["dropped"]["impact"],
                          "quote_not_in_objective")  # fewer than four words is not a quote
 
     def test_invented_incident_loss_or_history_is_not_rated(self):
@@ -119,7 +133,7 @@ class RatingGateTests(TestCase):
                        "Losses of $50,000 are expected.", "In 2022 an incident happened on the database.",
                        "The data has been leaked before."):
             out = self.gate(impact_reason=reason)
-            self.assertEqual(out["dropped"].get("inherent"), "invented_fact_in_reason", reason)
+            self.assertEqual(out["dropped"].get("impact"), "invented_fact_in_reason", reason)
         # A consequence that COULD happen is a risk statement, not an invented fact.
         self.assertEqual(self.gate(impact_reason="Card data could be lost or stolen through this account.")["dropped"], {})
         self.assertEqual(self.gate(treatment_reason="We were fined after an incident.")["dropped"]["treatment"],
@@ -128,16 +142,53 @@ class RatingGateTests(TestCase):
     def test_no_basis_is_not_rated_and_never_forced(self):
         out = self.gate(likelihood="not_rated", impact="not_rated", proposed_treatment="not_rated")
         self.assertEqual((out["inherent"], out["treatment"], out["target"]), ("not_rated",) * 3)
-        self.assertEqual(out["dropped"]["inherent"], "no_basis_not_rated")
+        self.assertEqual((out["dropped"]["likelihood"], out["dropped"]["impact"]), ("no_basis_not_rated",) * 2)
 
     def test_target_never_above_inherent_and_accept_keeps_the_rating(self):
         self.assertEqual(self.gate(target_likelihood=P[4])["dropped"]["target"], "target_above_inherent")
-        self.assertEqual(self.gate(proposed_treatment="accept")["dropped"]["target"], "accept_changes_rating")
-        out = self.gate(proposed_treatment="accept", target_likelihood=P[3])
+        out = self.gate(proposed_treatment="accept")  # the model's lower target is ignored for accept
         self.assertEqual(out["treatment"]["strategy"], "accept")
-        self.assertEqual(out["target"]["likelihood"]["label"], P[3])
+        self.assertEqual((out["target"]["likelihood"]["label"], out["target"]["impact"]["label"]), (P[3], I[3]))
+        self.assertEqual(out["target"]["set_by_code"], "accept_keeps_inherent")
         self.assertEqual(self.gate(likelihood="x", proposed_treatment="accept")["dropped"]["treatment"],
                          "accept_requires_inherent_rating")
+
+    # -- rating quality gates (step 2) ------------------------------------------------------
+
+    def test_likelihood_from_an_uncertain_sentence_is_not_rated(self):
+        out = self.gate(likelihood_objective_quote="some full card numbers may appear in the application logs")
+        self.assertEqual(out["likelihood"], "not_rated")
+        self.assertEqual(out["dropped"]["likelihood"], "likelihood_quote_uncertain")
+        self.assertEqual(out["inherent"], "not_rated")
+        self.assertIsInstance(out["impact"], dict)  # the other field stays proposed for the reviewer
+        # An uncertain sentence may still describe the impact (it names the card data).
+        out = self.gate(impact_objective_quote="some full card numbers may appear in the application logs")
+        self.assertIsInstance(out["inherent"], dict)
+
+    def test_impact_quote_must_name_the_affected_asset_or_its_data(self):
+        out = self.gate(impact_objective_quote="We do not have a documented information security policy")
+        self.assertEqual(out["dropped"]["impact"], "impact_quote_names_no_asset_or_data")
+        self.assertEqual(out["inherent"], "not_rated")
+        self.assertEqual(self.gate(asset=None)["dropped"]["impact"], "affected_asset_unknown")
+
+    def test_impact_quote_is_not_the_likelihood_sentence_unless_it_names_the_data(self):
+        shared = "The three backend developers share one administrator account on the production database"
+        out = self.gate(impact_objective_quote=shared)
+        self.assertEqual(out["dropped"]["impact"], "impact_quote_is_the_likelihood_sentence")
+        logs = "Application logs are collected, but nobody reviews them"
+        out = self.gate(asset=LOGS_ASSET, likelihood_objective_quote=logs, impact_objective_quote=logs)
+        self.assertEqual(out["dropped"]["impact"], "impact_quote_is_the_likelihood_sentence")
+        # The call-center sentence names the data (customer records): it may ground both.
+        call = "A third-party call center in Egypt has remote access to customer records"
+        out = self.gate(asset=CUSTOMER_ASSET, likelihood_objective_quote=call, impact_objective_quote=call)
+        self.assertIsInstance(out["inherent"], dict, out["dropped"])
+
+    def test_mitigation_target_must_be_lower_than_inherent(self):
+        for strategy in ("mitigate", "transfer", "avoid"):
+            out = self.gate(proposed_treatment=strategy, target_likelihood=P[3], target_impact=I[3])
+            self.assertEqual(out["target"], "not_rated", strategy)
+            self.assertEqual(out["dropped"]["target"], "target_not_lower_than_inherent")
+        self.assertIsInstance(self.gate(target_likelihood=P[3], target_impact=I[2])["target"], dict)
 
     def test_generator_gates_the_model_rating_and_never_rejects_the_draft_for_it(self):
         """A6 through generate_quality_draft with a fake provider: wire schema, prompt and gate."""
@@ -223,7 +274,7 @@ class RatedCommitTests(TestCase):
     def rate(self, drafts, ref, **changes):
         risk = next(d for d in drafts if d["draft_reference"] == ref)
         risk["proposed_rating"] = risk_rating.validate_proposed_rating(
-            raw_rating(**changes), objective=OBJECTIVE, matrix=library_matrix())
+            raw_rating(**changes), objective=OBJECTIVE, matrix=library_matrix(), asset=DB_ASSET)
         return risk
 
     def rated_drafts(self, **changes):
@@ -303,6 +354,12 @@ class RatedCommitTests(TestCase):
         codes = [w["code"] for w in response["warnings"]]
         self.assertIn("proposed_rating_label_not_in_matrix", codes)
         self.assertFalse(response["blocking_errors"])
+        # The writer also refuses a mitigation target equal to the inherent rating (defence in depth).
+        rating = decision["payload"]["proposed_rating"]
+        rating.update(inherent_impact=I[3], target_likelihood=rating["inherent_likelihood"], target_impact=I[3])
+        response = AiRiskScenarioCommitService(request=self.request, payload={**payload, "dry_run": True,
+                                                                              "approved": False}).execute()
+        self.assertIn("proposed_target_not_lower", [w["code"] for w in response["warnings"]])
 
     def test_current_is_never_lowered_by_proposed_or_planned_controls(self):
         from core.models import AppliedControl
