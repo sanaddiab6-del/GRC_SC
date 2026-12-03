@@ -70,3 +70,23 @@ A rating now has two separate fields, likelihood and impact. Each field is kept 
 - `test_risk_rating.py`: 24 tests.
 - With the 52 earlier tests: 76 passed.
 - All `ai_onboarding` tests: 509 passed. The one failure is a pre-existing guard that requires the database name `sico_integration_test`.
+
+### Verification (2026-12-03)
+
+- **Gold replay of the A6 gate:** 28/28 (17 WP 1 cases rewritten as per-field expectations, plus 11 rating-quality cases). Replaying the gate on the live run's raw ratings gives identical results (2/2).
+- **Live Qwen, one Nawras case-plan run (drafts only):**
+  - 15.5 minutes; 32 of 44 drafts accepted.
+  - The main DB is unchanged (counts and the latest assessment `updated_at` were checked before and after).
+  - **A6 drafts:** two were made (06-01 production database, 06-03 application logs). Three were not made because their A5 parent failed `unstated_weakness_as_fact` on every attempt; this is unrelated to rating.
+
+| Draft | Likelihood (quote) | Impact proposed (quote) | Kept | Treatment | Target proposed |
+|---|---|---|---|---|---|
+| 06-01 | 4 - very likely ("The three backend developers share one administrator account on the production database.") | 4 - critical ("store and manage transactional payment records for online merchants") | likelihood, treatment | mitigate | 3 - likely / 3 - serious (lower) |
+| 06-03 | 4 - very likely ("Application logs are collected, but nobody reviews them.") | 3 - serious ("Application logs contain sensitive transaction data.") | likelihood, treatment | mitigate | 3 - likely / 2 - significant (lower) |
+
+- **What changed from WP 1:**
+  - Likelihood follows the rubric: 4 - very likely for a shared account and for unreviewed logs, where WP 1 gave 3.
+  - The proposed impacts follow the asset's data.
+  - The proposed targets are now lower than inherent.
+- **Outcome:** both impacts became `not_rated` (`quote_not_in_objective`). The model quoted the asset profile (its business purpose and classification), not the objective. As a result, inherent and target are `not_rated` for both drafts, and no differentiation note was raised (no rated risks).
+- **Next fix (awaiting approval):** tell the model that the impact quote must come from `case_objective_for_rating_quotes` and never from `affected_asset_profile`. The profile only says which data words the quote must name.
