@@ -552,12 +552,20 @@
                     13: [7, 9, 12], 14: [3, 10, 11, 13], 15: [6, 12, 14], 16: [3, 6, 10, 11, 12, 15]
                 };
                 const allowedActivities = new Set([slot.step, ...(dependencyMap[slot.step] ?? [])]);
+                // Risk rating (2026-12-03): an asset draft also sends its classification and business
+                // purpose, the anchors of the A6 impact rating. Nothing else of a draft's attributes.
+                const assetProfile = (r: any) => r.activity_number === 4 ? {
+                    proposed_attributes: (r.draft.proposed_attributes ?? [])
+                        .filter((a: any) => ['information_classification', 'business_purpose'].includes(a?.field))
+                        .map((a: any) => ({ field: a.field, proposed_value: String(a.proposed_value ?? '').slice(0, 180) }))
+                } : {};
                 const previous = qualityDrafts.filter((r) => allowedActivities.has(r.activity_number) &&
                     r?.draft?.status === 'new_unsaved_ai_draft_pending_verification').slice(-45).map((r) => ({
                     draft_reference: r.draft.draft_reference,
                     title: r.draft.title,
                     record_type: r.draft.record_type,
-                    content: String(r.draft.content || '').slice(0, 220)
+                    content: String(r.draft.content || '').slice(0, 220),
+                    ...assetProfile(r)
                 }));
                 // A planned draft always sends its parent, even if it is older than the last 45.
                 const parentRef = slot.plan?.parent_reference ?? '';

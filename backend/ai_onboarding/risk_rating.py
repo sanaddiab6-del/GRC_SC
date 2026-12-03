@@ -83,14 +83,54 @@ def level_of(matrix: dict, probability: int, impact: int) -> str:
     return str(matrix["risk"][matrix["grid"][probability][impact]]["name"])
 
 
+# GRC rubric per level of the 5x5 ISO-27005 matrix (2026-12-03, Nawras: every risk got the middle
+# cell). Likelihood follows the exposure the objective states; impact follows the affected data or
+# asset (its classification and business purpose). Keyed by matrix position.
+LIKELIHOOD_RUBRIC = (
+    "No stated weakness makes the scenario reachable; it needs several conditions the objective does not state.",
+    "A stated weakness exists, but only a few named internal people can reach it and the objective states a "
+    "control that limits it.",
+    "A stated weakness is reachable by internal staff in normal work, with no stated control against misuse.",
+    "The objective states an exposure that makes misuse easy and unnoticed: shared credentials, nobody "
+    "reviews or monitors, active accounts of people who left, or third-party remote access with no agreement.",
+    "The objective states the weakness is open to the internet or to many unknown parties with no control at all.",
+)
+IMPACT_RUBRIC = (
+    "Public or non-sensitive information; no effect on customers or on a business service.",
+    "Internal operational data or tools; limited, recoverable disruption of an internal process.",
+    "Personal data of employees or a limited part of customer data, or disruption of one business service.",
+    "Customer financial or personal data (card payments, customer records, transactions) or a regulated "
+    "service: exposure, change or loss would harm many customers and the licence.",
+    "The core service stops for all customers, or full card data of all customers is exposed, with "
+    "regulatory and licence consequences.",
+)
+
+
 def prompt_scale(matrix: dict) -> dict:
-    """What the model sees: the labels it must copy, with their own descriptions."""
+    """What the model sees: the labels it must copy, each with its GRC rubric."""
+    def rubric(axis, texts):
+        return [{"label": item["name"], "meaning": texts[n] if len(matrix[axis]) == len(texts) else
+                 item.get("description", "")} for n, item in enumerate(matrix[axis])]
     return {
         "matrix": matrix["name"],
-        "likelihood_labels": [{"label": p["name"], "meaning": p.get("description", "")} for p in matrix["probability"]],
-        "impact_labels": [{"label": i["name"], "meaning": i.get("description", "")} for i in matrix["impact"]],
+        "likelihood_labels": rubric("probability", LIKELIHOOD_RUBRIC),
+        "impact_labels": rubric("impact", IMPACT_RUBRIC),
         "treatments": list(TREATMENTS),
     }
+
+
+def asset_profile(asset_draft: Any) -> dict | None:
+    """The affected asset of an A6 draft: name (the A4 title subject), classification, purpose."""
+    if not isinstance(asset_draft, dict):
+        return None
+    title = str(asset_draft.get("title") or "")
+    name = title.split(":", 1)[-1].split(" — ")[0].strip()
+    attrs = {a.get("field"): str(a.get("proposed_value") or "").strip()
+             for a in asset_draft.get("proposed_attributes") or [] if isinstance(a, dict)}
+    if not name:
+        return None
+    return {"name": name[:120], "information_classification": attrs.get("information_classification", "")[:180],
+            "business_purpose": attrs.get("business_purpose", "")[:180]}
 
 
 def wire_schema(matrix: dict) -> dict:
@@ -114,6 +154,8 @@ PROMPT_RULES = (
     "For each, copy into *_objective_quote the exact words of the case objective that support it "
     "(at least four words, copied, not reworded), and give a one-line reason.",
     "If the objective gives no basis for a value, answer not_rated. not_rated is a correct answer.",
+    "Use the meaning of each label: likelihood follows the exposure the objective states; impact follows "
+    "the affected data or asset in affected_asset_profile (its classification and business purpose).",
     "Never mention an incident, breach, loss, fine, amount, year or past event the objective does not state.",
     "proposed_treatment is a proposal only (mitigate, transfer, avoid or accept) with a reason; "
     "target_likelihood and target_impact are the expected rating after that treatment and are never "

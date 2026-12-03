@@ -768,6 +768,15 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         prompt_payload['risk_rating_rules'] = list(risk_rating.PROMPT_RULES)
         # Quotes must be exact words of the objective, so the whole objective is shown for them.
         prompt_payload['case_objective_for_rating_quotes'] = objective[:1500]
+        # The asset the risk is about (A4 draft named by the planned subject): its classification and
+        # business purpose drive the impact.
+        assets_in_context = [risk_rating.asset_profile(d) for d in case_context
+                             if int(d['draft_reference'][6:8]) == 4]
+        assets_in_context = [a for a in assets_in_context if a]
+        rating_asset = next((a for a in assets_in_context if planned_subject
+                             and a['name'].casefold() == planned_subject.casefold()), None) or next(
+            (a for a in assets_in_context if planned_subject and name_in_text(planned_subject, a['name'])), None)
+        prompt_payload['affected_asset_profile'] = rating_asset
     if code == 'threats':
         prompt_payload['mandatory_candidate_asset_reference'] = (
             'The asset_reference value must equal one of the available Asset draft references '

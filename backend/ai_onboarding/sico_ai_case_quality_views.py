@@ -32,6 +32,13 @@ class PreviousDraft(serializers.Serializer):
     title = serializers.CharField(min_length=5, max_length=110)
     record_type = serializers.CharField(max_length=90)
     content = serializers.CharField(required=False, allow_blank=True, max_length=670)
+    # Risk rating (2026-12-03): an asset draft's classification and business purpose, the
+    # anchors of an A6 impact rating. Other fields are dropped; untrusted context only.
+    proposed_attributes = serializers.ListField(child=serializers.DictField(), required=False, max_length=4)
+
+    def validate_proposed_attributes(self, rows):
+        return [{'field': row['field'], 'proposed_value': str(row.get('proposed_value') or '')[:180]}
+                for row in rows if row.get('field') in ('information_classification', 'business_purpose')]
 
     def validate_draft_reference(self, value):
         if not DRAFT_REF.fullmatch(value):

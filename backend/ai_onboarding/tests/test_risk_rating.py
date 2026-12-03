@@ -30,6 +30,19 @@ P = ["1 - unlikely", "2 - rather unlikely", "3 - likely", "4 - very likely", "5 
 I = ["1 - minor", "2 - significant", "3 - serious", "4 - critical", "5 - catastrophic"]
 
 
+# The Nawras A4 draft of the production database, as the case page sends it (title, content and
+# only its classification and business purpose).
+ASSET_DRAFT = {
+    "draft_reference": "draft-04-03", "record_type": "Asset",
+    "title": "Asset: Production database — core data store",
+    "content": "The production database stores card payment transactions.",
+    "proposed_attributes": [
+        {"field": "business_purpose",
+         "proposed_value": "store and manage transactional card payment data for real-time processing"},
+        {"field": "information_classification", "proposed_value": "confidential, high sensitivity"}],
+}
+
+
 def raw_rating(**changes):
     raw = {
         "likelihood": P[3],
@@ -45,6 +58,20 @@ def raw_rating(**changes):
     }
     raw.update(changes)
     return raw
+
+
+class AssetContextTests(TestCase):
+    def test_page_context_keeps_only_classification_and_purpose_of_an_asset(self):
+        from ai_onboarding.sico_ai_case_quality_views import PreviousDraft
+
+        row = dict(ASSET_DRAFT, proposed_attributes=ASSET_DRAFT["proposed_attributes"] + [
+            {"field": "owner_role", "proposed_value": "DBA"}])
+        serializer = PreviousDraft(data=row)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual([a["field"] for a in serializer.validated_data["proposed_attributes"]],
+                         ["business_purpose", "information_classification"])
+        self.assertEqual(risk_rating.asset_profile(serializer.validated_data)["name"], "Production database")
+        self.assertIsNone(risk_rating.asset_profile({"title": ""}))
 
 
 def library_matrix():
@@ -135,7 +162,7 @@ class RatingGateTests(TestCase):
             selection.config.model, selection.config.timeout_seconds, selection.config.max_output_tokens = "q", 60, 1200
             result = quality.generate_quality_draft(
                 selection, organization="Nawras Pay", framework="ISO/IEC 27001:2022", objective=OBJECTIVE,
-                phase=5, draft_index=1, prior_drafts=[], case_context=[risk],
+                phase=5, draft_index=1, prior_drafts=[], case_context=[ASSET_DRAFT, risk],
                 planned_subject="Production database",
                 planned_quote="The three backend developers share one administrator account on the production database.",
                 parent_reference="draft-05-01", in_case_plan=True)
@@ -143,6 +170,14 @@ class RatingGateTests(TestCase):
             schema = kwargs["json_schema"]["properties"]["proposed_rating"]["properties"]
             self.assertEqual(schema["likelihood"]["enum"], [*P, "not_rated"])
             self.assertEqual(kwargs["user_payload"]["risk_rating_scale"]["matrix"], "5x5 ISO-27005")
+            # Step 1 (rubric): each label carries its GRC meaning; the affected asset is in the context.
+            scale = kwargs["user_payload"]["risk_rating_scale"]
+            self.assertEqual(scale["impact_labels"][3]["meaning"], risk_rating.IMPACT_RUBRIC[3])
+            self.assertEqual(scale["likelihood_labels"][3]["meaning"], risk_rating.LIKELIHOOD_RUBRIC[3])
+            self.assertEqual(kwargs["user_payload"]["affected_asset_profile"], {
+                "name": "Production database",
+                "information_classification": "confidential, high sensitivity",
+                "business_purpose": "store and manage transactional card payment data for real-time processing"})
             got = result["draft"]["proposed_rating"]
             if expected is None:
                 self.assertEqual(got["inherent"], "not_rated")
