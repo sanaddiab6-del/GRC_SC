@@ -507,7 +507,21 @@ def prepare_stage(request, engagement_id, drafts: list[dict], stage: str) -> dic
     result = execute_stage(request, engagement.pk, stage=stage, batch_key=BATCH_KEY, mode="dry_run",
                            payload=_with_mode(payload, "dry_run"))
     return {"stage": stage, "nothing_to_commit": False,
-            "prepared_digest": result["result"]["_sico_review"]["prepared_digest"], "result": result["result"]}
+            "prepared_digest": result["result"]["_sico_review"]["prepared_digest"], "result": result["result"],
+            "reviewer_notes": reviewer_notes(payload, stage)}
+
+
+def reviewer_notes(payload: dict, stage: str) -> list[str]:
+    """Notes shown to the reviewer with the dry-run; not part of the payload nor of its digest."""
+    if stage != "risk_scenarios":
+        return []
+    cells = []
+    for decision in payload.get("decisions") or []:
+        rating = (decision.get("payload") or {}).get("proposed_rating") or {}
+        cell = (rating.get("inherent_likelihood"), rating.get("inherent_impact"))
+        cells.append(cell if risk_rating.NOT_RATED not in cell and all(cell) else None)
+    note = risk_rating.differentiation_note(cells)
+    return [note] if note else []
 
 
 def commit_stage(request, engagement_id, drafts: list[dict], stage: str) -> dict:

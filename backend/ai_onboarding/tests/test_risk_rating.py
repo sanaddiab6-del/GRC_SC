@@ -248,7 +248,9 @@ def iso_matrix():
 
 
 @override_settings(SICO_ENGAGEMENT_COMMITS_ENABLED=True, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=STAGES)
-class RatedCommitTests(TestCase):
+class RatedCommitBase(TestCase):
+    """Test DB context with the ISO 27005 matrix and helpers (no tests of its own)."""
+
     @classmethod
     def setUpTestData(cls):
         from core.models import RiskAssessment
@@ -271,10 +273,10 @@ class RatedCommitTests(TestCase):
                                  objective=OBJECTIVE, framework_id=self.c.framework.id,
                                  compliance_assessment_id=self.c.assessment.id, risk_assessment_id=assessment.id)
 
-    def rate(self, drafts, ref, **changes):
+    def rate(self, drafts, ref, asset=DB_ASSET, **changes):
         risk = next(d for d in drafts if d["draft_reference"] == ref)
         risk["proposed_rating"] = risk_rating.validate_proposed_rating(
-            raw_rating(**changes), objective=OBJECTIVE, matrix=library_matrix(), asset=DB_ASSET)
+            raw_rating(**changes), objective=OBJECTIVE, matrix=library_matrix(), asset=asset)
         return risk
 
     def rated_drafts(self, **changes):
@@ -307,6 +309,9 @@ class RatedCommitTests(TestCase):
 
         return RiskScenario.objects.get(pk=adapter.committed_records(engagement or self.engagement)[ref])
 
+
+@override_settings(SICO_ENGAGEMENT_COMMITS_ENABLED=True, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=STAGES)
+class RatedCommitTests(RatedCommitBase):
     def test_valid_labels_are_scored_by_the_native_risk_scoring(self):
         from core.models import risk_scoring
 
@@ -420,3 +425,50 @@ class RatedCommitTests(TestCase):
         once = grc_state()
         self.assertTrue(adapter.commit_stage(self.request, self.engagement.id, drafts, "risk_scenarios")["replay"])
         self.assertEqual(grc_state(), once)
+
+
+class DifferentiationTests(TestCase):
+    """Step 3: a visible note when every rated risk of a case has the same inherent cell."""
+
+    def test_note_only_when_all_rated_risks_share_one_cell(self):
+        same = [(P[2], I[2]), (P[2], I[2]), None]
+        note = risk_rating.differentiation_note(same)
+        self.assertIn("all 2 rated risks", note)
+        self.assertIn("were not changed", note)
+        self.assertIsNone(risk_rating.differentiation_note([(P[2], I[2]), (P[3], I[2])]))
+        self.assertIsNone(risk_rating.differentiation_note([(P[2], I[2]), None]))
+        self.assertIsNone(risk_rating.differentiation_note([]))
+
+
+@override_settings(SICO_ENGAGEMENT_COMMITS_ENABLED=True, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=STAGES)
+class DifferentiationReviewTests(RatedCommitBase):
+    LOGS = dict(likelihood_objective_quote="Application logs are collected, but nobody reviews them",
+                likelihood_reason="Nobody reviews the logs, so misuse in the payment platform goes unnoticed.",
+                impact_objective_quote="some full card numbers may appear in the application logs",
+                impact_reason="If card numbers are in the logs, unnoticed misuse could expose card data.",
+                treatment_reason="A regular log review process would detect misuse earlier.")
+
+    def two_rated(self, logs_impact):
+        drafts = self.rated_drafts()
+        self.rate(drafts, "draft-06-03", asset=LOGS_ASSET, impact=logs_impact, target_impact=I[2], **self.LOGS)
+        for stage in ("assets", "applied_controls"):
+            prepared = adapter.prepare_stage(self.request, self.engagement.id, drafts, stage)
+            self.assertEqual(prepared["reviewer_notes"], [])
+            self.approve(self.engagement, stage, prepared["prepared_digest"])
+            adapter.commit_stage(self.request, self.engagement.id, drafts, stage)
+        return drafts, adapter.prepare_stage(self.request, self.engagement.id, drafts, "risk_scenarios")
+
+    def test_same_cell_shows_a_note_and_changes_nothing(self):
+        drafts, prepared = self.two_rated(I[3])
+        self.assertEqual(len(prepared["reviewer_notes"]), 1)
+        self.assertIn("all 2 rated risks", prepared["reviewer_notes"][0])
+        self.approve(self.engagement, "risk_scenarios", prepared["prepared_digest"])
+        adapter.commit_stage(self.request, self.engagement.id, drafts, "risk_scenarios")
+        for ref in ("draft-06-01", "draft-06-03"):
+            risk = self.risk(ref)
+            self.assertEqual((risk.inherent_proba, risk.inherent_impact), (3, 3), ref)
+            self.assertNotIn("Reviewer note", risk.description)
+
+    def test_different_cells_show_no_note(self):
+        _, prepared = self.two_rated(I[2])
+        self.assertEqual(prepared["reviewer_notes"], [])

@@ -55,3 +55,18 @@ A rating now has two separate fields, likelihood and impact. Each field is kept 
   - refuses a mitigate/transfer/avoid target equal to inherent (`proposed_target_not_lower`);
   - refuses an accept target that differs from inherent (`proposed_accept_changes_rating`).
 - **Prompt:** the rules now state these gates.
+
+### Step 3: Differentiation note
+
+- **When:** every rated risk of a case has the same inherent cell. "Rated" means both likelihood and impact were kept; the note needs at least 2 rated risks.
+- **What:** the reviewer gets a visible note: "Reviewer note: all N rated risks of this case have the same inherent rating (…). Check that each rating follows its own stated exposure and affected data before approving. The proposed values were not changed."
+- **Where:** `risk_rating.differentiation_note`, returned as `reviewer_notes` by the case adapter's `prepare_stage` for the risk_scenarios dry-run.
+  - The note is not part of the payload, the digest or the saved description.
+  - Nothing is rejected or changed.
+- **Limit:** the case page does not display ratings or this note yet (UI out of scope).
+
+### Tests (PostgreSQL test DB)
+
+- `test_risk_rating.py`: 24 tests.
+- With the 52 earlier tests: 76 passed.
+- All `ai_onboarding` tests: 509 passed. The one failure is a pre-existing guard that requires the database name `sico_integration_test`.

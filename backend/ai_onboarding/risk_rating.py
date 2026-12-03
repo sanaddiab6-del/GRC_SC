@@ -423,3 +423,22 @@ def rationale_text(rating: dict) -> str:
         parts.append(f"Proposed target after treatment (residual, proposed): likelihood "
                      f"{target['likelihood']['label']}, impact {target['impact']['label']}.")
     return " ".join(parts)
+
+
+def inherent_cell(rating: Any) -> tuple[str, str] | None:
+    """(likelihood label, impact label) of a rated proposal, else None."""
+    if not is_rated(rating):
+        return None
+    return rating["inherent"]["likelihood"]["label"], rating["inherent"]["impact"]["label"]
+
+
+def differentiation_note(cells: list[tuple[str, str] | None]) -> str | None:
+    """A note for the human reviewer when every rated risk of a case has the same inherent cell
+    (Nawras, 2026-12-03: all "3 - likely / 3 - serious"). It never rejects or changes a value."""
+    rated = [c for c in cells if c]
+    if len(rated) < 2 or len(set(rated)) > 1:
+        return None
+    likelihood, impact = rated[0]
+    return (f"Reviewer note: all {len(rated)} rated risks of this case have the same inherent rating "
+            f"(likelihood {likelihood}, impact {impact}). Check that each rating follows its own stated "
+            f"exposure and affected data before approving. The proposed values were not changed.")
