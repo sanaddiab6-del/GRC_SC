@@ -43,6 +43,7 @@ ASSET_DRAFT = {
         {"field": "business_purpose",
          "proposed_value": "store and manage transactional card payment data for real-time processing"},
         {"field": "information_classification", "proposed_value": "confidential, high sensitivity"}],
+    "planned_quote": "The three backend developers share one administrator account on the production database.",
 }
 
 
@@ -83,6 +84,16 @@ class AssetContextTests(TestCase):
                          ["business_purpose", "information_classification"])
         self.assertEqual(risk_rating.asset_profile(serializer.validated_data)["name"], "Production database")
         self.assertIsNone(risk_rating.asset_profile({"title": ""}))
+        self.assertEqual(serializer.validated_data["planned_quote"], ASSET_DRAFT["planned_quote"])
+
+    def test_impact_sentence_is_the_assets_verbatim_objective_sentence(self):
+        sentence = ASSET_DRAFT["planned_quote"]
+        self.assertEqual(risk_rating.asset_sentence(ASSET_DRAFT, OBJECTIVE), sentence)
+        # A sentence that is not in the objective is never sent; the A6 slot's quote is the fallback.
+        forged = dict(ASSET_DRAFT, planned_quote="Developers often abuse the production database account.")
+        self.assertEqual(risk_rating.asset_sentence(forged, OBJECTIVE), "")
+        self.assertEqual(risk_rating.asset_sentence(forged, OBJECTIVE, fallback=sentence), sentence)
+        self.assertEqual(risk_rating.asset_sentence(None, OBJECTIVE, fallback="not in the objective at all"), "")
 
 
 def library_matrix():
@@ -229,6 +240,13 @@ class RatingGateTests(TestCase):
                 "name": "Production database",
                 "information_classification": "confidential, high sensitivity",
                 "business_purpose": "store and manage transactional card payment data for real-time processing"})
+            # Impact source (fix 2026-12-03): the asset's own objective sentence; quotes only from the objective.
+            self.assertEqual(kwargs["user_payload"]["impact_preferred_objective_sentence"],
+                             ASSET_DRAFT["planned_quote"])
+            rules = " ".join(kwargs["user_payload"]["risk_rating_rules"])
+            self.assertIn("copy it ONLY from case_objective_for_rating_quotes", rules)
+            self.assertIn("quote this sentence for impact if it names the affected data", rules)
+            self.assertIn("impact is not_rated: that is correct", rules)
             got = result["draft"]["proposed_rating"]
             if expected is None:
                 self.assertEqual(got["inherent"], "not_rated")

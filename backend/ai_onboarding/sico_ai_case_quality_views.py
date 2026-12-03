@@ -35,6 +35,9 @@ class PreviousDraft(serializers.Serializer):
     # Risk rating (2026-12-03): an asset draft's classification and business purpose, the
     # anchors of an A6 impact rating. Other fields are dropped; untrusted context only.
     proposed_attributes = serializers.ListField(child=serializers.DictField(), required=False, max_length=4)
+    # The case plan's sentence for an asset draft (the preferred A6 impact source); the
+    # generator uses it only if it is really in the objective.
+    planned_quote = serializers.CharField(required=False, allow_blank=True, max_length=600)
 
     def validate_proposed_attributes(self, rows):
         return [{'field': row['field'], 'proposed_value': str(row.get('proposed_value') or '')[:180]}

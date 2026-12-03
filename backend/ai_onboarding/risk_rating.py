@@ -137,6 +137,17 @@ def asset_profile(asset_draft: Any) -> dict | None:
             "business_purpose": attrs.get("business_purpose", "")[:180]}
 
 
+def asset_sentence(asset_draft: Any, objective: str, fallback: str = "") -> str:
+    """The asset's own objective sentence, as the case plan quoted it for the A4 draft (its
+    planned_quote), else the fallback (the A6 slot's quote: the case plan gives an asset's chain
+    the same sentence). Only a sentence that is really in the objective is returned."""
+    for candidate in ((asset_draft or {}).get("planned_quote") if isinstance(asset_draft, dict) else "", fallback):
+        candidate = " ".join(str(candidate or "").split())
+        if candidate and quote_in_objective(candidate, objective):
+            return candidate[:QUOTE_MAX_CHARS]
+    return ""
+
+
 def wire_schema(matrix: dict) -> dict:
     """The proposed_rating object of the A6 model result (labels are enums of the matrix)."""
     likelihood = {"type": "string", "enum": [*labels(matrix, "probability"), NOT_RATED]}
@@ -162,8 +173,13 @@ PROMPT_RULES = (
     "the affected data or asset in affected_asset_profile (its classification and business purpose).",
     "likelihood_objective_quote: a sentence that states the exposure as a fact, never one that only "
     "supposes it (we think, may, not sure).",
-    "impact_objective_quote: words that name the affected asset or its data (see affected_asset_profile); "
-    "use a different sentence from the likelihood quote unless that sentence names the data.",
+    "impact_objective_quote: copy it ONLY from case_objective_for_rating_quotes, never from "
+    "affected_asset_profile or any other field. affected_asset_profile only says which data words the "
+    "impact quote must name.",
+    "impact_preferred_objective_sentence is the affected asset's own sentence of the objective: quote this "
+    "sentence for impact if it names the affected data. Otherwise quote another objective sentence that names "
+    "the affected data; use the likelihood sentence only if it names the data.",
+    "If no sentence of the objective names the affected data, impact is not_rated: that is correct.",
     "Never mention an incident, breach, loss, fine, amount, year or past event the objective does not state.",
     "proposed_treatment is a proposal only (mitigate, transfer, avoid or accept) with a reason; "
     "target_likelihood and target_impact are the expected rating after that treatment: for mitigate, "

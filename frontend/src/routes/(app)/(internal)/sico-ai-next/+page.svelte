@@ -553,11 +553,13 @@
                 };
                 const allowedActivities = new Set([slot.step, ...(dependencyMap[slot.step] ?? [])]);
                 // Risk rating (2026-12-03): an asset draft also sends its classification and business
-                // purpose, the anchors of the A6 impact rating. Nothing else of a draft's attributes.
+                // purpose (the anchors of the A6 impact rating) and its case-plan sentence.
                 const assetProfile = (r: any) => r.activity_number === 4 ? {
                     proposed_attributes: (r.draft.proposed_attributes ?? [])
                         .filter((a: any) => ['information_classification', 'business_purpose'].includes(a?.field))
-                        .map((a: any) => ({ field: a.field, proposed_value: String(a.proposed_value ?? '').slice(0, 180) }))
+                        .map((a: any) => ({ field: a.field, proposed_value: String(a.proposed_value ?? '').slice(0, 180) })),
+                    // The case plan's sentence for this asset: the preferred A6 impact source.
+                    planned_quote: String(r.planned?.quote ?? '').slice(0, 600)
                 } : {};
                 const previous = qualityDrafts.filter((r) => allowedActivities.has(r.activity_number) &&
                     r?.draft?.status === 'new_unsaved_ai_draft_pending_verification').slice(-45).map((r) => ({
