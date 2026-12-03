@@ -90,3 +90,27 @@ A rating now has two separate fields, likelihood and impact. Each field is kept 
   - The proposed targets are now lower than inherent.
 - **Outcome:** both impacts became `not_rated` (`quote_not_in_objective`). The model quoted the asset profile (its business purpose and classification), not the objective. As a result, inherent and target are `not_rated` for both drafts, and no differentiation note was raised (no rated risks).
 - **Next fix (awaiting approval):** tell the model that the impact quote must come from `case_objective_for_rating_quotes` and never from `affected_asset_profile`. The profile only says which data words the quote must name.
+
+### Fix: the impact quote comes only from the objective (commit 7e85557)
+
+- **Prompt:** `impact_objective_quote` is copied only from `case_objective_for_rating_quotes`. `affected_asset_profile` only says which data words the quote must name. If no objective sentence names the affected data, `not_rated` is correct.
+- **`impact_preferred_objective_sentence`:** the asset's own verbatim objective sentence. It is the case plan's quote for the A4 draft, sent by the page as `planned_quote`. The fallback is the A6 slot's quote: the case plan gives the whole chain the same sentence. The sentence is sent only if it is in the objective. Prompt: "quote this sentence for impact if it names the affected data".
+- **Unchanged:** the A5 `unstated_weakness_as_fact` gate (out of scope; chain cuts are a separate WP).
+- **Tests:** ai_onboarding 510 passed. The only failure is the pre-existing database-name guard.
+
+**Live Qwen, one Nawras run (drafts only):**
+- 21.8 minutes; 40 of 44 drafts accepted. The main DB is unchanged.
+- Gold replay: 28/28. Replaying the gate on the live raw ratings gives identical results (4/4).
+- A6 drafts: four were made. 06-05 was not made because its A5 parent failed (A5 gate untouched).
+
+| Draft | Likelihood (quote) | Impact proposed (quote) | Result | Treatment | Target |
+|---|---|---|---|---|---|
+| 06-01 Production database | 4 - very likely (shared admin account sentence) | 4 - critical (the same sentence) | impact `not_rated`: `impact_quote_is_the_likelihood_sentence` | mitigate | `not_rated` (proposed 3 / 3) |
+| 06-02 Internal systems | 4 - very likely ("Accounts of employees who left the company are still active in our internal systems.") | 3 - serious (the same sentence) | impact `not_rated`: `impact_quote_is_the_likelihood_sentence` | mitigate | `not_rated` (proposed 3 / 2) |
+| 06-03 Application logs | 4 - very likely ("Application logs are collected, but nobody reviews them.") | 3 - serious (the same sentence) | impact `not_rated`: `impact_quote_is_the_likelihood_sentence` | mitigate | `not_rated` (proposed 3 / 2) |
+| 06-04 Customer records | 4 - very likely (call-center sentence) | 4 - critical (call-center sentence: it names "customer records") | **rated**: inherent 4 - high | mitigate | 3 - likely / 3 - serious = 3 - medium |
+
+- **Reading:**
+  - The model now always quotes the asset sentence for impact.
+  - When that sentence names no data (06-01, 06-02, 06-03), the gate correctly makes impact `not_rated`. It did so even where another sentence names the data: for the production database, "processes card payments for online merchants".
+  - Only one risk is rated, so there is no differentiation note.
