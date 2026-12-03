@@ -19,6 +19,7 @@ from ai_onboarding.case_plan_service import name_in_text, stated_deficiencies, w
 from ai_onboarding.case_plan_gates import (REPAIRABLE_FAILURES, offending_sentences, planned_draft_failure,
                                            sentences, starts_with_reference, unknown_framework_references)
 from ai_onboarding.pre_assessment_topics import states_deficiency, weakness_type_from_quote
+from ai_onboarding import risk_rating
 
 # Prefix, required type-specific fields, concrete drafting instructions.
 CONTRACTS = {
@@ -639,6 +640,11 @@ def _subject_named(subject, text):
     return bool(stems & {w[:5] for w in words(text)})
 
 
+def _without_rating(schema):
+    return {**schema, 'required': [r for r in schema['required'] if r != 'proposed_rating'],
+            'properties': {k: v for k, v in schema['properties'].items() if k != 'proposed_rating'}}
+
+
 def generate_quality_draft(selection, *, organization,framework,objective,phase,draft_index,prior_drafts,case_context, authorized_requirements=(), chosen_requirement=None, rejection_feedback=(), focus_attempt=0,
                            planned_subject=None, planned_quote=None, parent_reference=None,
                            criterion_requirement=None, in_case_plan=False, stated_weaknesses=()):
@@ -703,6 +709,17 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
     sch = quality_wire_schema_for(code, allowed_related=ref_ids,
                                   candidate_assets=assets, candidate_controls=controls,
                                   selected_requirement_ref=chosen_requirement.get('reference') if reviewing else '')
+    # Risk engine (plan M06, 2026-12-03): an A6 draft proposes a rating on the selected matrix's own
+    # labels. The code gates it below; a failed gate makes it not_rated, never rejects the draft.
+    rating_matrix = None
+    if code == 'risk_scenarios':
+        try:
+            rating_matrix = risk_rating.selected_matrix()
+        except risk_rating.MatrixUnavailable:
+            rating_matrix = None
+    if rating_matrix:
+        sch['properties']['proposed_rating'] = risk_rating.wire_schema(rating_matrix)
+        sch['required'] = [*sch['required'], 'proposed_rating']
     previous = [{'draft_reference': d['draft_reference'], 'title': d['title']} for d in prior_drafts]
     ctx = [{'draft_reference': d['draft_reference'], 'record_type': d['record_type'], 'title': d['title']}
            for d in allowed_context]
@@ -746,6 +763,11 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         'output_rules': output_rules_for(code, sch),
         'no_database_writes': True,
     }
+    if rating_matrix:
+        prompt_payload['risk_rating_scale'] = risk_rating.prompt_scale(rating_matrix)
+        prompt_payload['risk_rating_rules'] = list(risk_rating.PROMPT_RULES)
+        # Quotes must be exact words of the objective, so the whole objective is shown for them.
+        prompt_payload['case_objective_for_rating_quotes'] = objective[:1500]
     if code == 'threats':
         prompt_payload['mandatory_candidate_asset_reference'] = (
             'The asset_reference value must equal one of the available Asset draft references '
@@ -802,11 +824,14 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
         user_payload=prompt_payload,
         json_schema=sch,
         timeout_seconds=min(240, selection.config.timeout_seconds),
-        max_output_tokens=min(1100, selection.config.max_output_tokens),
+        max_output_tokens=min(1200 if rating_matrix else 1100, selection.config.max_output_tokens),
         temperature=0.2,
         schema_name='sico_quality_draft_one_v2',
     )
-    Draft202012Validator(sch).validate(output)
+    # The rating is gated on its own (below): a bad or missing rating becomes not_rated and never
+    # rejects the draft, so the draft is validated without it and its gates never see it.
+    raw_rating = output.pop('proposed_rating', None) if rating_matrix and isinstance(output, dict) else None
+    Draft202012Validator(_without_rating(sch) if rating_matrix else sch).validate(output)
     # A field that reached its hard limit was cut mid-word by Ollama; keep only its
     # complete sentences. Done before the gates, which then check the shorter text.
     props = sch['properties']
@@ -951,6 +976,9 @@ def generate_quality_draft(selection, *, organization,framework,objective,phase,
       },
       'quality_contract_checked':True,'business_records_written':False,
     }
+    if rating_matrix:
+        result['draft']['proposed_rating'] = risk_rating.validate_proposed_rating(
+            raw_rating, objective=objective, matrix=rating_matrix)
     if planned:
         result['planned'] = {'subject': planned_subject or None, 'quote': planned_quote or None,
                              'parent_reference': parent_reference or None}

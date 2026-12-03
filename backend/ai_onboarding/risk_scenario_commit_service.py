@@ -97,6 +97,14 @@ class WritePlan:
     origin_description: str | None = None
     reviewed_fields: dict[str, Any] = field(default_factory=dict)
     full_field_preview: dict[str, Any] = field(default_factory=dict)
+    # Risk engine (2026-12-03): matrix positions of a reviewed AI proposed rating
+    # (inherent, residual = proposed target) and the proposed treatment strategy.
+    proposed_scalars: dict[str, Any] = field(default_factory=dict)
+
+
+# Treatments an approved commit may set from a proposal. "accept" is never set here: risk
+# acceptance has its own platform workflow, and no RiskAcceptance is ever created.
+PROPOSED_TREATMENTS_SET_ON_COMMIT = ("mitigate", "transfer", "avoid")
 
 
 class AiRiskScenarioCommitService:
@@ -426,6 +434,12 @@ class AiRiskScenarioCommitService:
                         full_field_preview=full_plan.preview() if full_plan else {},
                     ))
                     return
+            if payload.get("proposed_rating"):
+                self.warnings.append({
+                    "code": "proposed_rating_not_applied",
+                    "detail": "An existing risk scenario is reused unchanged; the proposed rating is not applied.",
+                    "field": f"{field_prefix}.payload.proposed_rating",
+                })
             self.warnings.append({
                 "code": "duplicate_reused",
                 "detail": (
@@ -465,9 +479,19 @@ class AiRiskScenarioCommitService:
         full_plan = self._validate_full_fields(
             field_prefix, reviewed_fields, folder, risk_assessment
         )
+        proposed_scalars = {}
+        if payload.get("proposed_rating"):
+            if reviewed_fields:
+                self._block(
+                    "proposed_rating_with_reviewed_fields",
+                    "A proposed rating cannot be combined with reviewer-entered risk fields.",
+                    f"{field_prefix}.payload.proposed_rating", temporary_id, "create",
+                )
+                return
+            proposed_scalars = self._proposed_scalars(field_prefix, payload["proposed_rating"], risk_assessment)
 
-        if not full_plan or not any(field in full_plan.scalars for field in (
-                "inherent_proba", "current_proba", "residual_proba")):
+        if "inherent_proba" not in proposed_scalars and (not full_plan or not any(
+                field in full_plan.scalars for field in ("inherent_proba", "current_proba", "residual_proba"))):
             self._warn_unrated_advisory_context(field_prefix)
 
         planned_names.add(label.lower())
@@ -484,12 +508,22 @@ class AiRiskScenarioCommitService:
                 proposed_vulnerability=proposed_vulnerability,
                 reviewed_fields=reviewed_fields,
                 full_field_preview=full_plan.preview() if full_plan else {},
+                proposed_scalars=proposed_scalars,
             )
         )
+        preview = full_plan.preview() if full_plan else {}
+        if proposed_scalars:
+            preview = {**preview, "proposed_rating": dict(proposed_scalars)}
         self.planned_actions.append(
             PlannedScenarioAction(
                 temporary_id, "create", "planned",
                 (
+                    "RiskScenario would be created with the reviewed AI proposed rating on the "
+                    "assessment's matrix (inherent; residual = proposed target); the platform "
+                    "calculates risk levels; current stays not rated; treatment stays open until "
+                    "this approved commit sets the proposed strategy. "
+                    if "inherent_proba" in proposed_scalars else ""
+                ) + (
                     "RiskScenario would be created with human-reviewed, evidence-confirmed "
                     "matrix values; the platform calculates risk levels. "
                     if full_plan and any(full_plan.scalars.get(k, -1) >= 0 for k in (
@@ -501,9 +535,63 @@ class AiRiskScenarioCommitService:
                 target_name=label,
                 related_threat_name=proposed_threat.name if proposed_threat else None,
                 related_vulnerability_name=proposed_vulnerability.name if proposed_vulnerability else None,
-                full_field_preview=full_plan.preview() if full_plan else {},
+                full_field_preview=preview,
             )
         )
+
+    def _proposed_scalars(self, prefix: str, rating: dict[str, Any], assessment: RiskAssessment) -> dict[str, Any]:
+        """Matrix positions for a reviewed proposed rating; anything not on the matrix stays unrated.
+
+        Never sets the current rating and never sets "accept". The levels are calculated by the
+        platform (RiskScenario.save -> risk_scoring) on the assessment's own matrix.
+        """
+        field_name = f"{prefix}.payload.proposed_rating"
+        matrix = assessment.risk_matrix
+        if (matrix.urn or "").lower() != (rating.get("matrix_urn") or "").lower():
+            self.warnings.append({"code": "proposed_rating_matrix_mismatch", "field": field_name,
+                                  "detail": "The proposal uses another risk matrix than the assessment; "
+                                            "the risk is saved unrated."})
+            return {}
+        definition = matrix.parse_json()
+
+        def position(axis: str, label: str) -> int | None:
+            names = [str(item.get("name")) for item in definition.get(axis, [])]
+            return names.index(label) if label in names else None
+
+        def pair(kind: str) -> tuple[int, int] | None:
+            labels = (rating.get(f"{kind}_likelihood"), rating.get(f"{kind}_impact"))
+            if all(label == "not_rated" for label in labels):
+                return None
+            p, i = position("probability", labels[0]), position("impact", labels[1])
+            try:
+                if p is not None and i is not None and definition["grid"][p][i] is not None:
+                    return p, i
+            except (IndexError, KeyError, TypeError):
+                pass
+            self.warnings.append({"code": "proposed_rating_label_not_in_matrix", "field": field_name,
+                                  "detail": f"The proposed {kind} rating is not on the assessment's matrix; "
+                                            "it stays not rated."})
+            return None
+
+        scalars: dict[str, Any] = {}
+        inherent = pair("inherent")
+        if inherent:
+            scalars["inherent_proba"], scalars["inherent_impact"] = inherent
+            target = pair("target")
+            if target and (target[0] > inherent[0] or target[1] > inherent[1]):
+                self.warnings.append({"code": "proposed_target_above_inherent", "field": field_name,
+                                      "detail": "A proposed target above the inherent rating is not saved."})
+                target = None
+            if target:
+                scalars["residual_proba"], scalars["residual_impact"] = target
+        strategy = rating.get("proposed_treatment")
+        if strategy in PROPOSED_TREATMENTS_SET_ON_COMMIT:
+            scalars["treatment"] = strategy
+        elif strategy == "accept":
+            self.warnings.append({"code": "proposed_acceptance_not_set", "field": field_name,
+                                  "detail": "Accept is a proposal only: the treatment stays open and no risk "
+                                            "acceptance is created; use the platform's acceptance workflow."})
+        return scalars
 
     # ---- resolution helpers ------------------------------------------------
 
@@ -951,6 +1039,12 @@ class AiRiskScenarioCommitService:
                 description=plan.description,
                 ref_id=RiskScenario.get_default_ref_id(plan.risk_assessment),
             )
+            if plan.proposed_scalars:
+                # The approved proposal: inherent and residual (proposed target) positions and
+                # the proposed strategy. save() scores them on the assessment's matrix.
+                for key, value in plan.proposed_scalars.items():
+                    setattr(instance, key, value)
+                instance.save()
             # The complete review uses the proper, separately selected relation
             # fields. Never sneak Step 8A legacy hints into a different category.
             if not plan.reviewed_fields:
@@ -1069,6 +1163,10 @@ def _build_description(payload: dict[str, Any]) -> str:
             f"Advisory pre-rating for human review (not a platform risk rating): "
             f"{advisory_rating}."
         )
+
+    proposed = (payload.get("proposed_rating") or {}).get("rationale") or ""
+    if proposed.strip():
+        lines.append(proposed.strip())
 
     next_steps = payload.get("recommended_next_steps") or []
     if next_steps:

@@ -100,6 +100,23 @@ class ReviewedRiskFieldsSerializer(StrictSerializer):
         return attrs
 
 
+PROPOSED_TREATMENT_CHOICES = ("mitigate", "transfer", "avoid", "accept", NOT_RATED)
+
+
+# Risk engine (plan M06, 2026-12-03): a SICO A6 draft's proposed rating, already gated by
+# ai_onboarding.risk_rating. Labels are the selected matrix's own names (or not_rated); the
+# service maps them to matrix positions of the assessment's matrix and drops any that do not
+# exist there. "accept" is a proposal only: it never sets the treatment nor a RiskAcceptance.
+class ProposedRatingSerializer(StrictSerializer):
+    matrix_urn = serializers.CharField(max_length=255)
+    inherent_likelihood = serializers.CharField(max_length=100)
+    inherent_impact = serializers.CharField(max_length=100)
+    target_likelihood = serializers.CharField(max_length=100)
+    target_impact = serializers.CharField(max_length=100)
+    proposed_treatment = serializers.ChoiceField(choices=PROPOSED_TREATMENT_CHOICES)
+    rationale = serializers.CharField(max_length=3000, allow_blank=True)
+
+
 class RiskScenarioPayloadSerializer(StrictSerializer):
     """The reviewed Step 8A risk scenario carried into the deterministic write.
 
@@ -110,6 +127,7 @@ class RiskScenarioPayloadSerializer(StrictSerializer):
 
     temporary_id = serializers.CharField(max_length=64)
     reviewed_fields = ReviewedRiskFieldsSerializer(required=False)
+    proposed_rating = ProposedRatingSerializer(required=False)
     title = serializers.CharField(max_length=500)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     asset_reference = serializers.CharField(

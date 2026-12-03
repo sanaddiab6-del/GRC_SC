@@ -11,7 +11,8 @@ Rules:
    provenance line only); ratings, priority and confidence are not invented;
  * a draft is committed only if it was accepted and every draft it links to is
    committable; otherwise it is skipped and reported;
- * safe states only: controls to_do, evidence draft, findings identified, risks unrated;
+ * safe states only: controls to_do, evidence draft, findings identified; a risk carries only
+   an A6 proposed rating that passes the risk_rating gates again here (else it stays unrated);
  * native ids are resolved from the committed receipts of the earlier stages, so a later
    stage can only link to records this case actually created;
  * the payload is rebuilt deterministically at commit time: if a draft or an upstream
@@ -27,6 +28,7 @@ import hashlib
 import json
 from typing import Any, Iterable
 
+from . import risk_rating
 from .engagement_rules import STAGES_BY_NAME, reviewed_payload_digest
 from .engagement_service import authorized_engagement, execute_stage
 from .models import EngagementExecution
@@ -274,6 +276,65 @@ def _applied_controls_payload(engagement, plan, drafts, native):
             "applied_control_decisions": decisions}
 
 
+def _assessment_matrix(engagement) -> dict | None:
+    """The engagement's risk matrix when it is the selected methodology, else None (unrated)."""
+    from core.models import RiskAssessment
+
+    assessment = (RiskAssessment.objects.select_related("risk_matrix").filter(pk=engagement.risk_assessment_id).first()
+                  if engagement.risk_assessment_id else None)
+    matrix = assessment.risk_matrix if assessment else None
+    if matrix is None or (matrix.urn or "").lower() != risk_rating.MATRIX_URN:
+        return None
+    definition = matrix.parse_json()
+    return {"urn": risk_rating.MATRIX_URN, "name": matrix.name,
+            **{k: definition[k] for k in ("probability", "impact", "risk", "grid") if k in definition}}
+
+
+def _as_raw(rating: dict) -> dict:
+    """A draft's cleaned proposal back in the model's shape, to run the same gates again."""
+    raw = {"proposed_treatment": risk_rating.NOT_RATED}
+    inherent = rating.get("inherent") if isinstance(rating, dict) else None
+    for name in ("likelihood", "impact"):
+        x = inherent.get(name) if isinstance(inherent, dict) else None
+        x = x if isinstance(x, dict) else {}
+        raw[name] = x.get("label", risk_rating.NOT_RATED)
+        raw[f"{name}_objective_quote"], raw[f"{name}_reason"] = x.get("quote", ""), x.get("reason", "")
+    treatment = rating.get("treatment") if isinstance(rating, dict) else None
+    if isinstance(treatment, dict):
+        raw["proposed_treatment"], raw["treatment_reason"] = treatment.get("strategy"), treatment.get("reason", "")
+    target = rating.get("target") if isinstance(rating, dict) else None
+    for name in ("likelihood", "impact"):
+        x = target.get(name) if isinstance(target, dict) else None
+        raw[f"target_{name}"] = x.get("label", risk_rating.NOT_RATED) if isinstance(x, dict) else risk_rating.NOT_RATED
+    return raw
+
+
+def proposed_rating_payload(engagement, risk: dict) -> dict | None:
+    """The writer's proposed_rating for an A6 draft, re-gated on the case objective and the
+    assessment's own matrix. None when nothing is rated (the risk is saved unrated)."""
+    if not isinstance(risk.get("proposed_rating"), dict):
+        return None
+    matrix = _assessment_matrix(engagement)
+    if matrix is None:
+        return None
+    rating = risk_rating.validate_proposed_rating(_as_raw(risk["proposed_rating"]),
+                                                  objective=engagement.objective or "", matrix=matrix)
+    if not risk_rating.is_rated(rating) and rating["treatment"] == risk_rating.NOT_RATED:
+        return None
+
+    def label(part, name):
+        return part[name]["label"] if isinstance(part, dict) else risk_rating.NOT_RATED
+
+    treatment = rating["treatment"]
+    return {"matrix_urn": matrix["urn"],
+            "inherent_likelihood": label(rating["inherent"], "likelihood"),
+            "inherent_impact": label(rating["inherent"], "impact"),
+            "target_likelihood": label(rating["target"], "likelihood"),
+            "target_impact": label(rating["target"], "impact"),
+            "proposed_treatment": treatment["strategy"] if isinstance(treatment, dict) else risk_rating.NOT_RATED,
+            "rationale": risk_rating.rationale_text(rating)}
+
+
 def _risk_scenarios_payload(engagement, plan, drafts, native):
     from core.models import AppliedControl
 
@@ -306,7 +367,9 @@ def _risk_scenarios_payload(engagement, plan, drafts, native):
                               "likelihood": "not_rated", "impact": "not_rated", "risk_level": "not_rated",
                               "recommended_next_steps": ([f"Proposed treatment (draft): {risk_attrs['treatment_option']}"]
                                                          if risk_attrs.get("treatment_option") else []),
-                              "confidence": None, "review_status": "pending_review"}})
+                              "confidence": None, "review_status": "pending_review",
+                              **({"proposed_rating": rated} if (rated := proposed_rating_payload(engagement, risk))
+                                 else {})}})
     return {"approved": True, "folder_reference": str(engagement.folder_id),
             "assessment_reference": str(engagement.risk_assessment_id), "decisions": decisions}
 
