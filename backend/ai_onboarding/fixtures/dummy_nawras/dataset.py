@@ -86,3 +86,9 @@ FILES = [
     ("laptop_encryption_report.csv", "Laptop encryption report (DUMMY)", "IT",
      "DUMMY. Disk encryption status of company laptops."),
 ]
+
+# Files that also belong to another department (extra department label, same native mechanism).
+# The supplier register holds the Egypt call center row, a Customer Service supplier.
+EXTRA_FILE_DEPARTMENTS = {
+    "supplier_register.xlsx": ("Customer Service",),
+}

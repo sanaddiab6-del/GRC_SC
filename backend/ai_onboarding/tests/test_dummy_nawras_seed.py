@@ -29,7 +29,7 @@ class DummyNawrasSeedTests(TestCase):
             outside = (RoleAssignment.objects.count(), UserGroup.objects.count(), Folder.objects.count())
             dry = self.run_cmd("seed_dummy_nawras", "--dry-run")
             self.assertIn("Would create: Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, "
-                          "Evidence (with file) 13", dry)
+                          "Evidence (with file) 13, Extra department label 1", dry)
             self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
             self.run_cmd("seed_dummy_nawras")
             again = self.run_cmd("seed_dummy_nawras")
@@ -46,7 +46,8 @@ class DummyNawrasSeedTests(TestCase):
             self.assertEqual(sum(1 for a in assets if not a.owner.exists()), 5)
             self.assertTrue(all("DUMMY" in a.name for a in assets))
             for evidence in Evidence.objects.filter(folder=domain):
-                self.assertEqual(evidence.filtering_labels.count(), 1)
+                expected = 2 if evidence.name.startswith("Supplier register") else 1  # + Customer Service
+                self.assertEqual(evidence.filtering_labels.count(), expected)
                 self.assertTrue(evidence.last_revision.attachment)
             self.assertEqual((RoleAssignment.objects.count(), UserGroup.objects.count()), outside[:2])
             self.assertIn("DRY RUN", self.run_cmd("delete_dummy_nawras", "--dry-run"))

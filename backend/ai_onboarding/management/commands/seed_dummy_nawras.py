@@ -70,8 +70,12 @@ class Command(BaseCommand):
             self.count("Entity", not exists(Entity, name=name))
         for _ref, name, *_ in ds.ASSETS:
             self.count("Asset", not exists(Asset, name=f"{name} (DUMMY)"))
-        for _f, name, *_ in ds.FILES:
+        for file_name, name, *_ in ds.FILES:
             self.count("Evidence (with file)", not exists(Evidence, name=name))
+            evidence = Evidence.objects.filter(folder=domain, name=name).first() if domain else None
+            for extra in ds.EXTRA_FILE_DEPARTMENTS.get(file_name, ()):
+                if evidence is None or not evidence.filtering_labels.filter(label=ds.dept_label(extra)).exists():
+                    self.count("Extra department label", True)
 
     # ---- seed -----------------------------------------------------------------------------------
 
@@ -130,6 +134,10 @@ class Command(BaseCommand):
                 defaults={"description": description, "status": Evidence.Status.IN_REVIEW})
             self.count("Evidence (with file)", made)
             evidence.filtering_labels.add(labels[dept])
+            for extra in ds.EXTRA_FILE_DEPARTMENTS.get(file_name, ()):
+                if not evidence.filtering_labels.filter(pk=labels[extra].pk).exists():
+                    evidence.filtering_labels.add(labels[extra])
+                    self.count("Extra department label", True)
             evidence.owner.add(actors[dept])
             if not evidence.revisions.exists():
                 with open(FILES_DIR / file_name, "rb") as handle:
