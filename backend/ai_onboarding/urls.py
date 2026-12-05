@@ -358,3 +358,9 @@ from .scope_sources_views import ScopeSourcesView
 urlpatterns += [
     path('workforce/scope-sources/', ScopeSourcesView.as_view(), name='sico-scope-sources'),
 ]
+
+# SICO data-driven case, step 1: "Understand the organization" (drafts only, no write).
+from .understand_views import UnderstandView
+urlpatterns += [
+    path('workforce/understand/', UnderstandView.as_view(), name='sico-understand'),
+]

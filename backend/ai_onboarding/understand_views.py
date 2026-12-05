@@ -1,0 +1,106 @@
+"""Step 1 endpoint: "Understand the organization" (drafts only; no write).
+
+action "inputs":  readable organizations with their departments, loaded frameworks, assessment types;
+action "context": the deterministic context the model would receive (size and contents);
+action "draft":   one draft (objective / profile / scope / asset) = at most one model call.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from django.http import Http404
+from jsonschema import ValidationError as JsonSchemaError
+from rest_framework import permissions, serializers, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from . import org_understanding as ou
+from . import scope_sources as ss
+from .llm_errors import AiProviderError
+
+TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
+
+
+class UnderstandInput(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["inputs", "context", "draft"])
+    domain_id = serializers.UUIDField(required=False, allow_null=True)
+    perimeter_id = serializers.UUIDField(required=False, allow_null=True)
+    framework_id = serializers.UUIDField(required=False, allow_null=True)
+    assessment_type = serializers.ChoiceField(choices=[*TYPE_LABELS, "custom"], required=False,
+                                              default="compliance_gap")
+    custom_type = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+    purpose = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+    kind = serializers.ChoiceField(choices=list(ou.DRAFT_KINDS), required=False)
+    asset_cite = serializers.RegexField(regex=re.compile(r"^A\d{1,3}$"), required=False)
+
+    def validate(self, attrs):
+        if attrs["action"] != "inputs":
+            if not attrs.get("domain_id") or not attrs.get("framework_id"):
+                raise serializers.ValidationError("Choose an organization and a framework.")
+            if attrs["assessment_type"] == "custom" and len(attrs.get("custom_type", "").strip()) < 3:
+                raise serializers.ValidationError({"custom_type": "Write the assessment type."})
+        if attrs["action"] == "draft":
+            if not attrs.get("kind"):
+                raise serializers.ValidationError({"kind": "Choose the draft."})
+            if attrs["kind"] == "asset" and not attrs.get("asset_cite"):
+                raise serializers.ValidationError({"asset_cite": "Choose the asset."})
+        return attrs
+
+
+def readable_frameworks(user) -> list[dict]:
+    from core.models import Framework
+    from iam.models import Folder, RoleAssignment
+
+    ids = set(map(str, RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), user, Framework)[0]))
+    return [{"id": str(f.pk), "name": f.name} for f in Framework.objects.order_by("name") if str(f.pk) in ids]
+
+
+class UnderstandView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    http_method_names = ["post", "options"]
+
+    def post(self, request, format=None):
+        form = UnderstandInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        values = form.validated_data
+        if values["action"] == "inputs":
+            return Response({"organizations": ss.organizations(request.user),
+                             "frameworks": readable_frameworks(request.user),
+                             "assessment_types": [{"id": k, "name": v} for k, v in ou.ASSESSMENT_TYPES]
+                             + [{"id": "custom", "name": "Write your own…"}]})
+        from .pre_assessment_views import readable_framework
+
+        framework = readable_framework(request.user, values["framework_id"])
+        if framework is None:
+            return Response({"detail": "The framework is not available to this user."}, status=status.HTTP_404_NOT_FOUND)
+        assessment_type = (values["custom_type"].strip() if values["assessment_type"] == "custom"
+                           else TYPE_LABELS[values["assessment_type"]])
+        try:
+            ctx = ou.build_context(request.user, domain_id=str(values["domain_id"]),
+                                   perimeter_id=str(values["perimeter_id"]) if values.get("perimeter_id") else None,
+                                   framework=framework, assessment_type=assessment_type, purpose=values["purpose"])
+        except ss.ScopeError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        size = len(json.dumps(ctx.view, ensure_ascii=False))
+        if values["action"] == "context":
+            return Response({"context": ctx.view, "context_chars": size, "approx_tokens": size // 4,
+                             "assets": [{"cite": a["cite"], "name": a["name"]} for a in ctx.assets],
+                             "citable_sources": len(ctx.citable), "business_records_written": False})
+        asset = None
+        if values["kind"] == "asset":
+            asset = next((a for a in ctx.assets if a["cite"] == values["asset_cite"]), None)
+            if asset is None:
+                raise Http404("Asset not in scope.")
+        from .pre_assessment_views import provider_selection
+
+        try:
+            draft = ou.generate_draft(provider_selection(), ctx, values["kind"], asset=asset)
+        except (AiProviderError, TimeoutError) as exc:
+            return Response({"detail": "The AI model did not answer; try again.",
+                             "failure_reason": getattr(exc, "error_code", "provider_timeout") or "provider_failure"},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except JsonSchemaError:
+            return Response({"detail": "The AI answer did not match the draft format.",
+                             "failure_reason": "invalid_schema"}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+        return Response({"draft": draft, "context_chars": size, "business_records_written": False})
