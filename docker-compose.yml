@@ -43,6 +43,9 @@ services:
       - LOCAL_AI_MODEL_DEFAULT=qwen3:4b-instruct
       - LOCAL_AI_TIMEOUT_SECONDS=180
       - GUNICORN_TIMEOUT=300
+      # SICO case "Review & save to SICO": approved saving of reviewed case drafts.
+      - SICO_ENGAGEMENT_COMMITS_ENABLED=True
+      - SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=assets,applied_controls,risk_scenarios,evidence_findings,remediation
     volumes:
       - ./db:/code/db
     healthcheck:

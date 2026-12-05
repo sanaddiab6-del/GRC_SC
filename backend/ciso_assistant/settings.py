@@ -525,6 +525,13 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 SQLITE_FILE = os.environ.get("SQLITE_FILE", BASE_DIR / "db/ciso-assistant.sqlite3")
 LIBRARIES_PATH = library_path = BASE_DIR / "library/libraries"
 
+# SICO AI engagement commits (approved writes of reviewed case drafts). Off unless the
+# environment turns them on; the allowlist names the stages that may commit.
+SICO_ENGAGEMENT_COMMITS_ENABLED = os.environ.get("SICO_ENGAGEMENT_COMMITS_ENABLED", "False") == "True"
+SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST = tuple(
+    s.strip() for s in os.environ.get("SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST", "").split(",") if s.strip()
+)
+
 if "POSTGRES_NAME" in os.environ:
     DATABASES = {
         "default": {

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.test import override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding.engagement_views import AiEngagementOperationView
@@ -16,6 +17,10 @@ from ai_onboarding.engagement_views import AiEngagementOperationView
 class SicoEngagementCommitLockTests(unittest.TestCase):
 
     def setUp(self):
+        # Fail-closed default: pinned off here, since docker-compose can turn the flag on.
+        flags_off = override_settings(SICO_ENGAGEMENT_COMMITS_ENABLED=False, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=())
+        flags_off.enable()
+        self.addCleanup(flags_off.disable)
         self.factory = APIRequestFactory()
         self.engagement_id = uuid4()
         self.user = SimpleNamespace(
