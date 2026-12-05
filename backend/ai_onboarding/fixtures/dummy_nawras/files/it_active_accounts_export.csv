@@ -1,0 +1,121 @@
+sAMAccountName,DisplayName,EmployeeID,Department,AccountStatus,LastLogonDate,Mail
+tdarwish,Tala Darwish,E1063,HR,Enabled,2026-11-25,tdarwish@nawraspay-dummy.example
+yrawashdeh,Yazan Rawashdeh,E1046,Finance,Enabled,2026-11-26,yrawashdeh@nawraspay-dummy.example
+kqasem,Khaled Qasem,E1088,Customer Service,Enabled,2026-11-30,kqasem@nawraspay-dummy.example
+odarwish,Omar Darwish,E1061,HR,Enabled,2026-11-30,odarwish@nawraspay-dummy.example
+rrawashdeh,Reem Rawashdeh,E1084,Customer Service,Enabled,2026-11-28,rrawashdeh@nawraspay-dummy.example
+ymansour,Yazan Mansour,E0908,Customer Service,Disabled,2026-07-23,ymansour@nawraspay-dummy.example
+nbarakat,Noor Barakat,E1095,Customer Service,Enabled,2026-11-30,nbarakat@nawraspay-dummy.example
+zsaleh,Zaid Saleh,E1021,IT,Enabled,2026-11-28,zsaleh@nawraspay-dummy.example
+hmajali,Hala Majali,E1022,IT,Enabled,2026-12-01,hmajali@nawraspay-dummy.example
+mmajali,Mais Majali,E1056,HR,Enabled,2026-11-28,mmajali@nawraspay-dummy.example
+bsmadi,Basel Smadi,E1100,Customer Service,Enabled,2026-11-29,bsmadi@nawraspay-dummy.example
+akhoury,Ahmad Khoury,E1018,IT,Enabled,2026-11-27,akhoury@nawraspay-dummy.example
+hsaleh,Hamza Saleh,E1028,IT,Enabled,2026-11-26,hsaleh@nawraspay-dummy.example
+jqasem,Jana Qasem,E1037,Finance,Enabled,2026-11-27,jqasem@nawraspay-dummy.example
+mrawashdeh,Majd Rawashdeh,E1013,IT,Enabled,2026-11-26,mrawashdeh@nawraspay-dummy.example
+arawashdeh,Anas Rawashdeh,E1045,Finance,Enabled,2026-11-27,arawashdeh@nawraspay-dummy.example
+shijazi,Saif Hijazi,E1055,Finance,Enabled,2026-11-30,shijazi@nawraspay-dummy.example
+rdarwish,Ruba Darwish,E1077,Customer Service,Enabled,2026-11-30,rdarwish@nawraspay-dummy.example
+fkhoury,Fadi Khoury,E0905,IT,Disabled,2026-05-03,fkhoury@nawraspay-dummy.example
+ftamimi,Fadi Tamimi,E1044,Finance,Enabled,2026-11-30,ftamimi@nawraspay-dummy.example
+ltamimi,Leen Tamimi,E1066,HR,Enabled,2026-11-30,ltamimi@nawraspay-dummy.example
+svc_reporting,Service account,,IT,Enabled,2026-11-30,
+ssmadi,Saif Smadi,E1087,Customer Service,Enabled,2026-11-26,ssmadi@nawraspay-dummy.example
+msmadi,Majd Smadi,E1020,IT,Enabled,2026-11-26,msmadi@nawraspay-dummy.example
+ahijazi,Anas Hijazi,E1099,Customer Service,Enabled,2026-12-01,ahijazi@nawraspay-dummy.example
+lzoubi,Leen Zoubi,E1093,Customer Service,Enabled,2026-11-28,lzoubi@nawraspay-dummy.example
+nhamdan,Noor Hamdan,E1004,IT,Enabled,2026-11-27,nhamdan@nawraspay-dummy.example
+hshami,Hamza Shami,E1024,IT,Enabled,2026-11-28,hshami@nawraspay-dummy.example
+ohijazi,Omar Hijazi,E1054,Finance,Enabled,2026-11-25,ohijazi@nawraspay-dummy.example
+ashami,Anas Shami,E1085,Customer Service,Enabled,2026-11-25,ashami@nawraspay-dummy.example
+smajali,Saif Majali,E1042,Finance,Enabled,2026-11-28,smajali@nawraspay-dummy.example
+hhaddad,Hamza Haddad,E1090,Customer Service,Enabled,2026-11-29,hhaddad@nawraspay-dummy.example
+smajali,Sara Majali,E1091,Customer Service,Enabled,2026-11-28,smajali@nawraspay-dummy.example
+ztamimi,Zaid Tamimi,E1039,Finance,Enabled,2026-11-25,ztamimi@nawraspay-dummy.example
+svc_gateway,Service account,,IT,Enabled,2026-11-30,
+snasser,Sara Nasser,E1074,Customer Service,Enabled,2026-11-27,snasser@nawraspay-dummy.example
+akhalil,Ahmad Khalil,E1089,Customer Service,Enabled,2026-11-28,akhalil@nawraspay-dummy.example
+ntamimi,Noor Tamimi,E1071,Customer Service,Enabled,2026-11-26,ntamimi@nawraspay-dummy.example
+rhijazi,Rania Hijazi,E1041,Finance,Enabled,2026-11-28,rhijazi@nawraspay-dummy.example
+mhamdan,Mais Hamdan,E0909,IT,Disabled,2026-08-19,mhamdan@nawraspay-dummy.example
+khijazi,Karim Hijazi,E1025,IT,Enabled,2026-11-30,khijazi@nawraspay-dummy.example
+mdarwish,Majd Darwish,E0910,Finance,Disabled,2026-09-15,mdarwish@nawraspay-dummy.example
+nkhalil,Noor Khalil,E1060,HR,Enabled,2026-11-27,nkhalil@nawraspay-dummy.example
+rmansour,Reem Mansour,E1031,Finance,Enabled,2026-11-29,rmansour@nawraspay-dummy.example
+ttamimi,Tala Tamimi,E1102,Customer Service,Enabled,2026-12-01,ttamimi@nawraspay-dummy.example
+jkhalil,Jana Khalil,E1007,IT,Enabled,2026-11-26,jkhalil@nawraspay-dummy.example
+rnasser,Reem Nasser,E1019,IT,Enabled,2026-11-29,rnasser@nawraspay-dummy.example
+mshami,Mais Shami,E1026,IT,Enabled,2026-12-01,mshami@nawraspay-dummy.example
+lodeh,Leen Odeh,E1103,Customer Service,Enabled,2026-11-28,lodeh@nawraspay-dummy.example
+znasser,Zaid Nasser,E1005,IT,Enabled,2026-11-29,znasser@nawraspay-dummy.example
+hbarakat,Hamza Barakat,E1016,IT,Enabled,2026-11-25,hbarakat@nawraspay-dummy.example
+oabbadi,Omar Abbadi,E1062,HR,Enabled,2026-11-30,oabbadi@nawraspay-dummy.example
+hrawashdeh,Hala Rawashdeh,E1034,Finance,Enabled,2026-11-29,hrawashdeh@nawraspay-dummy.example
+akhalil,Anas Khalil,E1015,IT,Enabled,2026-11-27,akhalil@nawraspay-dummy.example
+kkhoury,Khaled Khoury,E1079,Customer Service,Enabled,2026-12-01,kkhoury@nawraspay-dummy.example
+sabbadi,Saif Abbadi,E1065,HR,Enabled,2026-11-26,sabbadi@nawraspay-dummy.example
+mkhoury,Mais Khoury,E1029,IT,Enabled,2026-12-01,mkhoury@nawraspay-dummy.example
+nshami,Noor Shami,E1069,HR,Enabled,2026-11-30,nshami@nawraspay-dummy.example
+ysaleh,Yazan Saleh,E1002,IT,Enabled,2026-11-28,ysaleh@nawraspay-dummy.example
+lrawashdeh,Lina Rawashdeh,E1064,HR,Enabled,2026-11-27,lrawashdeh@nawraspay-dummy.example
+jabbadi,Jana Abbadi,E1011,IT,Enabled,2026-11-25,jabbadi@nawraspay-dummy.example
+ldarwish,Leen Darwish,E1104,Customer Service,Enabled,2026-11-30,ldarwish@nawraspay-dummy.example
+jsaleh,Jana Saleh,E1059,HR,Enabled,2026-11-25,jsaleh@nawraspay-dummy.example
+tnasser,Tala Nasser,E1067,HR,Enabled,2026-11-29,tnasser@nawraspay-dummy.example
+oqasem,Omar Qasem,E1003,IT,Enabled,2026-11-30,oqasem@nawraspay-dummy.example
+nkhoury,Noor Khoury,E1047,Finance,Enabled,2026-11-27,nkhoury@nawraspay-dummy.example
+bhijazi,Basel Hijazi,E1094,Customer Service,Enabled,2026-11-25,bhijazi@nawraspay-dummy.example
+mfaouri,Mais Faouri,E1053,Finance,Enabled,2026-11-30,mfaouri@nawraspay-dummy.example
+amajali,Anas Majali,E1057,HR,Enabled,2026-11-26,amajali@nawraspay-dummy.example
+jhamdan,Jana Hamdan,E0907,HR,Enabled,2026-08-01,jhamdan@nawraspay-dummy.example
+bzoubi,Basel Zoubi,E1086,Customer Service,Enabled,2026-11-25,bzoubi@nawraspay-dummy.example
+lmansour,Lina Mansour,E1035,Finance,Enabled,2026-12-01,lmansour@nawraspay-dummy.example
+kmansour,Khaled Mansour,E1001,IT,Enabled,2026-12-01,kmansour@nawraspay-dummy.example
+lhijazi,Leen Hijazi,E1010,IT,Enabled,2026-11-29,lhijazi@nawraspay-dummy.example
+hsaleh,Hala Saleh,E1008,IT,Enabled,2026-11-25,hsaleh@nawraspay-dummy.example
+khijazi,Khaled Hijazi,E1105,Customer Service,Enabled,2026-11-30,khijazi@nawraspay-dummy.example
+kabbadi,Khaled Abbadi,E1033,Finance,Enabled,2026-11-25,kabbadi@nawraspay-dummy.example
+zkhalil,Zaid Khalil,E1036,Finance,Enabled,2026-11-25,zkhalil@nawraspay-dummy.example
+yhijazi,Yazan Hijazi,E1040,Finance,Enabled,2026-11-27,yhijazi@nawraspay-dummy.example
+hdarwish,Hamza Darwish,E1076,Customer Service,Enabled,2026-11-28,hdarwish@nawraspay-dummy.example
+mmajali,Majd Majali,E1101,Customer Service,Enabled,2026-11-25,mmajali@nawraspay-dummy.example
+kshami,Karim Shami,E1030,IT,Enabled,2026-11-29,kshami@nawraspay-dummy.example
+fsmadi,Fadi Smadi,E0901,IT,Disabled,2026-01-15,fsmadi@nawraspay-dummy.example
+jodeh,Jana Odeh,E1049,Finance,Enabled,2026-11-26,jodeh@nawraspay-dummy.example
+zkhoury,Zaid Khoury,E0906,Finance,Disabled,2026-05-30,zkhoury@nawraspay-dummy.example
+lfaouri,Leen Faouri,E1032,Finance,Enabled,2026-11-26,lfaouri@nawraspay-dummy.example
+lrawashdeh,Leen Rawashdeh,E1017,IT,Enabled,2026-11-27,lrawashdeh@nawraspay-dummy.example
+fmajali,Fadi Majali,E1082,Customer Service,Enabled,2026-11-25,fmajali@nawraspay-dummy.example
+hfaouri,Hamza Faouri,E1038,Finance,Enabled,2026-11-28,hfaouri@nawraspay-dummy.example
+dhamdan,Dana Hamdan,E1096,Customer Service,Enabled,2026-12-01,dhamdan@nawraspay-dummy.example
+fhaddad,Fadi Haddad,E1075,Customer Service,Enabled,2026-11-26,fhaddad@nawraspay-dummy.example
+rkhalil,Rania Khalil,E1097,Customer Service,Enabled,2026-11-28,rkhalil@nawraspay-dummy.example
+bmansour,Basel Mansour,E1043,Finance,Enabled,2026-11-27,bmansour@nawraspay-dummy.example
+aodeh,Ahmad Odeh,E1051,Finance,Enabled,2026-11-26,aodeh@nawraspay-dummy.example
+jtamimi,Jana Tamimi,E0902,Finance,Disabled,2026-02-11,jtamimi@nawraspay-dummy.example
+svc_backup,Service account,,IT,Enabled,2026-11-30,
+oodeh,Omar Odeh,E1080,Customer Service,Enabled,2026-11-30,oodeh@nawraspay-dummy.example
+rzoubi,Ruba Zoubi,E1081,Customer Service,Enabled,2026-11-26,rzoubi@nawraspay-dummy.example
+btamimi,Basel Tamimi,E0912,Customer Service,Disabled,2026-11-08,btamimi@nawraspay-dummy.example
+akhoury,Anas Khoury,E1083,Customer Service,Enabled,2026-11-29,akhoury@nawraspay-dummy.example
+sdarwish,Sara Darwish,E1072,Customer Service,Enabled,2026-11-27,sdarwish@nawraspay-dummy.example
+omansour,Omar Mansour,E1073,Customer Service,Enabled,2026-12-01,omansour@nawraspay-dummy.example
+dodeh,Dana Odeh,E1027,IT,Enabled,2026-11-30,dodeh@nawraspay-dummy.example
+lsmadi,Leen Smadi,E1009,IT,Enabled,2026-11-25,lsmadi@nawraspay-dummy.example
+mbarakat,Mais Barakat,E1070,HR,Enabled,2026-11-26,mbarakat@nawraspay-dummy.example
+bsaleh,Basel Saleh,E1006,IT,Enabled,2026-11-30,bsaleh@nawraspay-dummy.example
+lkhalil,Leen Khalil,E1092,Customer Service,Enabled,2026-11-30,lkhalil@nawraspay-dummy.example
+rkhoury,Ruba Khoury,E1012,IT,Enabled,2026-11-25,rkhoury@nawraspay-dummy.example
+zhamdan,Zaid Hamdan,E1058,HR,Enabled,2026-11-29,zhamdan@nawraspay-dummy.example
+rmajali,Rania Majali,E1050,Finance,Enabled,2026-11-26,rmajali@nawraspay-dummy.example
+rabbadi,Rania Abbadi,E1098,Customer Service,Enabled,2026-11-26,rabbadi@nawraspay-dummy.example
+rhamdan,Rania Hamdan,E1023,IT,Enabled,2026-11-28,rhamdan@nawraspay-dummy.example
+rsaleh,Rania Saleh,E1048,Finance,Enabled,2026-11-30,rsaleh@nawraspay-dummy.example
+rodeh,Reem Odeh,E1068,HR,Enabled,2026-12-01,rodeh@nawraspay-dummy.example
+sshami,Sara Shami,E1078,Customer Service,Enabled,2026-11-25,sshami@nawraspay-dummy.example
+jfaouri,Jana Faouri,E1014,IT,Enabled,2026-11-30,jfaouri@nawraspay-dummy.example
+jhaddad,Jana Haddad,E0904,Customer Service,Disabled,2026-04-06,jhaddad@nawraspay-dummy.example
+zabbadi,Zaid Abbadi,E0911,HR,Enabled,2026-11-16,zabbadi@nawraspay-dummy.example
+rqasem,Reem Qasem,E1052,Finance,Enabled,2026-11-30,rqasem@nawraspay-dummy.example
+sshami,Saif Shami,E0903,HR,Enabled,2026-04-21,sshami@nawraspay-dummy.example

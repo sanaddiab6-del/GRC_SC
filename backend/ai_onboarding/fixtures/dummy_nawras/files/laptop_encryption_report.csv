@@ -1,0 +1,96 @@
+device,user,department,os,encryption_method,encryption_status,compliance,last_check_in
+NP-LT-001,Khaled Mansour,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-002,Yazan Saleh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-003,Omar Qasem,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-004,Noor Hamdan,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-005,Zaid Nasser,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-006,Basel Saleh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-007,Jana Khalil,IT,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-008,Hala Saleh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-009,Leen Smadi,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-010,Leen Hijazi,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-011,Jana Abbadi,IT,macOS 15,FileVault,Encrypted,Compliant,2026-11-30
+NP-LT-012,Ruba Khoury,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-013,Majd Rawashdeh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-014,Jana Faouri,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-015,Anas Khalil,IT,macOS 15,FileVault,Encrypted,Compliant,2026-12-01
+NP-LT-016,Hamza Barakat,IT,macOS 15,FileVault,Encrypted,Compliant,2026-12-01
+NP-LT-017,Leen Rawashdeh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-018,Ahmad Khoury,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-019,Reem Nasser,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-020,Majd Smadi,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-021,Zaid Saleh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-022,Hala Majali,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-023,Rania Hamdan,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-024,Hamza Shami,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-025,Karim Hijazi,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-026,Mais Shami,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-027,Dana Odeh,IT,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-028,Hamza Saleh,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-029,Mais Khoury,IT,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-030,Karim Shami,IT,macOS 15,FileVault,Encrypted,Compliant,2026-11-30
+NP-LT-031,Reem Mansour,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-032,Leen Faouri,Finance,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-033,Khaled Abbadi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-034,Hala Rawashdeh,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-035,Lina Mansour,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-036,Zaid Khalil,Finance,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-037,Jana Qasem,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-038,Hamza Faouri,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-039,Zaid Tamimi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-040,Yazan Hijazi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-041,Rania Hijazi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-042,Saif Majali,Finance,macOS 15,FileVault,Encrypted,Compliant,2026-12-01
+NP-LT-043,Basel Mansour,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-044,Fadi Tamimi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-045,Anas Rawashdeh,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-046,Yazan Rawashdeh,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-047,Noor Khoury,Finance,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-048,Rania Saleh,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-049,Jana Odeh,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-050,Rania Majali,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-051,Ahmad Odeh,Finance,macOS 15,FileVault,Encrypted,Compliant,2026-11-30
+NP-LT-052,Reem Qasem,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-053,Mais Faouri,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-054,Omar Hijazi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-055,Saif Hijazi,Finance,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-056,Mais Majali,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-057,Anas Majali,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-058,Zaid Hamdan,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-059,Jana Saleh,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-060,Noor Khalil,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-061,Omar Darwish,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-30
+NP-LT-062,Omar Abbadi,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-063,Tala Darwish,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-064,Lina Rawashdeh,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-065,Saif Abbadi,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-066,Leen Tamimi,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-067,Tala Nasser,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-068,Reem Odeh,HR,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-069,Noor Shami,HR,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-070,Mais Barakat,HR,macOS 15,FileVault,Encrypted,Compliant,2026-12-01
+NP-LT-071,Noor Tamimi,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-072,Sara Darwish,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-29
+NP-LT-073,Omar Mansour,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-074,Sara Nasser,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-075,Fadi Haddad,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-076,Hamza Darwish,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-077,Ruba Darwish,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-078,Sara Shami,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-079,Khaled Khoury,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-080,Omar Odeh,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-081,Ruba Zoubi,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-082,Fadi Majali,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-083,Anas Khoury,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-12-01
+NP-LT-084,Reem Rawashdeh,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-085,Anas Shami,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-29
+NP-LT-086,Basel Zoubi,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-087,Saif Smadi,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-088,Khaled Qasem,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-12-01
+NP-LT-089,Ahmad Khalil,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-090,Hamza Haddad,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-091,Sara Majali,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-092,Leen Khalil,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-28
+NP-LT-093,Leen Zoubi,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-28
+NP-LT-094,Basel Hijazi,Customer Service,Windows 11,BitLocker,Encrypted,Compliant,2026-11-30
+NP-LT-095,Noor Barakat,Customer Service,macOS 15,FileVault,Encrypted,Compliant,2026-11-29

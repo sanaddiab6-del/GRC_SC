@@ -1,0 +1,15 @@
+user,arn,user_creation_time,password_enabled,password_last_used,mfa_active,access_key_1_active
+rmansour,arn:aws:iam::000000000000:user/rmansour,2025-03-01T08:00:00Z,true,2026-11-26,true,false
+mmansour,arn:aws:iam::000000000000:user/mmansour,2025-03-01T08:00:00Z,true,2026-11-21,true,false
+fhamdan,arn:aws:iam::000000000000:user/fhamdan,2025-03-01T08:00:00Z,true,2026-11-28,true,false
+nfaouri,arn:aws:iam::000000000000:user/nfaouri,2025-03-01T08:00:00Z,true,2026-11-23,true,false
+ltamimi,arn:aws:iam::000000000000:user/ltamimi,2025-03-01T08:00:00Z,true,2026-11-13,true,false
+fodeh,arn:aws:iam::000000000000:user/fodeh,2025-03-01T08:00:00Z,true,2026-11-17,true,false
+bhamdan,arn:aws:iam::000000000000:user/bhamdan,2025-03-01T08:00:00Z,true,2026-11-13,true,false
+rkhalil,arn:aws:iam::000000000000:user/rkhalil,2025-03-01T08:00:00Z,true,2026-11-19,true,false
+rbarakat,arn:aws:iam::000000000000:user/rbarakat,2025-03-01T08:00:00Z,true,2026-11-24,true,false
+ysmadi,arn:aws:iam::000000000000:user/ysmadi,2025-03-01T08:00:00Z,true,2026-11-13,true,false
+nabbadi,arn:aws:iam::000000000000:user/nabbadi,2025-03-01T08:00:00Z,true,2026-11-24,true,false
+rfaouri,arn:aws:iam::000000000000:user/rfaouri,2025-03-01T08:00:00Z,true,2026-11-15,true,false
+jdarwish,arn:aws:iam::000000000000:user/jdarwish,2025-03-01T08:00:00Z,true,2026-11-24,true,false
+tsaleh,arn:aws:iam::000000000000:user/tsaleh,2025-03-01T08:00:00Z,true,2026-11-14,true,false
