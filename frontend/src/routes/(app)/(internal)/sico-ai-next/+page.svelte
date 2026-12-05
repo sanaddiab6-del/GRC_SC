@@ -1627,7 +1627,7 @@
                                 <div class={`cs-stage cs-${stage.state}`}>
                                     <div class="cs-stage-head">
                                         <strong>{stage.label}</strong>
-                                        <span class="cs-state">{stage.state === 'saved' ? 'Saved' : stage.state === 'pending' ? 'Not saved yet' : 'Nothing to save'}</span>
+                                        <span class="cs-state">{stage.state === 'saved' ? 'Saved' : stage.state === 'pending' ? (stage.saved_count ? `${stage.unsaved_count} new — not saved yet` : 'Not saved yet') : 'Nothing to save'}</span>
                                         <span class="cs-count">{stage.will_save.length} to save · {stage.skipped.length} skipped</span>
                                     </div>
                                     {#if stage.will_save.length}
@@ -1636,7 +1636,8 @@
                                                 <li>
                                                     <span class="cs-ref">{item.draft_reference}</span>
                                                     <span class="cs-title">{item.title}</span>
-                                                    {#if item.native}<a class="cs-link" href={item.native.url}>Open {item.native.kind}</a>{/if}
+                                                    {#if item.saved && item.native}<a class="cs-link" href={item.native.url}>Open {item.native.kind}</a>{/if}
+                                                    {#if !item.saved && stage.saved_count}<span class="cs-new">Not saved yet</span>{/if}
                                                     {#if item.note}<span class="cs-note">{item.note}</span>{/if}
                                                     {#if item.rating}
                                                         <dl class="cs-rating">
@@ -1688,7 +1689,7 @@
                             </div>
                         {:else if savePlan.next_stage}
                             <button type="button" class="pa-result-open cs-action" disabled={saveBusy} onclick={previewCaseSaveStage}>
-                                {saveBusy ? 'Preparing…' : `Preview ${stageLabel(savePlan.next_stage)}`}
+                                {saveBusy ? 'Preparing…' : `Preview ${savePlan.stages.find((s: Record<string, any>) => s.stage === savePlan?.next_stage)?.saved_count ? 'new ' : ''}${stageLabel(savePlan.next_stage)}${savePlan.stages.find((s: Record<string, any>) => s.stage === savePlan?.next_stage)?.saved_count ? ' drafts' : ''}`}
                             </button>
                         {:else}
                             <p class="pa-result-note">Every stage with drafts to save is saved.</p>
@@ -1839,6 +1840,7 @@
     .cs-items li { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; font-size:13px; color:#dbe8f2; }
     .cs-ref { font-family:monospace; font-size:12px; color:#9eb4c9; }
     .cs-link { color:#73e2c9; font-size:12px; font-weight:700; }
+    .cs-new { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid #b58e44; color:#f3deaf; background:#342c1b; }
     .cs-note { flex-basis:100%; font-size:12px; color:#9eb4c9; }
     .cs-rating { flex-basis:100%; margin:4px 0 0; display:grid; grid-template-columns:repeat(6,auto minmax(0,1fr)); gap:4px 8px; font-size:12px; }
     .cs-rating dt { color:#9eb4c9; }
