@@ -492,7 +492,7 @@
                 ? `Previous request: ${attemptHistory[attemptHistory.length - 1].outcome} after ${attemptHistory[attemptHistory.length - 1].elapsed_seconds}s.` : '';
             draftedCaseScope = qualityScopeKey();
             draftedCaseStages = [];
-            draftedCaseNotice = `Loaded ${items.length} unsaved drafts. Imported records require review.`;
+            draftedCaseNotice = `Loaded ${items.length} drafts, not saved yet. Imported drafts require review before saving.`;
             draftedCaseError = '';
             saveLocalDraftCheckpoint();
         } catch (error) { draftedCaseError = error instanceof Error ? error.message : 'Checkpoint could not be loaded.'; }
@@ -663,7 +663,7 @@
                     recordDraftAttempt(slot.step, slot.index, elapsed, 'accepted', 'Draft validated');
                     technicalFailures[key] = 0;
                     qualityDrafts = [...qualityDrafts, item];
-                    draftedCaseNotice = `Generated ${qualityDrafts.filter(r => r.provenance === 'qwen_quality_single_authenticated_v7').length} new quality-checked drafts. Last request: ${elapsed}s. Source: ${authorizedSourceRows.length} authorized requirements. No records saved.`;
+                    draftedCaseNotice = `Generated ${qualityDrafts.filter(r => r.provenance === 'qwen_quality_single_authenticated_v7').length} new quality-checked drafts. Last request: ${elapsed}s. Source: ${authorizedSourceRows.length} authorized requirements. Not saved yet: review, then save from “Review & save to SICO”.`;
                     saveLocalDraftCheckpoint();
                 } catch (error) {
                     const elapsed = Math.round((Date.now() - started) / 1000);
@@ -1522,7 +1522,7 @@
                 <h2>Build a GRC case</h2>
                 <span class="status-pill">One workflow · Your existing SICO GRC library</span>
             </div>
-            <p class="report-intro">Enter three details to generate structured GRC case drafts across SICO’s 16 activities, including proposed assets, risks, controls, policies, evidence requests, tasks and reports. Drafts remain unsaved and do not establish compliance.</p>
+            <p class="report-intro">Enter three details to generate structured GRC case drafts across SICO’s 16 activities, including proposed assets, risks, controls, policies, evidence requests, tasks and reports. Nothing is saved while drafts are generated; after review, accepted drafts can be saved to SICO from “Review &amp; save to SICO”. Drafts do not establish compliance.</p>
             <form class="workflow-form" onsubmit={(event) => { event.preventDefault(); void generateNewCaseDrafts(true); }}>
                 <label>1. Organization
                     <input name="organization_name" bind:value={organization} disabled={draftedCaseBusy} required minlength="2" maxlength="150" placeholder="Organization name (new or existing)" />
@@ -1750,7 +1750,7 @@
                 <div class="framework-coverage" aria-label="New SICO GRC case draft results">
                     <div class="framework-coverage-title">
                         <h3>Generated GRC case drafts — {qualityDrafts.filter(r => r.provenance === 'qwen_quality_single_authenticated_v7').length} new AI-generated drafts</h3>
-                        <span class="footnote">No records saved · No compliance verdict</span>
+                        <span class="footnote">Saved only after your review · No compliance verdict</span>
                     </div>
                     <p class="source-note">{frameworkSourceSummary || 'Framework catalog not loaded yet.'}</p>
                     <p class="footnote">Framework, assessment charter and business scope are inputs to confirm, not model-generated assessment results.</p>

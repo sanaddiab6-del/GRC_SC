@@ -1182,11 +1182,14 @@ def _build_description(payload: dict[str, Any]) -> str:
     if next_steps:
         lines.append("Recommended next steps: " + "; ".join(next_steps))
 
-    lines.append(
+    # A SICO case draft brings its own closing line (2026-12-05); other callers keep the
+    # legacy Step 8A sentence, which their later relationship backfill relies on.
+    closing = (payload.get("closing_note") or "").strip()
+    lines.append(closing or (
         "Recorded from the AI onboarding Step 8A advisory suggestion after human review. "
         "Only reviewer-selected values were saved through platform fields. "
         "No risk acceptance or closure was performed."
-    )
+    ))
     return "\n\n".join(lines)
 
 

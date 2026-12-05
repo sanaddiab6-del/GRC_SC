@@ -391,6 +391,7 @@ def _risk_scenarios_payload(engagement, plan, drafts, native):
                               "recommended_next_steps": ([f"Proposed treatment (draft): {risk_attrs['treatment_option']}"]
                                                          if risk_attrs.get("treatment_option") else []),
                               "confidence": None, "review_status": "pending_review",
+                              "closing_note": "No risk acceptance or closure was performed.",
                               **({"proposed_rating": rated} if (rated := proposed_rating_payload(engagement, risk, plan["by_ref"]))
                                  else {})}})
     return {"approved": True, "folder_reference": str(engagement.folder_id),

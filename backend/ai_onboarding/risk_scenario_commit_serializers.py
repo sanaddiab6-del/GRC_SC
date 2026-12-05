@@ -128,6 +128,8 @@ class RiskScenarioPayloadSerializer(StrictSerializer):
     temporary_id = serializers.CharField(max_length=64)
     reviewed_fields = ReviewedRiskFieldsSerializer(required=False)
     proposed_rating = ProposedRatingSerializer(required=False)
+    # SICO case drafts (2026-12-05): its own closing line instead of the legacy Step 8A sentence.
+    closing_note = serializers.CharField(required=False, allow_blank=False, max_length=500)
     title = serializers.CharField(max_length=500)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     asset_reference = serializers.CharField(

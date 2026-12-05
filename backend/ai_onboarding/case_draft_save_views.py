@@ -50,6 +50,8 @@ NATIVE = {
     11: ("Finding", "/findings/"),
     12: ("Applied control (remediation)", "/applied-controls/"),
 }
+RATINGS_OFF_MATRIX = ("The selected risk assessment does not use the 5x5 ISO-27005 matrix: the proposed "
+                      "ratings are not saved and the risks are saved not rated.")
 COMMITS_OFF = ("Saving to SICO is turned off on this platform (SICO_ENGAGEMENT_COMMITS_ENABLED). "
                "The preview stays available; nothing was saved.")
 
@@ -337,9 +339,15 @@ class CaseDraftSaveReviewView(APIView):
             return Response({**plan, "preview": None})
         prepared = adapter.prepare_stage(request, engagement.pk, _drafts(values), stage)
         result = prepared.get("result") or {}
+        warnings = _issues(result, "warnings")
+        if stage == "risk_scenarios":
+            # The writer's generic "ratings are not saved" warning is true only off 5x5 ISO-27005.
+            warnings = [w for w in warnings if w["code"] != "advisory_rating_not_persisted"]
+            if adapter._assessment_matrix(engagement) is None:
+                warnings.insert(0, {"code": "ratings_not_saved_matrix", "detail": RATINGS_OFF_MATRIX})
         preview = {"stage": stage, "nothing_to_commit": prepared["nothing_to_commit"],
                    "prepared_digest": prepared.get("prepared_digest"),
-                   "warnings": _issues(result, "warnings"), "blocking_errors": _issues(result, "blocking_errors"),
+                   "warnings": warnings, "blocking_errors": _issues(result, "blocking_errors"),
                    "reviewer_notes": prepared.get("reviewer_notes") or [],
                    "can_save": commits_enabled(stage) and not _issues(result, "blocking_errors"),
                    "save_disabled_message": None if commits_enabled(stage) else COMMITS_OFF}

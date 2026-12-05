@@ -180,3 +180,26 @@ After a case finishes, the user reviews the accepted drafts and saves them as na
   - The framework source (id and digest only) is restored. Its requirement rows load again before any new generation.
   - The rejection codes of failed slots are kept in the checkpoint and restored.
   - The save panel's scope (domain, risk assessment, audit) is kept in the checkpoint. On load, the panel asks SICO again for the scope and the plan, so it shows the saved state and the record links.
+
+### 3. Outdated texts
+
+- **Case page:** the header now says nothing is saved while drafts are generated, and that accepted drafts can be saved from "Review & save to SICO" after review.
+  - The results header says "Saved only after your review" instead of "No records saved".
+  - The progress notices and the checkpoint import say "not saved yet" instead of "unsaved".
+- **Risk preview warning:** the writer's generic `advisory_rating_not_persisted` warning ("ratings are not saved") is removed from the risk preview. It is replaced by `ratings_not_saved_matrix` only when the selected risk assessment does not use 5x5 ISO-27005.
+- **Saved risk descriptions:** new case risks end with "No risk acceptance or closure was performed." (new optional `closing_note` of the risk writer), not the legacy sentence "Recorded from the AI onboarding Step 8A advisory suggestion…".
+  - Existing records are not edited.
+  - Other callers of the writer keep the legacy sentence, which their relationship backfill relies on.
+- **Tests:** the warning appears only off ISO; new risks have no Step 8A sentence; the legacy path is unchanged.
+
+### 4. Inherent risk of the Nawras risks (live DB, read-only)
+
+- **Stored:** RA-NAWRAS-001 (5x5 ISO-27005) has the inherent rating in the native fields:
+  - R.01: inherent proba 3 / impact 2 / level 3, residual 2/2/2, current -1;
+  - R.03 and R.04: inherent 3/3/3, residual 2/2/2, current -1;
+  - R.02: not rated (-1);
+  - every risk has treatment `mitigate`.
+- **Hidden by:** the platform feature flag **"Inherent risk"** (Settings → Feature flags; `global_settings` `feature-flags`.`inherent_risk`).
+  - It is not set, so it defaults to False.
+  - The risk-scenario pages hide `inherent_proba`, `inherent_impact` and `inherent_level` while it is off (`crud.ts` flaggedFields).
+  - Not changed.

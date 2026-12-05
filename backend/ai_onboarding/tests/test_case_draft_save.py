@@ -280,3 +280,40 @@ class CaseDraftSaveRoundTests(CaseDraftSaveBase):
         self.assertEqual(refused.status_code, 200)
         self.assertFalse(refused.data["business_records_written"])
         self.assertEqual(grc_state(), once)
+
+
+@override_settings(**ON)
+class CaseDraftSaveTextTests(CaseDraftSaveBase):
+    """Fix 2026-12-05: the rating warning only off 5x5 ISO-27005; no legacy Step 8A sentence."""
+
+    def preview_risks(self, risk_assessment):
+        while True:
+            preview = self.post(self.body("preview", risk_assessment=risk_assessment)).data["preview"]
+            if preview["stage"] == "risk_scenarios":
+                return preview
+            self.post(self.body("save", risk_assessment=risk_assessment, stage=preview["stage"],
+                                prepared_digest=preview["prepared_digest"], confirm_reviewed=True))
+
+    def test_ratings_warning_only_when_the_matrix_is_not_iso(self):
+        iso = [w["code"] for w in self.preview_risks(self.iso_assessment)["warnings"]]
+        self.assertNotIn("advisory_rating_not_persisted", iso)
+        self.assertNotIn("ratings_not_saved_matrix", iso)
+
+    def test_ratings_warning_shown_on_another_matrix(self):
+        codes = [w["code"] for w in self.preview_risks(self.c.risk_assessment)["warnings"]]
+        self.assertIn("ratings_not_saved_matrix", codes)
+        self.assertNotIn("advisory_rating_not_persisted", codes)
+
+    def test_new_saved_risks_have_no_legacy_step_8a_sentence(self):
+        from core.models import RiskScenario
+        from ai_onboarding.risk_scenario_commit_service import _build_description
+
+        final, _ = self.save_all()
+        risks = [i["native"]["id"] for s in final.data["stages"] for i in s["will_save"]
+                 if i.get("native", {}).get("kind") == "Risk scenario"]
+        self.assertEqual(len(risks), 2)
+        for risk in RiskScenario.objects.filter(pk__in=risks):
+            self.assertNotIn("Step 8A", risk.description)
+            self.assertTrue(risk.description.endswith("No risk acceptance or closure was performed."))
+        # Other callers of the writer keep their legacy closing sentence.
+        self.assertIn("Recorded from the AI onboarding Step 8A", _build_description({"description": "x"}))
