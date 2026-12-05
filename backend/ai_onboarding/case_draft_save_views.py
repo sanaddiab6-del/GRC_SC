@@ -201,6 +201,10 @@ def plan_view(user, values, engagement) -> dict:
     rating_scope = SimpleNamespace(objective=values["objective"], risk_assessment_id=values.get("risk_assessment_id"))
     matrix = adapter._assessment_matrix(rating_scope)
     skipped = {s["draft_reference"]: s["reason"] for s in plan["skipped"]}
+    # A threat hypothesis is saved with its risk scenario: saved when one of its risks is saved.
+    threats_saved = {parent for ref in native if re.match(DRAFT_REF, ref) and adapter.activity_of(ref) == 6
+                     and ref in by_ref
+                     for parent in by_ref[ref].get("related_draft_references") or [] if adapter.activity_of(parent) == 5}
     stages, next_stage = [], None
     for stage in adapter.STAGE_ORDER:
         activities = adapter.STAGE_ACTIVITIES[stage]
@@ -223,16 +227,19 @@ def plan_view(user, values, engagement) -> dict:
             kind = NATIVE.get(adapter.activity_of(ref))
             if ref in native and kind:
                 item["native"] = {"kind": kind[0], "id": native[ref], "url": f"{kind[1]}{native[ref]}"}
-            elif adapter.activity_of(ref) == 5:
+            if adapter.activity_of(ref) == 5:
                 item["note"] = "Saved as the threat and weakness of its risk scenario"
+            # Saved only with a receipt of this case: a draft accepted after an earlier save is not.
+            item["saved"] = ref in native or ref in threats_saved
             save.append(item)
-        saved = bool(engagement and adapter._receipt(engagement, stage))
-        has_work = bool(save) and not (stage == "risk_scenarios" and not values.get("risk_assessment_id"))
-        state = "saved" if saved else ("pending" if has_work else "nothing_to_save")
+        unsaved = [i for i in save if not i["saved"]]
+        # Saved only if EVERY draft of the stage has a receipt; new drafts make it pending again.
+        state = "saved" if save and not unsaved else ("pending" if unsaved else "nothing_to_save")
         if state == "pending" and next_stage is None:
             next_stage = stage
         stages.append({"stage": stage, "label": STAGE_LABELS[stage], "state": state, "will_save": save,
-                       "skipped": skip, "commits_enabled": commits_enabled(stage)})
+                       "skipped": skip, "unsaved_count": len(unsaved), "saved_count": len(save) - len(unsaved),
+                       "commits_enabled": commits_enabled(stage)})
     other = [{"draft_reference": ref, "title": by_ref[ref].get("title") or ref, "reason": reason,
               "reason_text": _reason_text(reason)}
              for ref, reason in sorted(skipped.items()) if reason == adapter.OUT_OF_SCOPE_REASON]
@@ -345,13 +352,19 @@ class CaseDraftSaveReviewView(APIView):
         if engagement is None:
             raise Http404("Preview the stage first.")
         # Approval of the exact digest this user previewed (same rule as the approval endpoint).
+        drafts = _drafts(values)
+        if not adapter.unsaved_stage_drafts(engagement, drafts, stage):
+            # Already saved (for example a repeated click): nothing is written again.
+            return Response({**plan_view(request.user, values, engagement), "saved_stage": stage,
+                             "business_records_written": False})
+        batch_key = adapter.stage_batch_key(engagement, drafts, stage)
         with transaction.atomic():
-            receipt = get_prepared_receipt(request.user, engagement.pk, stage, adapter.BATCH_KEY, lock=True)
+            receipt = get_prepared_receipt(request.user, engagement.pk, stage, batch_key, lock=True)
             if receipt.prepared_digest != values["prepared_digest"]:
                 return Response({"detail": "The prepared stage has changed. Preview it again.",
                                  "code": "digest_changed"}, status=status.HTTP_409_CONFLICT)
             receipt.approved_by_id = str(request.user.pk)
             receipt.save(update_fields=["approved_by_id", "updated_at"])
-        adapter.commit_stage(request, engagement.pk, _drafts(values), stage)
+        adapter.commit_stage(request, engagement.pk, drafts, stage)
         return Response({**plan_view(request.user, values, engagement), "saved_stage": stage,
                          "business_records_written": True})

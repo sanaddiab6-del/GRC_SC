@@ -250,8 +250,10 @@ class CaseDraftCommitTests(TestCase):
             adapter.prepare_stage(_drf_request(other), self.engagement.id, self.drafts, "assets")
 
 
+@override_settings(SICO_ENGAGEMENT_COMMITS_ENABLED=False, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=())
 class CaseDraftCommitFlagsOffTests(TestCase):
-    """Platform default: the writers stay closed even with an approved dry-run."""
+    """Flags off (platform default; pinned here since compose can turn them on): the writers stay
+    closed even with an approved dry-run."""
 
     @classmethod
     def setUpTestData(cls):

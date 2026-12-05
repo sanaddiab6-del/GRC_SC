@@ -144,9 +144,26 @@ def _children(ref: str, activity: int, plan: dict) -> list[str]:
 
 # ------------------------------------------------------------------------------- receipts
 
+def _receipts(engagement, stage: str) -> list:
+    """Every committed round of a stage, oldest first. The first round uses BATCH_KEY; drafts
+    accepted after it are saved in later rounds (BATCH_KEY-<hash of their references>)."""
+    return list(EngagementExecution.objects.filter(engagement=engagement, stage=stage,
+                                                   batch_key__startswith=BATCH_KEY,
+                                                   status=EngagementExecution.Status.COMMITTED)
+                .order_by("created_at", "batch_key"))
+
+
 def _receipt(engagement, stage: str):
-    return EngagementExecution.objects.filter(engagement=engagement, stage=stage, batch_key=BATCH_KEY,
-                                              status=EngagementExecution.Status.COMMITTED).first()
+    rounds = _receipts(engagement, stage)
+    return rounds[0] if rounds else None
+
+
+def batch_key_for(engagement, stage: str, refs: Iterable[str]) -> str:
+    """The first round keeps BATCH_KEY (existing receipts stay valid); a later round is named by
+    the drafts it saves, so the same new drafts always map to the same round (retry = replay)."""
+    if not _receipts(engagement, stage):
+        return BATCH_KEY
+    return f"{BATCH_KEY}-{hashlib.sha256(','.join(sorted(refs)).encode()).hexdigest()[:12]}"
 
 
 def _native_ids(value: Any, found: dict[str, str] | None = None) -> dict[str, str]:
@@ -169,15 +186,16 @@ def committed_records(engagement) -> dict[str, str]:
     """draft_reference -> native id for everything this case committed."""
     found: dict[str, str] = {}
     for stage in STAGE_ORDER:
-        receipt = _receipt(engagement, stage)
-        if receipt is not None:
+        for receipt in _receipts(engagement, stage):
             _native_ids(receipt.committed_result, found)
     return found
 
 
 def _commit_hash(engagement, stage: str) -> str:
-    receipt = _receipt(engagement, stage)
-    return "sha256:" + (receipt.committed_digest if receipt is not None else hashlib.sha256(b"").hexdigest())
+    rounds = _receipts(engagement, stage)
+    if len(rounds) <= 1:  # unchanged for a single round
+        return "sha256:" + (rounds[0].committed_digest if rounds else hashlib.sha256(b"").hexdigest())
+    return "sha256:" + hashlib.sha256("|".join(r.committed_digest or "" for r in rounds).encode()).hexdigest()
 
 
 def _provenance(engagement, ref: str) -> str:
@@ -224,7 +242,7 @@ def _assets_payload(engagement, plan, drafts):
             "original_suggestion_summary": {"proposed_name": native_name(draft),
                                             "proposed_description": draft["content"], "ambiguity_flags": []},
             "reviewer_notes": None, "ambiguity_resolution": None, "duplicate_resolution": None})
-    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{BATCH_KEY}:assets",
+    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{batch_key_for(engagement, 'assets', drafts)}:assets",
             "source_step1_draft_hash": _canonical_hash(sorted(plan["committable"])),
             "source_asset_draft_hash": _canonical_hash([plan["by_ref"][r] for r in drafts]),
             "case_setup_reference": _case_setup_reference(engagement),
@@ -265,7 +283,7 @@ def _applied_controls_payload(engagement, plan, drafts, native):
                 "linked_asset_temporary_ids": [f"asset-{a}" for a in linked], "related_weaknesses": [],
                 "ambiguity_flags": []},
             "reviewer_notes": None, "ambiguity_resolution": None, "duplicate_resolution": None})
-    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{BATCH_KEY}:applied_controls",
+    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{batch_key_for(engagement, 'applied_controls', drafts)}:applied_controls",
             "source_step1_draft_hash": _canonical_hash(sorted(plan["committable"])),
             "source_asset_commit_hash": _commit_hash(engagement, "assets"),
             "source_applied_control_draft_hash": _canonical_hash([plan["by_ref"][r] for r in drafts]),
@@ -419,7 +437,7 @@ def _evidence_findings_payload(engagement, plan, drafts, native):
                 "original_suggestion_summary": {"title": native_name(draft), "review_status": "pending_review",
                                                 "rationale": _labelled(draft, {"substantiation_needed": "Substantiation needed"}),
                                                 "linked_applied_control_ids": control_ids}})
-    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{BATCH_KEY}:evidence_findings",
+    return {"approved_by_user": True, "idempotency_key": f"{engagement.pk}:{batch_key_for(engagement, 'evidence_findings', drafts)}:evidence_findings",
             "source_step1_draft_hash": _canonical_hash(sorted(plan["committable"])),
             "source_asset_commit_hash": _commit_hash(engagement, "assets"),
             "source_applied_control_commit_hash": _commit_hash(engagement, "applied_controls"),
@@ -476,15 +494,27 @@ def stage_drafts(plan: dict, stage: str) -> list[str]:
     return sorted(r for r in plan["committable"] if activity_of(r) in activities)
 
 
+def unsaved_stage_drafts(engagement, drafts: Iterable[dict], stage: str) -> list[str]:
+    """The stage's committable drafts that no earlier round has saved (never saved twice)."""
+    saved = committed_records(engagement)
+    return [r for r in stage_drafts(plan_case(drafts), stage) if r not in saved]
+
+
 def build_stage_payload(engagement, drafts: Iterable[dict], stage: str) -> dict | None:
-    """The exact payload for one stage, or None when the case has nothing for it."""
+    """The exact payload for the stage's next round (only drafts not saved yet), or None."""
     if stage not in STAGE_ORDER:
         raise ValueError(f"Unsupported stage: {stage}")
+    drafts = list(drafts)
     plan = plan_case(drafts)
-    refs = stage_drafts(plan, stage)
+    native = committed_records(engagement)
+    refs = [r for r in stage_drafts(plan, stage) if r not in native]
     if not refs or (stage == "risk_scenarios" and not engagement.risk_assessment_id):
         return None
-    return BUILDERS[stage](engagement, plan, refs, committed_records(engagement))
+    return BUILDERS[stage](engagement, plan, refs, native)
+
+
+def stage_batch_key(engagement, drafts: Iterable[dict], stage: str) -> str:
+    return batch_key_for(engagement, stage, unsaved_stage_drafts(engagement, drafts, stage))
 
 
 # ------------------------------------------------------------------------------- run
@@ -503,10 +533,15 @@ def prepare_stage(request, engagement_id, drafts: list[dict], stage: str) -> dic
     engagement = authorized_engagement(request.user, engagement_id)
     payload = build_stage_payload(engagement, drafts, stage)
     if payload is None:
+        if _receipts(engagement, stage):
+            from .engagement_service import EngagementBlocked
+
+            raise EngagementBlocked("Every draft of this stage is already saved.")
         return {"stage": stage, "nothing_to_commit": True}
-    result = execute_stage(request, engagement.pk, stage=stage, batch_key=BATCH_KEY, mode="dry_run",
+    batch_key = stage_batch_key(engagement, drafts, stage)
+    result = execute_stage(request, engagement.pk, stage=stage, batch_key=batch_key, mode="dry_run",
                            payload=_with_mode(payload, "dry_run"))
-    return {"stage": stage, "nothing_to_commit": False,
+    return {"stage": stage, "nothing_to_commit": False, "batch_key": batch_key,
             "prepared_digest": result["result"]["_sico_review"]["prepared_digest"], "result": result["result"],
             "reviewer_notes": reviewer_notes(payload, stage)}
 
@@ -529,9 +564,10 @@ def commit_stage(request, engagement_id, drafts: list[dict], stage: str) -> dict
     engagement = authorized_engagement(request.user, engagement_id)
     payload = build_stage_payload(engagement, drafts, stage)
     if payload is None:
-        return {"stage": stage, "nothing_to_commit": True}
-    return execute_stage(request, engagement.pk, stage=stage, batch_key=BATCH_KEY, mode="commit",
-                         payload=_with_mode(payload, "commit"), explicitly_approved=True)
+        # Everything already saved (a retry of a committed round): nothing is written again.
+        return {"stage": stage, "nothing_to_commit": True, "replay": bool(_receipts(engagement, stage))}
+    return execute_stage(request, engagement.pk, stage=stage, batch_key=stage_batch_key(engagement, drafts, stage),
+                         mode="commit", payload=_with_mode(payload, "commit"), explicitly_approved=True)
 
 
 def stage_digest(engagement, drafts: list[dict], stage: str) -> str | None:

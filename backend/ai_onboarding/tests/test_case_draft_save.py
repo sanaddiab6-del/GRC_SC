@@ -21,7 +21,9 @@ ON = dict(SICO_ENGAGEMENT_COMMITS_ENABLED=True, SICO_ENGAGEMENT_COMMIT_STAGE_ALL
 OFF = dict(SICO_ENGAGEMENT_COMMITS_ENABLED=False, SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST=())
 
 
-class CaseDraftSaveTests(TestCase):
+class CaseDraftSaveBase(TestCase):
+    """Test DB context and helpers (no tests of its own)."""
+
     @classmethod
     def setUpTestData(cls):
         from core.models import RiskAssessment
@@ -63,6 +65,8 @@ class CaseDraftSaveTests(TestCase):
             self.assertEqual(done.status_code, 200, done.data)
             saved.append(p["stage"])
 
+
+class CaseDraftSaveTests(CaseDraftSaveBase):
     # -- plan ---------------------------------------------------------------------------------
 
     def test_urls_are_registered(self):
@@ -208,3 +212,71 @@ class CaseDraftSaveTests(TestCase):
         self.assertIn(str(self.c.assessment.id), [a["id"] for a in domain["audits"]])
         self.assertEqual(response.data["suggested_domain_id"], str(self.c.folder.id))
         self.assertFalse(response.data["commits_enabled"])
+
+
+@override_settings(**ON)
+class CaseDraftSaveRoundTests(CaseDraftSaveBase):
+    """Fix 2026-12-05: drafts accepted after a save (Resume) are not "Saved"; a new round saves
+    only them, children included, with no duplicate of what is already saved."""
+
+    def without(self, *refs):
+        return [d for d in copy.deepcopy(self.drafts) if d["draft_reference"] not in refs]
+
+    def counts(self):
+        from core.models import AppliedControl, Asset, Evidence, Finding, RiskScenario, Threat, Vulnerability
+
+        return {m.__name__: m.objects.count() for m in (Asset, AppliedControl, Evidence, Finding, RiskScenario,
+                                                         Threat, Vulnerability)}
+
+    def test_a_new_asset_after_a_save_is_not_saved_until_its_own_round(self):
+        before = self.counts()
+        first, _ = self.save_all(self.without("draft-04-04"))
+        self.assertEqual(self.stage(first, "assets")["state"], "saved")
+        # Resume accepted draft-04-04: the stage is pending again, only that draft is unsaved.
+        plan = self.post(self.body("plan"))
+        assets = self.stage(plan, "assets")
+        self.assertEqual((assets["state"], assets["unsaved_count"], assets["saved_count"]), ("pending", 1, 5))
+        items = {i["draft_reference"]: i for i in assets["will_save"]}
+        self.assertFalse(items["draft-04-04"]["saved"])
+        self.assertNotIn("native", items["draft-04-04"])
+        self.assertTrue(all(items[r]["saved"] and "native" in items[r] for r in items if r != "draft-04-04"))
+        self.assertEqual(plan.data["next_stage"], "assets")
+        preview = self.post(self.body("preview")).data["preview"]
+        self.assertEqual(preview["stage"], "assets")
+        self.post(self.body("save", stage="assets", prepared_digest=preview["prepared_digest"], confirm_reviewed=True))
+        final, _ = self.save_all()
+        after = self.counts()
+        self.assertEqual(after["Asset"] - before["Asset"], 6)  # 5 + the new one, no duplicate
+        self.assertEqual({s["state"] for s in final.data["stages"]}, {"saved"})
+        links = {i["draft_reference"]: i for s in final.data["stages"] for i in s["will_save"]}
+        self.assertIn("native", links["draft-04-04"])
+
+    def test_a_new_risk_and_its_children_are_saved_in_later_rounds_without_duplicates(self):
+        before = self.counts()
+        # draft-06-03 was not accepted yet: its threat, control and evidence wait for it.
+        first, _ = self.save_all(self.without("draft-06-03"))
+        once = self.counts()
+        self.assertEqual(once["RiskScenario"] - before["RiskScenario"], 1)
+        plan = self.post(self.body("plan"))
+        risks = self.stage(plan, "risk_scenarios")
+        self.assertEqual(risks["state"], "pending")
+        self.assertEqual(sorted(i["draft_reference"] for i in risks["will_save"] if not i["saved"]),
+                         ["draft-05-03", "draft-06-03"])
+        self.assertEqual(self.stage(plan, "assets")["state"], "saved")
+        self.assertEqual(self.stage(plan, "applied_controls")["state"], "pending")  # draft-07-03 cascades
+        final, saved = self.save_all()
+        self.assertNotIn("assets", saved)
+        after = self.counts()
+        # Same totals as saving the whole case at once: nothing saved twice.
+        self.assertEqual({k: after[k] - before[k] for k in after},
+                         {"Asset": 6, "AppliedControl": 7, "Evidence": 2, "Finding": 5, "RiskScenario": 2,
+                          "Threat": 2, "Vulnerability": 2})
+        self.assertEqual({s["state"] for s in final.data["stages"]}, {"saved"})
+
+    def test_saving_a_saved_stage_again_writes_nothing(self):
+        final, _ = self.save_all()
+        once = grc_state()
+        refused = self.post(self.body("save", stage="assets", prepared_digest="0" * 64, confirm_reviewed=True))
+        self.assertEqual(refused.status_code, 200)
+        self.assertFalse(refused.data["business_records_written"])
+        self.assertEqual(grc_state(), once)

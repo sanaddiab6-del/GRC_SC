@@ -154,3 +154,21 @@ After a case finishes, the user reviews the accepted drafts and saves them as na
   - The drafts are held by the browser. Only the risk rating gate runs again at save time; the content gates do not. The human approval covers the exact content.
   - Saving needs an existing domain; the panel does not create domains or risk assessments.
   - Risks are rated only on a 5x5 ISO-27005 risk assessment, and that matrix is not loaded on the live platform.
+
+## WP 4: Save panel fixes from the live Nawras test (2026-12-05)
+
+### 1. Wrong "Saved" status after Resume
+
+- **Problem:** after "Resume automatic generation", draft-04-04 was newly accepted and listed under Assets as "Saved", with no record link, but it was not saved. The panel marked a whole stage "Saved" as soon as it had one receipt.
+- **Fix:**
+  - A draft is "saved" only if a receipt of this case holds its native record. A threat is saved when its risk is saved.
+  - A stage is "Saved" only if every draft in it is saved. Otherwise it shows "Not saved yet" with `unsaved_count` / `saved_count`.
+- **Saving the new drafts:** a stage can now be saved in several rounds. Each round runs the same prepare → approve → commit path with only the drafts no earlier round saved.
+  - The first round keeps the batch key `sico-case-drafts-v1`, so existing receipts stay valid.
+  - A later round is named by its drafts (`sico-case-drafts-v1-<hash>`), so a retry replays and never saves twice.
+- **Children follow the same rule.** A new risk makes its threat, control and evidence pending, and they are saved in later rounds of their own stages.
+- **Tests:**
+  - a new asset is saved in its own round with no duplicate;
+  - a new risk and its children are saved in later rounds with the same totals as a single save;
+  - saving a saved stage writes nothing.
+- **Delete script:** the one-case script (outside the repo) now reads every round's receipts.
