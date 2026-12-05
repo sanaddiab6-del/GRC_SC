@@ -380,9 +380,34 @@
                 cp.items.filter((r: any) => r.activity_number === step).length)));
             casePlan = safeCasePlan(cp.case_plan);
             draftedCaseScope = qualityScopeKey();
-            localCheckpointInfo = 'Recovered drafts from this browser tab. Load framework access again before resuming.';
+            lastRejectionBySlot = safeRejections(cp.rejections);
+            // The selected framework (id and digest only): the save panel and the pre-assessment
+            // show again. Its requirement rows are loaded again before any new generation.
+            const source = cp.source;
+            if (source && UUID_RE.test(String(source.framework_id ?? '')) && /^[0-9a-f]{64}$/.test(String(source.source_digest ?? ''))) {
+                authorizedFrameworkSource = { ...source, complete_source_snapshot: false };
+                frameworkSourceSummary = 'Framework restored from this tab; its requirements load again before generating.';
+            }
+            localCheckpointInfo = 'Recovered drafts from this browser tab. No model was called.';
+            // The save panel: same scope again, then its plan and record links from SICO (no model call).
+            const panel = cp.save_panel;
+            if (authorizedFrameworkSource && panel && UUID_RE.test(String(panel.domain_id ?? ''))) {
+                void restoreCaseSave(String(panel.domain_id), String(panel.risk_assessment_id ?? ''), String(panel.audit_id ?? ''));
+            }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    function safeRejections(source: unknown): Record<string, unknown> {
+        const out: Record<string, unknown> = {};
+        if (!source || typeof source !== 'object') return out;
+        for (const [ref, value] of Object.entries(source as Record<string, any>).slice(0, 80)) {
+            const code = value?.failure_reason;
+            if (/^draft-(?:0[1-9]|1[0-6])-(?:0[1-9]|1[0-2])$/.test(ref) && typeof code === 'string' && /^[a-z][a-z0-9_]{1,63}$/.test(code)) {
+                out[ref] = { failure_reason: code };
+            }
+        }
+        return out;
+    }
 
     function qualityScopeKey() {
         return JSON.stringify([organization.trim(), frameworkSearch.trim(), instruction.trim()]);
@@ -398,6 +423,9 @@
             issues: qualityIssues,
             attempt_counters: nextAttemptBySlot,
             attempt_history: attemptHistory.slice(-20),
+            rejections: lastRejectionBySlot,
+            save_panel: saveScope && saveDomainId
+                ? { domain_id: saveDomainId, risk_assessment_id: saveRiskAssessmentId, audit_id: saveAuditId } : null,
             business_records_written: false,
             full_framework_assessed: false,
             saved_in_browser_only: true
@@ -541,7 +569,7 @@
         }
         draftedCaseBusy = true; draftedCaseError=''; draftedCaseNotice=''; stopAfterPhase=false;
         try {
-            if (!authorizedFrameworkSource) await loadSicoAuthorizedFrameworkSource();
+            if (!authorizedFrameworkSource || !authorizedSourceRows.length) await loadSicoAuthorizedFrameworkSource();
             // A new case reads its plan once; a case that already has drafts without a plan
             // (an older checkpoint) keeps one draft per activity.
             if (!casePlan && qualityDrafts.length === 0) {
@@ -1122,6 +1150,24 @@
         savePreview = null; saveConfirmed = false; saveNotice = '';
         const response = await sicoPostAction('case_save_review', caseSaveFields('plan'));
         savePlan = (response.data as Record<string, any>)?.case_save_review ?? null;
+        saveLocalDraftCheckpoint();
+    }
+
+    // After leaving the page and coming back: the same scope, then the plan with its record links.
+    function restoreCaseSave(domainId: string, riskAssessmentId: string, auditId: string) {
+        return caseSaveRun(async () => {
+            const response = await sicoPostAction('case_save_scope', {
+                organization_name: organization.trim(),
+                framework_id: String(authorizedFrameworkSource?.framework_id ?? '')
+            });
+            saveScope = (response.data as Record<string, any>)?.case_save_scope ?? null;
+            if (!(saveScope?.domains ?? []).some((d: Record<string, any>) => d.id === domainId)) return;
+            saveDomainId = domainId;
+            const domain = saveDomain();
+            saveRiskAssessmentId = (domain?.risk_assessments ?? []).some((r: Record<string, any>) => r.id === riskAssessmentId) ? riskAssessmentId : '';
+            saveAuditId = (domain?.audits ?? []).some((a: Record<string, any>) => a.id === auditId) ? auditId : '';
+            await refreshCaseSavePlan();
+        });
     }
 
     function changeCaseSaveScope(domainChanged: boolean) {

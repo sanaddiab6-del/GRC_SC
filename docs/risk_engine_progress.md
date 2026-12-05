@@ -172,3 +172,11 @@ After a case finishes, the user reviews the accepted drafts and saves them as na
   - a new risk and its children are saved in later rounds with the same totals as a single save;
   - saving a saved stage writes nothing.
 - **Delete script:** the one-case script (outside the repo) now reads every round's receipts.
+
+### 2. The page lost its results on navigation
+
+- **Problem:** after leaving `/sico-ai-next` and coming back, the drafts came back from the tab checkpoint, but the framework source did not. It is in the checkpoint but was never restored. The save panel and the pre-assessment depend on it, so they and the record links stayed hidden until "Resume".
+- **Fix:** on page load, with no model call:
+  - The framework source (id and digest only) is restored. Its requirement rows load again before any new generation.
+  - The rejection codes of failed slots are kept in the checkpoint and restored.
+  - The save panel's scope (domain, risk assessment, audit) is kept in the checkpoint. On load, the panel asks SICO again for the scope and the plan, so it shows the saved state and the record links.
