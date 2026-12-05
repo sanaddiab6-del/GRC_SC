@@ -702,6 +702,34 @@ export const actions = {
             return fail(502, { pre_assessment_error: 'One AI pre-assessment step failed. Nothing was saved.' });
         }
     },
+    // Step 1 "Understand the organization": inputs, context, one gated draft per request (no write).
+    understand: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { understand_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        const action = String(form.get('action') ?? '');
+        if (!['inputs', 'context', 'draft'].includes(action)) return fail(400, { understand_error: 'Unknown request.' });
+        const payload: Record<string, unknown> = { action };
+        for (const key of ['domain_id', 'perimeter_id', 'framework_id']) {
+            const value = String(form.get(key) ?? '');
+            if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
+        }
+        const type = String(form.get('assessment_type') ?? '');
+        if (type) payload.assessment_type = type.slice(0, 40);
+        payload.custom_type = String(form.get('custom_type') ?? '').trim().slice(0, 120);
+        payload.purpose = String(form.get('purpose') ?? '').trim().slice(0, 2000);
+        const kind = String(form.get('kind') ?? '');
+        if (kind) payload.kind = kind.slice(0, 20);
+        const asset = String(form.get('asset_cite') ?? '');
+        if (/^A\d{1,3}$/.test(asset)) payload.asset_cite = asset;
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/understand/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { understand_error: caseSaveMessage(data) });
+            return { understand: data };
+        } catch {
+            return fail(502, { understand_error: 'SICO could not prepare the draft.' });
+        }
+    },
     // Scope & sources (read-only, no model): organizations, records in scope, file preview.
     scope_sources: async (event) => {
         if (!hasAiOnboardingSession(event)) return fail(401, { scope_sources_error: 'Sign in again.' });

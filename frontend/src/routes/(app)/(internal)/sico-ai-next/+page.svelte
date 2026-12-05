@@ -71,6 +71,17 @@
     let ssPreview = $state<Record<string, any> | null>(null);
     let ssBusy = $state(false);
     let ssError = $state('');
+    // Step 1 "Understand the organization" (drafts only, not saved).
+    let unFrameworks = $state<Record<string, any>[]>([]);
+    let unTypes = $state<Record<string, any>[]>([]);
+    let unFrameworkId = $state('');
+    let unType = $state('compliance_gap');
+    let unCustomType = $state('');
+    let unPurpose = $state('');
+    let unDrafts = $state<Record<string, any>[]>([]);
+    let unBusy = $state(false);
+    let unProgress = $state('');
+    let unError = $state('');
     let saveScope = $state<Record<string, any> | null>(null);
     let saveDomainId = $state('');
     let saveRiskAssessmentId = $state('');
@@ -404,7 +415,7 @@
             }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
-    onMount(() => { void loadScopeOrganizations(); });
+    onMount(() => { void loadScopeOrganizations(); void loadUnderstandInputs(); });
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     function safeRejections(source: unknown): Record<string, unknown> {
         const out: Record<string, unknown> = {};
@@ -1072,7 +1083,7 @@
         }
         if (parsed.type !== 'success') {
             const body = parsed.type === 'failure' ? (parsed.data as Record<string, any>) : null;
-            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? 'The requested operation could not finish.'));
+            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? body?.understand_error ?? 'The requested operation could not finish.'));
             // Allowlisted rejection codes only (quality_draft_one); unused by other actions.
             if (body?.rejection) Object.assign(failure, { rejection: body.rejection });
             throw failure;
@@ -1113,6 +1124,51 @@
                 evidence_id: evidenceId });
         });
     }
+    // ---- Step 1: Understand the organization (drafts only) -----------------------------------
+    async function loadUnderstandInputs() {
+        try {
+            const data = (await sicoPostAction('understand', { action: 'inputs' })).data as Record<string, any>;
+            unFrameworks = data?.understand?.frameworks ?? [];
+            unTypes = data?.understand?.assessment_types ?? [];
+        } catch { /* the bar stays empty; the old input below still works */ }
+    }
+    function understandFields(extra: Record<string, string> = {}): Record<string, string> {
+        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId,
+            assessment_type: unType, custom_type: unCustomType.trim(), purpose: unPurpose.trim(), ...extra };
+    }
+    async function runUnderstanding() {
+        if (unBusy || !ssDomainId || !unFrameworkId) return;
+        unBusy = true; unError = ''; unDrafts = [];
+        const started = Date.now();
+        try {
+            const context = (await sicoPostAction('understand', understandFields({ action: 'context' }))).data as Record<string, any>;
+            const assets = (context?.understand?.assets ?? []) as Record<string, any>[];
+            const jobs: [string, string][] = [['objective', ''], ['profile', ''], ['scope', ''], ...assets.map((a) => ['asset', String(a.cite)] as [string, string])];
+            for (const [index, [kind, cite]] of jobs.entries()) {
+                unProgress = `Draft ${index + 1} of ${jobs.length} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · nothing is saved`;
+                try {
+                    const response = await sicoPostAction('understand', understandFields({ action: 'draft', kind, ...(cite ? { asset_cite: cite } : {}) }));
+                    const draft = (response.data as Record<string, any>)?.understand?.draft;
+                    if (draft) unDrafts = [...unDrafts, draft];
+                } catch (error) {
+                    unDrafts = [...unDrafts, { kind, failed: true, asset: cite, reason: error instanceof Error ? error.message : 'failed' }];
+                }
+            }
+            unProgress = `${unDrafts.filter((d) => !d.failed).length} drafts in ${Math.round((Date.now() - started) / 1000)}s · not saved`;
+        } catch (error) {
+            unError = error instanceof Error ? error.message : 'The drafts could not be prepared.';
+        } finally {
+            unBusy = false;
+        }
+    }
+    function sourceText(source: Record<string, any>): string {
+        if (source.kind === 'file') return `${source.cite} · ${source.file} · ${locatorText(source.locator ?? {})}`;
+        return `${source.cite} · ${source.name ?? source.kind}`;
+    }
+    function levelText(rating: Record<string, any>): string {
+        return rating?.level && rating.level !== 'not_rated' ? `Proposed: ${rating.level}` : 'Not rated';
+    }
+
     function locatorText(locator: Record<string, any>): string {
         if (locator.sheet) return `Sheet "${locator.sheet}", row ${locator.row}`;
         if (locator.table) return `Table ${locator.table}, row ${locator.row}`;
@@ -1593,6 +1649,30 @@
                     </select>
                 </label>
             </div>
+            <div class="cs-scope">
+                <label>Framework
+                    <select bind:value={unFrameworkId} disabled={unBusy}>
+                        <option value="">Choose a loaded framework…</option>
+                        {#each unFrameworks as fw (fw.id)}<option value={fw.id}>{fw.name}</option>{/each}
+                    </select>
+                </label>
+                <label>Assessment type
+                    <select bind:value={unType} disabled={unBusy}>
+                        {#each unTypes as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+                    </select>
+                </label>
+                {#if unType === 'custom'}
+                    <label>Your assessment type<input type="text" bind:value={unCustomType} maxlength="120" disabled={unBusy} /></label>
+                {/if}
+            </div>
+            <label class="ss-purpose">Purpose (why this assessment; never used as evidence)
+                <textarea bind:value={unPurpose} rows="2" maxlength="2000" disabled={unBusy}></textarea>
+            </label>
+            <button type="button" class="pa-result-open cs-action" disabled={unBusy || !ssDomainId || !unFrameworkId || (unType === 'custom' && unCustomType.trim().length < 3)} onclick={() => void runUnderstanding()}>
+                {unBusy ? 'Preparing drafts…' : 'Understand the organization (AI drafts)'}
+            </button>
+            {#if unProgress}<p class="footnote" role="status">{unProgress}</p>{/if}
+            {#if unError}<p class="message error" role="alert">{unError}</p>{/if}
             {#if ssBusy}<p class="footnote" role="status">Reading the scope…</p>{/if}
             {#if ssResult}
                 <ul class="pa-result-counts ss-counts">
@@ -1631,6 +1711,44 @@
                 {/if}
             {/if}
             {#if ssError}<p class="message error" role="alert">{ssError}</p>{/if}
+            {#if unDrafts.length}
+                <div class="un-drafts" aria-label="Understand the organization drafts">
+                    {#each unDrafts as d, i (i)}
+                        <article class="sico-case-draft">
+                            {#if d.failed}
+                                <h4>{d.kind}{d.asset ? ' ' + d.asset : ''} <span class="footnote">not drafted</span></h4>
+                                <p class="cs-note">{d.reason}</p>
+                            {:else if d.kind === 'objective'}
+                                <h4>Assessment objective <span class="footnote">draft · not saved</span></h4>
+                                <p>{d.objective === 'not_rated' ? 'No objective passed the checks.' : d.objective}</p>
+                            {:else if d.kind === 'profile'}
+                                <h4>Organization profile <span class="footnote">draft · not saved</span></h4>
+                                <ul class="un-list">{#each d.statements as st}<li><strong>{st.topic}</strong> — {st.text}<span class="cs-note">{st.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>
+                            {:else if d.kind === 'scope'}
+                                <h4>Scope <span class="footnote">draft · not saved</span></h4>
+                                <p class="cs-note">Departments: {d.included.departments.join(', ')} · Assets: {d.included.assets.length} · Suppliers: {d.included.suppliers.join(', ') || 'none'} · Files: {d.included.files.length}</p>
+                                {#if d.information_types.length}<p><strong>Information types</strong></p><ul class="un-list">{#each d.information_types as it}<li>{it.text}<span class="cs-note">{it.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>{/if}
+                                {#if d.exclusions.length}<p><strong>Exclusions</strong></p><ul class="un-list">{#each d.exclusions as it}<li>{it.text}</li>{/each}</ul>{/if}
+                                <p><strong>Missing information</strong></p>
+                                <ul class="un-list">{#each d.missing_information as it}<li>{it.text}{#if it.by_code}<span class="cs-new">from the records</span>{/if}</li>{/each}</ul>
+                            {:else if d.kind === 'asset'}
+                                <h4>Asset review: {d.asset} <span class="footnote">draft · not saved · scale {d.scale}</span></h4>
+                                <p class="cs-note">Owner: {d.owner.present ? d.owner.owners.join(', ') : 'Owner missing (from the record)'}</p>
+                                <dl class="cs-rating">
+                                    {#each ['confidentiality', 'integrity', 'availability'] as dim}
+                                        <dt>{dim}</dt><dd>{levelText(d.ratings[dim])}{#if d.ratings[dim].rationale} — {d.ratings[dim].rationale}{/if}{#if d.ratings[dim].sources?.length}<span class="cs-note">{d.ratings[dim].sources.map(sourceText).join(' | ')}</span>{/if}</dd>
+                                    {/each}
+                                </dl>
+                            {/if}
+                            {#if d.removed?.length}
+                                <details class="cs-skipped"><summary>Removed by the checks ({d.removed.length})</summary>
+                                    <ul>{#each d.removed as r}<li>{r.reason}: {r.sentence}</li>{/each}</ul>
+                                </details>
+                            {/if}
+                        </article>
+                    {/each}
+                </div>
+            {/if}
         </section>
         <section class="report" aria-label="Build a GRC case" id="start-grc-case">
             <div class="report-head">
@@ -2002,6 +2120,11 @@
     .cs-ref { font-family:monospace; font-size:12px; color:#9eb4c9; }
     .cs-link { color:#73e2c9; font-size:12px; font-weight:700; }
     .ss-section { display:grid; gap:12px; }
+    .ss-purpose { display:grid; gap:4px; font-size:12px; color:#9eb4c9; }
+    .ss-purpose textarea, .cs-scope input { width:100%; box-sizing:border-box; padding:8px; background:#0e192b; color:#eef6ff; border:1px solid #46637a; border-radius:8px; font:inherit; }
+    .un-drafts { display:grid; gap:10px; }
+    .un-list { margin:6px 0; padding-left:18px; display:grid; gap:6px; font-size:13px; color:#dbe8f2; }
+    .un-list .cs-note, .cs-rating .cs-note { display:block; }
     .ss-section h2 { margin:0; }
     .ss-counts { margin-top:4px; }
     .ss-files { width:100%; border-collapse:collapse; font-size:13px; color:#dbe8f2; }
