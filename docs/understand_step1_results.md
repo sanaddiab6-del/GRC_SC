@@ -40,3 +40,17 @@ No verdict sentence and no purpose-as-evidence sentence reached the gates.
 - **Citations:** the model often omits the citation key. Move the citation into a separate required field (`cite: [keys]`) instead of inline brackets.
 - **Asset reviews:** 6 failed with invalid or unfinished JSON. Raise their output limit, and retry once on a technical failure.
 - **Name check:** it is strict (capitalised words not in the cited sources or inputs). It removed some correct sentences that used ordinary capitalised words.
+
+## After the quality fixes (commits 5e82239 and the live-run-2 fix): live run 3, same inputs
+
+| Scope | Profile (cited, accepted) | Scope: information types | Asset reviews | Gate rejections | Run time |
+|---|---|---|---|---|---|
+| IT | 7 | 2 (card and payment data, backup data) | 8/8 (7 rated, 1 "needs review": schema mismatch twice) | invented_name 6, unknown_source 3, invented_number 2 | 3.8 min |
+| Whole organization | 27, merged from 4 department profiles (CS 7, Finance 7, HR 6, IT 7) | 4 (card and payment, customer, employee and HR, backup) | 20/20 (17 rated, 3 "needs review") | in the drafts: unknown_source 4, invented_name 3, invented_number 1; in the department profiles: unknown_source 3, invented_name 1, invented_number 1 | 7.8 min |
+
+- **Objective:** made for both scopes. It states the purpose; the purpose check now applies to facts only.
+- **Accepted statements:** 0 invented names, 0 invented numbers and 0 verdicts. Every rejected one was removed by the gates.
+- **The 5 assets without owner:** flagged by code in the whole-organization scope (all 5), and "Owner missing" in their asset reviews.
+- **Main DB:** unchanged.
+
+Remaining limit: 4 asset reviews in total failed twice with `local_ai_provider_schema_mismatch` and are marked "needs review".

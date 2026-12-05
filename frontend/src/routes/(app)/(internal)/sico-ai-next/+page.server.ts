@@ -707,7 +707,7 @@ export const actions = {
         if (!hasAiOnboardingSession(event)) return fail(401, { understand_error: 'Sign in again.' });
         const form = await event.request.formData();
         const action = String(form.get('action') ?? '');
-        if (!['inputs', 'context', 'draft'].includes(action)) return fail(400, { understand_error: 'Unknown request.' });
+        if (!['inputs', 'context', 'draft', 'merge_profile'].includes(action)) return fail(400, { understand_error: 'Unknown request.' });
         const payload: Record<string, unknown> = { action };
         for (const key of ['domain_id', 'perimeter_id', 'framework_id']) {
             const value = String(form.get(key) ?? '');
@@ -721,6 +721,20 @@ export const actions = {
         if (kind) payload.kind = kind.slice(0, 20);
         const asset = String(form.get('asset_cite') ?? '');
         if (/^A\d{1,3}$/.test(asset)) payload.asset_cite = asset;
+        if (action === 'merge_profile') {
+            // Department statements; the backend checks every one again (no model call).
+            try {
+                const raw = String(form.get('statements') ?? '[]');
+                if (raw.length > 60000) throw new Error('too long');
+                const list = JSON.parse(raw);
+                if (!Array.isArray(list) || list.length > 80) throw new Error('invalid');
+                payload.statements = list.map((x: any) => ({ text: String(x?.text ?? '').slice(0, 300),
+                    source_key: String(x?.source_key ?? '').slice(0, 60), topic: String(x?.topic ?? '').slice(0, 20),
+                    department: String(x?.department ?? '').slice(0, 80) }));
+            } catch {
+                return fail(400, { understand_error: 'Invalid department statements.' });
+            }
+        }
         try {
             const response = await fetchAiOnboardingBackend(event, '/ai/workforce/understand/', payload);
             const data = await response.json().catch(() => ({}));

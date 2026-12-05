@@ -1143,9 +1143,34 @@
         try {
             const context = (await sicoPostAction('understand', understandFields({ action: 'context' }))).data as Record<string, any>;
             const assets = (context?.understand?.assets ?? []) as Record<string, any>[];
+            // Whole organization: the profile is made per department, then merged by code (no model call).
+            const departments = (context?.understand?.departments ?? []) as Record<string, any>[];
             const jobs: [string, string][] = [['objective', ''], ['profile', ''], ['scope', ''], ...assets.map((a) => ['asset', String(a.cite)] as [string, string])];
-            for (const [index, [kind, cite]] of jobs.entries()) {
-                unProgress = `Draft ${index + 1} of ${jobs.length} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · nothing is saved`;
+            const total = jobs.length + Math.max(0, departments.length - 1);
+            let step = 0;
+            for (const [kind, cite] of jobs) {
+                step += 1;
+                unProgress = `Draft ${step} of ${total} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · nothing is saved`;
+                if (kind === 'profile' && departments.length) {
+                    const collected: Record<string, any>[] = [];
+                    for (const [i, dept] of departments.entries()) {
+                        if (i) step += 1;
+                        unProgress = `Draft ${step} of ${total} (profile: ${dept.department}) · one request at a time · nothing is saved`;
+                        try {
+                            const response = await sicoPostAction('understand', { ...understandFields({ action: 'draft', kind: 'profile' }), perimeter_id: String(dept.id) });
+                            const part = (response.data as Record<string, any>)?.understand?.draft;
+                            for (const st of part?.statements ?? []) collected.push({ ...st, department: dept.department });
+                        } catch { /* a failed department adds nothing; the merge shows what was kept */ }
+                    }
+                    try {
+                        const merged = await sicoPostAction('understand', understandFields({ action: 'merge_profile', statements: JSON.stringify(collected) }));
+                        const draft = (merged.data as Record<string, any>)?.understand?.draft;
+                        if (draft) unDrafts = [...unDrafts, draft];
+                    } catch (error) {
+                        unDrafts = [...unDrafts, { kind, failed: true, reason: error instanceof Error ? error.message : 'failed' }];
+                    }
+                    continue;
+                }
                 try {
                     const response = await sicoPostAction('understand', understandFields({ action: 'draft', kind, ...(cite ? { asset_cite: cite } : {}) }));
                     const draft = (response.data as Record<string, any>)?.understand?.draft;
@@ -1723,17 +1748,20 @@
                                 <p>{d.objective === 'not_rated' ? 'No objective passed the checks.' : d.objective}</p>
                             {:else if d.kind === 'profile'}
                                 <h4>Organization profile <span class="footnote">draft · not saved</span></h4>
-                                <ul class="un-list">{#each d.statements as st}<li><strong>{st.topic}</strong> — {st.text}<span class="cs-note">{st.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>
+                                {#if d.merged_from_departments}<p class="cs-note">Merged by code from the department profiles; every statement was checked again.</p>{/if}
+                                <ul class="un-list">{#each d.statements as st}<li><strong>{st.topic}</strong>{st.department ? ` (${st.department})` : ''} — {st.text}<span class="cs-note">{st.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>
                             {:else if d.kind === 'scope'}
                                 <h4>Scope <span class="footnote">draft · not saved</span></h4>
                                 <p class="cs-note">Departments: {d.included.departments.join(', ')} · Assets: {d.included.assets.length} · Suppliers: {d.included.suppliers.join(', ') || 'none'} · Files: {d.included.files.length}</p>
-                                {#if d.information_types.length}<p><strong>Information types</strong></p><ul class="un-list">{#each d.information_types as it}<li>{it.text}<span class="cs-note">{it.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>{/if}
+                                <p><strong>Information types</strong> <span class="cs-note">Candidates found by code: {(d.information_type_candidates ?? []).map((t: Record<string, any>) => t.type).join(', ') || 'none'}</span></p>
+                                {#if d.information_types.length}<ul class="un-list">{#each d.information_types as it}<li><strong>{it.type}</strong> — {it.text}<span class="cs-note">{it.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>{/if}
                                 {#if d.exclusions.length}<p><strong>Exclusions</strong></p><ul class="un-list">{#each d.exclusions as it}<li>{it.text}</li>{/each}</ul>{/if}
                                 <p><strong>Missing information</strong></p>
                                 <ul class="un-list">{#each d.missing_information as it}<li>{it.text}{#if it.by_code}<span class="cs-new">from the records</span>{/if}</li>{/each}</ul>
                             {:else if d.kind === 'asset'}
                                 <h4>Asset review: {d.asset} <span class="footnote">draft · not saved · scale {d.scale}</span></h4>
                                 <p class="cs-note">Owner: {d.owner.present ? d.owner.owners.join(', ') : 'Owner missing (from the record)'}</p>
+                                {#if d.status === 'needs_review'}<p class="cs-new">Needs review — {d.reason}</p>{/if}
                                 <dl class="cs-rating">
                                     {#each ['confidentiality', 'integrity', 'availability'] as dim}
                                         <dt>{dim}</dt><dd>{levelText(d.ratings[dim])}{#if d.ratings[dim].rationale} — {d.ratings[dim].rationale}{/if}{#if d.ratings[dim].sources?.length}<span class="cs-note">{d.ratings[dim].sources.map(sourceText).join(' | ')}</span>{/if}</dd>
@@ -1742,7 +1770,7 @@
                             {/if}
                             {#if d.removed?.length}
                                 <details class="cs-skipped"><summary>Removed by the checks ({d.removed.length})</summary>
-                                    <ul>{#each d.removed as r}<li>{r.reason}: {r.sentence}</li>{/each}</ul>
+                                    <ul>{#each d.removed as r}<li>{r.reason}: {r.sentence}{r.source_key ? ` (${r.source_key})` : ''}</li>{/each}</ul>
                                 </details>
                             {/if}
                         </article>
