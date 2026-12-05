@@ -295,3 +295,35 @@ class UnderstandTests(TestCase):
         self.assertFalse(response.data["business_records_written"])
         self.assertIn("compliance gap assessment", response.data["draft"]["objective"])
         self.assertEqual(grc_state(), before)
+
+    # -- live run 2 fixes: objective may restate the purpose; scope retries; candidate keys are real
+
+    def test_objective_may_restate_the_purpose(self):
+        ctx = self.ctx(purpose="Prepare for the certification audit of the company next year.")
+        draft = ou.gate_draft("objective", {"objective": "This compliance gap assessment will prepare for the "
+                                                         "certification audit of the company next year."}, ctx)
+        self.assertNotEqual(draft["objective"], "not_rated")
+
+    def test_candidate_keys_are_citable(self):
+        ctx = self.ctx()
+        for t in ctx.info_types:
+            self.assertTrue(t["cite_one_of"])
+            for example in t["cite_one_of"]:
+                self.assertIn(ou._norm_key(example["source_key"]), ctx.citable, t["type"])
+
+    def test_scope_retries_then_needs_review_with_the_code_parts(self):
+        from ai_onboarding.llm_errors import AiProviderError
+
+        class Down:
+            calls = 0
+
+            def generate_structured(self, **kw):
+                Down.calls += 1
+                raise AiProviderError("ai_provider_request_failed", "timed out")
+
+        sel = SimpleNamespace(provider=Down(), config=SimpleNamespace(model="m", timeout_seconds=60, max_output_tokens=1200))
+        draft = ou.generate_draft(sel, self.ctx(), "scope")
+        self.assertEqual(Down.calls, 2)
+        self.assertEqual(draft["status"], ou.NEEDS_REVIEW)
+        self.assertEqual(len([m for m in draft["missing_information"] if m.get("by_code")]), 5)
+        self.assertTrue(draft["information_type_candidates"])

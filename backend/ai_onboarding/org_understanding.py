@@ -254,16 +254,19 @@ def information_type_candidates(ctx: Context) -> list[dict]:
     """Information types shown by the files' names/columns and the assets (code, no model)."""
     out = []
     for name, cues in INFORMATION_TYPES:
-        keys = []
+        keys, examples = [], []
         for f in ctx.view["files"]:
             words = _words(" ".join([f["name"], *f["columns"]]).replace("_", " "))
             if any(c in words for c in cues):
                 keys.append(f["id"])
+                if f["samples"]:  # a real unit key the model can cite for this type
+                    examples.append({"source_key": f["samples"][0]["key"], "file": f["name"]})
         for a in ctx.assets:
             if any(c in _words(a["name"]) for c in cues):
                 keys.append(a["cite"])
+                examples.append({"source_key": a["cite"], "asset": a["name"]})
         if keys:
-            out.append({"type": name, "sources": keys})
+            out.append({"type": name, "sources": keys, "cite_one_of": examples[:6]})
     return out
 
 
@@ -310,8 +313,8 @@ def _seq(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", (text or "").casefold()))
 
 
-def check_statement(text: str, source_key: str | None, ctx: Context, *,
-                    need_source: bool = True) -> tuple[str | None, dict | None]:
+def check_statement(text: str, source_key: str | None, ctx: Context, *, need_source: bool = True,
+                    check_purpose: bool = True) -> tuple[str | None, dict | None]:
     """None and the resolved source if the statement passes, else the failure code."""
     text = str(text or "").strip()
     if _BRACKET.search(text):
@@ -337,7 +340,7 @@ def check_statement(text: str, source_key: str | None, ctx: Context, *,
     if _VERDICT.search(text):
         return "verdict_not_allowed", found
     # The purpose is not evidence: 6+ words repeated from it must also be in the cited source.
-    if ctx.purpose:
+    if ctx.purpose and check_purpose:
         p_words = _seq(ctx.purpose).split()
         said, backed = f" {_seq(text)} ", f" {_seq(cited_text)} "
         for i in range(len(p_words) - 5):
@@ -351,10 +354,11 @@ def _source_view(found: dict) -> dict:
     return {"cite": found["key"], **found["source"]}
 
 
-def gate_statement(item: dict, ctx: Context, *, need_source: bool = True, **extra) -> tuple[dict | None, dict | None]:
+def gate_statement(item: dict, ctx: Context, *, need_source: bool = True, check_purpose: bool = True,
+                   **extra) -> tuple[dict | None, dict | None]:
     """(kept statement, None) or (None, removed record)."""
     text, key = str(item.get("text") or "").strip(), (item.get("source_key") or "").strip() or None
-    reason, found = check_statement(text, key, ctx, need_source=need_source)
+    reason, found = check_statement(text, key, ctx, need_source=need_source, check_purpose=check_purpose)
     if reason:
         return None, {"sentence": text, "source_key": key, "reason": reason, **extra}
     kept = {"text": text, "source_key": key, "sources": [_source_view(found)] if found else [], **extra}
@@ -450,11 +454,28 @@ def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None
             return needs_review(ctx, asset, failure, scale_name)
         return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
     payload = {"task": TASKS[kind], "context": ctx.view}
-    if kind == "scope":
-        payload["information_type_candidates"] = ctx.info_types
+    if kind == "scope":  # a smaller context: names and columns, the candidates and their keys (no samples)
+        payload["context"] = {
+            "organization": ctx.organization, "scope": ctx.scope_name,
+            "assets": [{"key": a["key"], "name": a["name"], "type": a["type"]} for a in ctx.view["records"]["assets"]],
+            "suppliers": [{"key": s["key"], "name": s["name"]} for s in ctx.view["records"]["suppliers"]],
+            "files": [{"id": f["id"], "name": f["name"], "columns": f["columns"][:10]} for f in ctx.view["files"]]}
+        payload["information_type_candidates"] = [{"type": t["type"], "cite_one_of": t["cite_one_of"]}
+                                                  for t in ctx.info_types]
     schema = _schema(kind, scale_labels, [t["type"] for t in ctx.info_types])
-    output = _call(selection, kind, payload, schema, 400 if kind == "objective" else 900)
-    return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
+    failure = None
+    for _attempt in range(2):  # one retry on a technical failure
+        try:
+            output = _call(selection, kind, payload, schema, 400 if kind == "objective" else 900)
+            return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
+        except (AiProviderError, TimeoutError, ValidationError) as exc:
+            failure = getattr(exc, "error_code", None) or type(exc).__name__
+    if kind == "scope":  # the parts written by code are still valid; the model's part needs a person
+        draft = gate_draft("scope", {"information_types": [], "exclusions": [], "missing_information": []}, ctx)
+        draft.update(status=NEEDS_REVIEW, reason=f"The AI part of the scope failed twice ({failure}); "
+                                                   "information types, exclusions and requests need a person.")
+        return draft
+    raise AiProviderError(failure or "provider_failure", f"The AI {kind} draft failed twice ({failure}).")
 
 
 def _base(kind: str, ctx: Context) -> dict:
@@ -480,7 +501,8 @@ def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = No
     removed: list[dict] = []
     draft = _base(kind, ctx)
     if kind == "objective":
-        kept, gone = gate_statement({"text": output.get("objective", "")}, ctx, need_source=False)
+        # The objective states the purpose by design: the purpose check applies to facts only.
+        kept, gone = gate_statement({"text": output.get("objective", "")}, ctx, need_source=False, check_purpose=False)
         removed += [gone] if gone else []
         draft["objective"] = kept["text"] if kept else NOT_RATED
     elif kind == "profile":
