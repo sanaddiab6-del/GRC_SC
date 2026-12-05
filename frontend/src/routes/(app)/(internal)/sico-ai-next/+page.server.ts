@@ -702,6 +702,28 @@ export const actions = {
             return fail(502, { pre_assessment_error: 'One AI pre-assessment step failed. Nothing was saved.' });
         }
     },
+    // Scope & sources (read-only, no model): organizations, records in scope, file preview.
+    scope_sources: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { scope_sources_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        const action = String(form.get('action') ?? '');
+        if (!['organizations', 'resolve', 'preview'].includes(action)) {
+            return fail(400, { scope_sources_error: 'Unknown request.' });
+        }
+        const payload: Record<string, unknown> = { action };
+        for (const key of ['domain_id', 'perimeter_id', 'evidence_id']) {
+            const value = String(form.get(key) ?? '');
+            if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
+        }
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/scope-sources/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { scope_sources_error: caseSaveMessage(data) });
+            return { scope_sources: data };
+        } catch {
+            return fail(502, { scope_sources_error: 'SICO could not read the scope.' });
+        }
+    },
     // Review & save to SICO (2026-12-03): plan / preview / save one stage of the accepted case
     // drafts through the backend adapter and the engagement prepare -> approve -> commit path.
     case_save_scope: async (event) => {

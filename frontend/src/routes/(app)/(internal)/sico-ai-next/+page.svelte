@@ -63,6 +63,14 @@
     let preAssessResult = $state<Record<string, any> | null>(null);
     // Review & save to SICO: the accepted case drafts become native records, stage by stage,
     // through preview (dry-run) -> approval of the exact digest -> commit. Flags are read only.
+    // Scope & sources (read-only, deterministic code): organization + scope, records and files.
+    let ssOrgs = $state<Record<string, any>[]>([]);
+    let ssDomainId = $state('');
+    let ssPerimeterId = $state('');
+    let ssResult = $state<Record<string, any> | null>(null);
+    let ssPreview = $state<Record<string, any> | null>(null);
+    let ssBusy = $state(false);
+    let ssError = $state('');
     let saveScope = $state<Record<string, any> | null>(null);
     let saveDomainId = $state('');
     let saveRiskAssessmentId = $state('');
@@ -396,6 +404,7 @@
             }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
+    onMount(() => { void loadScopeOrganizations(); });
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     function safeRejections(source: unknown): Record<string, unknown> {
         const out: Record<string, unknown> = {};
@@ -1063,12 +1072,62 @@
         }
         if (parsed.type !== 'success') {
             const body = parsed.type === 'failure' ? (parsed.data as Record<string, any>) : null;
-            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? 'The requested operation could not finish.'));
+            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? 'The requested operation could not finish.'));
             // Allowlisted rejection codes only (quality_draft_one); unused by other actions.
             if (body?.rejection) Object.assign(failure, { rejection: body.rejection });
             throw failure;
         }
         return parsed;
+    }
+
+    // ---- Scope & sources (read-only) --------------------------------------------------------
+    async function scopeSourcesCall(fields: Record<string, string>) {
+        const response = await sicoPostAction('scope_sources', fields);
+        return (response.data as Record<string, any>)?.scope_sources ?? null;
+    }
+    async function scopeSourcesRun(task: () => Promise<void>) {
+        if (ssBusy) return;
+        ssBusy = true; ssError = '';
+        try { await task(); } catch (error) {
+            ssError = error instanceof Error ? error.message : 'The scope could not be read.';
+        } finally { ssBusy = false; }
+    }
+    function loadScopeOrganizations() {
+        return scopeSourcesRun(async () => {
+            ssOrgs = (await scopeSourcesCall({ action: 'organizations' }))?.organizations ?? [];
+        });
+    }
+    function scopeDepartments(): Record<string, any>[] {
+        return ssOrgs.find((o) => o.id === ssDomainId)?.departments ?? [];
+    }
+    function resolveScopeSources() {
+        ssResult = null; ssPreview = null;
+        if (!ssDomainId) return;
+        void scopeSourcesRun(async () => {
+            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId });
+        });
+    }
+    function previewScopeFile(evidenceId: string) {
+        void scopeSourcesRun(async () => {
+            ssPreview = await scopeSourcesCall({ action: 'preview', domain_id: ssDomainId, perimeter_id: ssPerimeterId,
+                evidence_id: evidenceId });
+        });
+    }
+    function locatorText(locator: Record<string, any>): string {
+        if (locator.sheet) return `Sheet "${locator.sheet}", row ${locator.row}`;
+        if (locator.table) return `Table ${locator.table}, row ${locator.row}`;
+        if (locator.paragraph) return `Paragraph ${locator.paragraph}`;
+        if (locator.page) return `Page ${locator.page}, line ${locator.line}`;
+        return `Row ${locator.row}`;
+    }
+    function fileExtent(file: Record<string, any>): string {
+        if (file.status !== 'read') return '—';
+        if (file.pages) return `${file.pages} page${file.pages === 1 ? '' : 's'}`;
+        const parts = [];
+        if (file.rows !== null && file.rows !== undefined) parts.push(`${file.rows} rows`);
+        if (file.sheets?.length > 1) parts.push(`${file.sheets.length} sheets`);
+        if (file.paragraphs) parts.push(`${file.paragraphs} paragraphs`);
+        return parts.join(' · ') || `${file.unit_count} units`;
     }
 
     // ---- Review & save to SICO -------------------------------------------------------------
@@ -1517,6 +1576,62 @@
             <span class="scope-pill">Uses your GRC permissions</span>
         </header>
 
+        <section class="report ss-section" aria-label="Scope and sources">
+            <h2>Scope &amp; sources</h2>
+            <p class="report-intro">Read-only. Choose an organization and a scope to see the records and files SICO will read. Files are read by code, not by AI; their content is treated as data, and nothing written inside a file is followed.</p>
+            <div class="cs-scope">
+                <label>Organization
+                    <select bind:value={ssDomainId} disabled={ssBusy} onchange={() => { ssPerimeterId = ''; resolveScopeSources(); }}>
+                        <option value="">Choose an organization…</option>
+                        {#each ssOrgs as org (org.id)}<option value={org.id}>{org.name}</option>{/each}
+                    </select>
+                </label>
+                <label>Scope
+                    <select bind:value={ssPerimeterId} disabled={ssBusy || !ssDomainId} onchange={resolveScopeSources}>
+                        <option value="">Whole organization</option>
+                        {#each scopeDepartments() as dept (dept.id)}<option value={dept.id}>{dept.department}</option>{/each}
+                    </select>
+                </label>
+            </div>
+            {#if ssBusy}<p class="footnote" role="status">Reading the scope…</p>{/if}
+            {#if ssResult}
+                <ul class="pa-result-counts ss-counts">
+                    <li class="pa-count pa-tbc"><strong>{ssResult.counts.assets}</strong><span>Assets</span></li>
+                    <li class="pa-count pa-tbc"><strong>{ssResult.counts.suppliers}</strong><span>Suppliers</span></li>
+                    <li class="pa-count pa-tbc"><strong>{ssResult.counts.teams}</strong><span>Teams</span></li>
+                    <li class="pa-count {ssResult.counts.files_not_read ? 'pa-partial' : 'pa-na'}"><strong>{ssResult.counts.files_read}/{ssResult.counts.files}</strong><span>Files read{ssResult.counts.files_not_read ? ` · ${ssResult.counts.files_not_read} not read` : ''}</span></li>
+                </ul>
+                {#if ssResult.files.length}
+                    <table class="ss-files">
+                        <thead><tr><th>File</th><th>Type</th><th>Size</th><th>Rows / pages</th><th>Status</th><th></th></tr></thead>
+                        <tbody>
+                            {#each ssResult.files as file (file.evidence_id)}
+                                <tr>
+                                    <td><strong>{file.file_name ?? '—'}</strong><span class="cs-note">{file.evidence_name} · {(file.labels ?? []).join(', ')}</span></td>
+                                    <td>{(file.file_type ?? '').toUpperCase()}</td>
+                                    <td>{file.size ? `${Math.max(1, Math.round(file.size / 1024))} KB` : '—'}</td>
+                                    <td>{fileExtent(file)}</td>
+                                    <td>{#if file.status === 'read'}<span class="ss-read">Read</span>{:else}<span class="cs-new">Not read — needs human review</span><span class="cs-note">{file.reason}</span>{/if}</td>
+                                    <td>{#if file.status === 'read'}<button type="button" class="ss-preview-btn" disabled={ssBusy} onclick={() => previewScopeFile(file.evidence_id)}>Preview</button>{/if}</td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                {:else}
+                    <p class="footnote">No file in this scope.</p>
+                {/if}
+                {#if ssPreview}
+                    <div class="cs-preview" role="status">
+                        <strong>Preview: {ssPreview.file.file_name} — first {ssPreview.units.length} source units</strong>
+                        <span class="cs-digest">SHA-256 {String(ssPreview.file.sha256 ?? '').slice(0, 16)}… · version {ssPreview.file.version}</span>
+                        <ol class="ss-units">
+                            {#each ssPreview.units as unit, i (i)}<li><span class="cs-ref">{locatorText(unit.locator)}</span> {unit.text}</li>{/each}
+                        </ol>
+                    </div>
+                {/if}
+            {/if}
+            {#if ssError}<p class="message error" role="alert">{ssError}</p>{/if}
+        </section>
         <section class="report" aria-label="Build a GRC case" id="start-grc-case">
             <div class="report-head">
                 <h2>Build a GRC case</h2>
@@ -1886,6 +2001,17 @@
     .cs-items li { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; font-size:13px; color:#dbe8f2; }
     .cs-ref { font-family:monospace; font-size:12px; color:#9eb4c9; }
     .cs-link { color:#73e2c9; font-size:12px; font-weight:700; }
+    .ss-section { display:grid; gap:12px; }
+    .ss-section h2 { margin:0; }
+    .ss-counts { margin-top:4px; }
+    .ss-files { width:100%; border-collapse:collapse; font-size:13px; color:#dbe8f2; }
+    .ss-files th { text-align:left; font-size:12px; color:#9eb4c9; font-weight:600; padding:6px 8px; border-bottom:1px solid #355166; }
+    .ss-files td { padding:8px; border-bottom:1px solid #1f3247; vertical-align:top; }
+    .ss-files td strong { display:block; }
+    .ss-read { color:#73e2c9; font-weight:700; font-size:12px; }
+    .ss-preview-btn { border:0; border-radius:8px; padding:6px 12px; background:#73e2c9; color:#082630; font-weight:700; cursor:pointer; }
+    .ss-preview-btn:disabled { opacity:.5; cursor:not-allowed; }
+    .ss-units { margin:0; padding-left:20px; display:grid; gap:4px; font-size:12px; color:#dbe8f2; }
     .cs-new { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid #b58e44; color:#f3deaf; background:#342c1b; }
     .cs-note { flex-basis:100%; font-size:12px; color:#9eb4c9; }
     .cs-rating { flex-basis:100%; margin:4px 0 0; display:grid; grid-template-columns:repeat(6,auto minmax(0,1fr)); gap:4px 8px; font-size:12px; }
