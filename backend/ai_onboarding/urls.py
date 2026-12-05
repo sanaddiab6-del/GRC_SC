@@ -352,3 +352,9 @@ urlpatterns += [
     path('workforce/case-drafts/save/scope/', CaseDraftSaveScopeView.as_view(), name='sico-case-drafts-save-scope'),
     path('workforce/case-drafts/save/review/', CaseDraftSaveReviewView.as_view(), name='sico-case-drafts-save-review'),
 ]
+
+# SICO data-driven input: read-only "Scope & sources" (scope resolver + evidence reader, no model).
+from .scope_sources_views import ScopeSourcesView
+urlpatterns += [
+    path('workforce/scope-sources/', ScopeSourcesView.as_view(), name='sico-scope-sources'),
+]
