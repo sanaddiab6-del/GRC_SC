@@ -23,7 +23,7 @@ TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 
 
 class UnderstandInput(serializers.Serializer):
-    action = serializers.ChoiceField(choices=["inputs", "context", "draft"])
+    action = serializers.ChoiceField(choices=["inputs", "context", "draft", "merge_profile"])
     domain_id = serializers.UUIDField(required=False, allow_null=True)
     perimeter_id = serializers.UUIDField(required=False, allow_null=True)
     framework_id = serializers.UUIDField(required=False, allow_null=True)
@@ -33,6 +33,8 @@ class UnderstandInput(serializers.Serializer):
     purpose = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
     kind = serializers.ChoiceField(choices=list(ou.DRAFT_KINDS), required=False)
     asset_cite = serializers.RegexField(regex=re.compile(r"^A\d{1,3}$"), required=False)
+    # merge_profile: the department profile statements, checked again by code (no model call).
+    statements = serializers.ListField(child=serializers.DictField(), required=False, max_length=80, default=list)
 
     def validate(self, attrs):
         if attrs["action"] != "inputs":
@@ -83,8 +85,16 @@ class UnderstandView(APIView):
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         size = len(json.dumps(ctx.view, ensure_ascii=False))
+        if values["action"] == "merge_profile":
+            items = [{"text": str(i.get("text") or "")[:300], "source_key": str(i.get("source_key") or "")[:60],
+                      "topic": str(i.get("topic") or "")[:20], "department": str(i.get("department") or "")[:80]}
+                     for i in values["statements"]]
+            return Response({"draft": ou.merge_profiles(ctx, items), "business_records_written": False})
         if values["action"] == "context":
             return Response({"context": ctx.view, "context_chars": size, "approx_tokens": size // 4,
+                             "departments": [{"id": d["id"], "department": d["department"]} for d in next(
+                                 (o["departments"] for o in ss.organizations(request.user)
+                                  if o["id"] == str(values["domain_id"])), [])] if not values.get("perimeter_id") else [],
                              "assets": [{"cite": a["cite"], "name": a["name"]} for a in ctx.assets],
                              "citable_sources": len(ctx.citable), "business_records_written": False})
         asset = None

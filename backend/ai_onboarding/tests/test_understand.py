@@ -95,7 +95,7 @@ class UnderstandTests(TestCase):
         self.assertEqual(next(f for f in ctx.view["files"] if f["name"] == "backup_log_90_days.csv")["date_range"],
                          ["2026-09-02", "2026-11-30"])
         # Every unit is citable even though only 3 samples per file are sent.
-        self.assertIn(ou._norm_key(f"{accounts['id']} row 71"), ctx.citable)
+        self.assertIn(ou._norm_key(f"{accounts['id']}:row71"), ctx.citable)
         self.assertEqual(len(ctx.view["records"]["assets"]), 20)
         print(f"\nCONTEXT_CHARS {size}")
 
@@ -118,42 +118,153 @@ class UnderstandTests(TestCase):
     def test_citation_gate(self):
         ctx = self.ctx()
         accounts = self.file_id(ctx, "it_active_accounts_export.csv")
-        check = lambda s: ou.check_sentence(s, ctx)[0]  # noqa: E731
-        self.assertEqual(check("Directory accounts are exported with their status [F99 row 3]."), "unknown_source")
-        self.assertEqual(check("An account shows status \"Locked forever\" in the export "
-                               f"[{accounts} row 71]."), "quote_not_in_source")
-        self.assertIsNone(check(f"The export lists the account of Jana Hamdan as \"Enabled\" [{accounts} row 71]."))
-        self.assertEqual(check("The company runs a payment platform."), "no_citation")
-        self.assertEqual(check(f"The export lists 450 accounts [{accounts} row 71]."), "invented_number")
-        self.assertEqual(check(f"Accounts are managed in Oracle Identity Manager [{accounts} row 71]."), "invented_name")
-        self.assertEqual(check(f"This account is non-compliant [{accounts} row 71]."), "verdict_not_allowed")
+        check = lambda text, key: ou.check_statement(text, key, ctx)[0]  # noqa: E731
+        self.assertEqual(check("Directory accounts are exported with their status.", "F99:row3"), "unknown_source")
+        self.assertEqual(check("An account shows status \"Locked forever\" in the export.", f"{accounts}:row71"),
+                         "quote_not_in_source")
+        self.assertIsNone(check("The export lists the account of Jana Hamdan as \"Enabled\".", f"{accounts}:row71"))
+        self.assertIsNone(check("The export lists the account of Jana Hamdan.", f"{accounts} row 71"))  # same key
+        self.assertEqual(check("The company runs a payment platform.", None), "no_citation")
+        self.assertEqual(check("The export lists 450 accounts.", f"{accounts}:row71"), "invented_number")
+        self.assertEqual(check("Accounts are managed in Oracle Identity Manager.", f"{accounts}:row71"), "invented_name")
+        self.assertEqual(check("This account is non-compliant.", f"{accounts}:row71"), "verdict_not_allowed")
+
+    # -- fix 1: the citation is a required field -----------------------------------------------
+
+    def test_source_key_is_a_required_field_and_inline_brackets_are_refused(self):
+        ctx = self.ctx()
+        accounts = self.file_id(ctx, "it_active_accounts_export.csv")
+        self.assertEqual(ou.check_statement(f"The export lists Jana Hamdan [{accounts}:row71].", f"{accounts}:row71",
+                                            ctx)[0], "inline_citation_not_accepted")
+        self.assertEqual(ou.check_statement(f"The export lists Jana Hamdan [{accounts}:row71].", None, ctx)[0],
+                         "inline_citation_not_accepted")
+        schema = ou._schema("profile", ["1", "2", "3", "4"])
+        item = schema["properties"]["statements"]["items"]
+        self.assertEqual(item["required"], ["text", "source_key", "topic"])
+        self.assertEqual(item["properties"]["text"]["pattern"], r"^[^\[\]]*$")
+        draft = ou.gate_draft("profile", {"statements": [
+            {"topic": "business", "text": "The export lists Jana Hamdan.", "source_key": f"{accounts}:row71"},
+            {"topic": "business", "text": f"The company has accounts [{accounts}:row71].", "source_key": ""}]}, ctx)
+        self.assertEqual([s["text"] for s in draft["statements"]], ["The export lists Jana Hamdan."])
+        self.assertEqual(draft["removed"][0]["reason"], "inline_citation_not_accepted")
+
+    # -- fix 2: a name may come from any source in scope ---------------------------------------
+
+    def test_names_from_any_source_in_scope_numbers_only_from_the_cited_one(self):
+        ctx = self.ctx()
+        backup = self.file_id(ctx, "backup_log_90_days.csv")
+        # "Jana Hamdan" is in the accounts export, not in the backup log row that is cited.
+        self.assertIsNone(ou.check_statement("Jana Hamdan appears among the staff of the company.", f"{backup}:row2", ctx)[0])
+        self.assertEqual(ou.check_statement("Backups are copied to Veeam Cloud.", f"{backup}:row2", ctx)[0],
+                         "invented_name")
+        self.assertEqual(ou.check_statement("The backup job runs at 23:45.", f"{backup}:row2", ctx)[0], "invented_number")
+        # PayEase (the HR payroll supplier) is in the organization's scope but not in the IT scope.
+        self.assertIsNone(ou.check_statement("Payroll is processed by PayEase.", f"{backup}:row2", ctx)[0])
+        it_ctx = self.ctx("IT")
+        self.assertEqual(ou.check_statement("Payroll is processed by PayEase.",
+                                            f"{self.file_id(it_ctx, 'backup_log_90_days.csv')}:row2", it_ctx)[0],
+                         "invented_name")
 
     def test_purpose_text_is_not_evidence(self):
         ctx = self.ctx(purpose="We believe all backups are restore tested every month by IT.")
         backup = self.file_id(ctx, "backup_log_90_days.csv")
-        self.assertEqual(ou.check_sentence("All backups are restore tested every month [purpose].", ctx)[0],
+        self.assertEqual(ou.check_statement("All backups are restore tested every month.", "purpose", ctx)[0],
                          "unknown_source")
-        self.assertEqual(ou.check_sentence(f"All backups are restore tested every month by IT [{backup} row 2].", ctx)[0],
+        self.assertEqual(ou.check_statement("All backups are restore tested every month by IT.", f"{backup}:row2", ctx)[0],
                          "objective_used_as_evidence")
-        self.assertIsNone(ou.check_sentence(f"A nightly backup job runs for the production wallet database "
-                                            f"[{backup} row 2].", ctx)[0])
-        self.assertNotIn("purpose", json.dumps(sorted(ctx.citable)))
+        self.assertIsNone(ou.check_statement("A nightly backup job runs for the production wallet database.",
+                                             f"{backup}:row2", ctx)[0])
 
-    # -- drafts ---------------------------------------------------------------------------------
+    # -- fix 3: the organization profile is merged from department profiles --------------------
+
+    def test_keys_are_stable_and_the_organization_profile_merges_department_statements(self):
+        whole, it_ctx = self.ctx(), self.ctx("IT")
+        self.assertEqual(self.file_id(whole, "backup_log_90_days.csv"), self.file_id(it_ctx, "backup_log_90_days.csv"))
+        backup = self.file_id(whole, "backup_log_90_days.csv")
+        statements = [
+            {"topic": "processes", "text": "A nightly backup job runs for the production wallet database.",
+             "source_key": f"{backup}:row2", "department": "IT"},
+            {"topic": "processes", "text": "A nightly backup job runs for the production wallet database.",
+             "source_key": f"{backup}:row2", "department": "Finance"},
+            {"topic": "business", "text": "Backups are copied to Veeam Cloud.", "source_key": f"{backup}:row2",
+             "department": "IT"}]
+        merged = ou.merge_profiles(whole, statements)
+        self.assertEqual(len(merged["statements"]), 1)  # duplicate merged
+        self.assertEqual(merged["removed"][0]["reason"], "invented_name")  # same gates again
+        self.assertTrue(merged["merged_from_departments"])
+        self.assertEqual(merged["statements"][0]["sources"][0]["file"], "backup_log_90_days.csv")
+
+    # -- fix 4: asset reviews retry once, then "needs review" ----------------------------------
+
+    def test_asset_review_retries_once_then_needs_review(self):
+        from ai_onboarding.llm_errors import AiProviderError
+
+        ctx = self.ctx()
+        asset = self.asset(ctx, "Backup server (DUMMY)")
+        good = {name: {"level": "3", "rationale": "The backup server holds wallet database copies.", "source_key": asset["cite"]}
+                for name in ou.CIA}
+
+        class Flaky:
+            def __init__(self, failures):
+                self.failures, self.calls = failures, []
+
+            def generate_structured(self, **kw):
+                self.calls.append(kw)
+                if len(self.calls) <= self.failures:
+                    raise AiProviderError("local_ai_invalid_json", "The local AI provider did not return a valid JSON object.")
+                return json.loads(json.dumps(good))
+
+        once = SimpleNamespace(provider=Flaky(1), config=SimpleNamespace(model="m", timeout_seconds=60, max_output_tokens=1200))
+        draft = ou.generate_draft(once, ctx, "asset", asset=asset)
+        self.assertEqual(len(once.provider.calls), 2)
+        self.assertEqual(draft["ratings"]["confidentiality"]["level"], "3")
+        self.assertEqual(once.provider.calls[0]["max_output_tokens"], ou.ASSET_TOKENS)
+        twice = SimpleNamespace(provider=Flaky(2), config=once.config)
+        draft = ou.generate_draft(twice, ctx, "asset", asset=asset)
+        self.assertEqual(draft["status"], ou.NEEDS_REVIEW)
+        self.assertIn("failed twice", draft["reason"])
+        self.assertTrue(all(r["level"] == "not_rated" for r in draft["ratings"].values()))
+
+    # -- fix 5: information types are candidates found by code -------------------------------
+
+    def test_information_types_are_code_candidates_described_with_a_source(self):
+        ctx = self.ctx()
+        types = {t["type"]: t["sources"] for t in ctx.info_types}
+        for expected in ("Card and payment transaction data", "Employee and HR data", "Logs and monitoring data",
+                         "Identity and access data"):
+            self.assertIn(expected, types)
+        training = self.file_id(ctx, "security_training_records.xlsx")
+        backup = self.file_id(ctx, "backup_log_90_days.csv")
+        self.assertIn(training, types["Employee and HR data"])
+        draft = ou.gate_draft("scope", {"information_types": [
+            {"type": "Employee and HR data", "text": "Training records list staff by department.",
+             "source_key": f"{training}:Training:row2"},
+            {"type": "Employee and HR data", "text": "The backup job copies the wallet database.",
+             "source_key": f"{backup}:row2"},
+            {"type": "Medical data", "text": "The company keeps staff records.", "source_key": f"{training}:Training:row2"}],
+            "exclusions": [], "missing_information": []}, ctx)
+        self.assertEqual([i["text"] for i in draft["information_types"]], ["Training records list staff by department."])
+        self.assertEqual(sorted(r["reason"] for r in draft["removed"]), ["source_not_of_this_type", "type_not_a_candidate"])
+        schema = ou._schema("scope", ["1"], [t["type"] for t in ctx.info_types])
+        self.assertEqual(schema["properties"]["information_types"]["items"]["properties"]["type"]["enum"],
+                         [t["type"] for t in ctx.info_types])
+
+    # -- earlier checks, new format ------------------------------------------------------------
 
     def test_asset_review_rates_on_the_native_scale_and_owner_comes_from_the_record(self):
         ctx = self.ctx()
         unowned = self.asset(ctx, "Backup server (DUMMY)")
-        cite = unowned["cite"]
-        output = {"confidentiality": {"level": "3", "rationale": f"The backup server holds copies of the wallet database [{cite}]."},
-                  "integrity": {"level": "4", "rationale": "Backups must be exact copies."},
-                  "availability": {"level": "not_rated", "rationale": f"No availability need is recorded [{cite}]."}}
+        key = unowned["cite"]
+        output = {"confidentiality": {"level": "3", "rationale": "The backup server holds copies of the wallet database.",
+                                      "source_key": key},
+                  "integrity": {"level": "4", "rationale": "Backups must be exact copies.", "source_key": "nowhere"},
+                  "availability": {"level": "not_rated", "rationale": "No availability need is recorded.", "source_key": key}}
         sel = selection(output)
         draft = ou.generate_draft(sel, ctx, "asset", asset=unowned)
         self.assertEqual(draft["owner"], {"present": False, "owners": [], "note": "Owner missing (computed from the record)."})
         self.assertEqual((draft["ratings"]["confidentiality"]["level"], draft["ratings"]["confidentiality"]["native_value"]),
                          ("3", 2))  # scale 1-4: displayed 3 = stored 2
-        self.assertEqual(draft["ratings"]["integrity"]["level"], "not_rated")  # uncited rationale
+        self.assertEqual(draft["ratings"]["integrity"]["level"], "not_rated")  # unknown source
         self.assertEqual(draft["ratings"]["availability"]["level"], "not_rated")
         self.assertEqual(sel.provider.payloads[0]["scale"]["levels"], ["1", "2", "3", "4"])
         self.assertNotIn("units", json.dumps(sel.provider.payloads[0]))
@@ -163,19 +274,15 @@ class UnderstandTests(TestCase):
 
     def test_scope_draft_lists_records_by_code_and_flags_the_5_assets_without_owner(self):
         ctx = self.ctx()
-        supplier = self.file_id(ctx, "supplier_register.xlsx")
-        output = {"information_types": [f"The supplier register records customer records access by a call center [{supplier} row 2].",
-                                        "Card data is stored everywhere."],
-                  "exclusions": [], "missing_information": ["Restore test records for the backups."]}
-        draft = ou.gate_draft("scope", output, ctx)
+        draft = ou.gate_draft("scope", {"information_types": [], "exclusions": [],
+                                        "missing_information": [{"text": "Restore test records for the backups."}]}, ctx)
         owners = [m for m in draft["missing_information"] if m.get("by_code") and m["text"].startswith("Owner not recorded")]
-        self.assertEqual(sorted(m["text"].split(" for ")[1].split(" [")[0] for m in owners),
+        self.assertEqual(sorted(m["text"].split(" for ")[1].rsplit(" (", 1)[0] for m in owners),
                          ["Backup server (DUMMY)", "Call recording archive (DUMMY)", "Card transaction data (DUMMY)",
                           "Recruitment portal (DUMMY)", "VPN gateway (DUMMY)"])
         self.assertEqual(len(draft["included"]["assets"]), 20)
         self.assertEqual(draft["included"]["departments"], ["Customer Service", "Finance", "HR", "IT"])
-        self.assertEqual(len(draft["information_types"]), 1)
-        self.assertEqual(draft["removed"][0]["reason"], "no_citation")
+        self.assertEqual(draft["missing_information"][-1]["text"], "Restore test records for the backups.")
 
     def test_draft_endpoint_writes_nothing(self):
         before = grc_state()
