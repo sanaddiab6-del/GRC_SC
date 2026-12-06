@@ -757,6 +757,40 @@ export const actions = {
             return fail(502, { understand_error: 'SICO could not prepare the draft.' });
         }
     },
+    // Step 2 "Checks & discovered issues": the code runs the checks the model chose (drafts only, no write).
+    discover: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { discover_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        const action = String(form.get('action') ?? '');
+        if (!['assumptions', 'files', 'plan', 'run'].includes(action)) return fail(400, { discover_error: 'Unknown request.' });
+        const payload: Record<string, unknown> = { action };
+        for (const key of ['domain_id', 'perimeter_id', 'framework_id']) {
+            const value = String(form.get(key) ?? '');
+            if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
+        }
+        const fileId = String(form.get('file_id') ?? '');
+        if (/^F\d{1,4}$/.test(fileId)) payload.file_id = fileId;
+        try {
+            // Plans come back from this page; the backend validates every one again before running it.
+            const plans = JSON.parse(String(form.get('plans') ?? '[]').slice(0, 400000));
+            if (!Array.isArray(plans) || plans.length > 200) throw new Error('invalid');
+            payload.plans = plans.filter((p: unknown) => p && typeof p === 'object' && !Array.isArray(p));
+            const edits = JSON.parse(String(form.get('assumptions') ?? '{}').slice(0, 4000));
+            if (!edits || typeof edits !== 'object' || Array.isArray(edits)) throw new Error('invalid');
+            payload.assumptions = Object.fromEntries(Object.entries(edits).slice(0, 30)
+                .map(([k, v]) => [String(k).slice(0, 60), String(v ?? '').slice(0, 12)]));
+        } catch {
+            return fail(400, { discover_error: 'Invalid checks or assumptions.' });
+        }
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/discover/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { discover_error: caseSaveMessage(data) });
+            return { discover: data };
+        } catch {
+            return fail(502, { discover_error: 'SICO could not run the checks.' });
+        }
+    },
     // Scope & sources (read-only, no model): organizations, records in scope, file preview.
     scope_sources: async (event) => {
         if (!hasAiOnboardingSession(event)) return fail(401, { scope_sources_error: 'Sign in again.' });

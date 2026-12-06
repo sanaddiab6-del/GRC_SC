@@ -82,6 +82,16 @@
     let unBusy = $state(false);
     let unProgress = $state('');
     let unError = $state('');
+    // Step 2 "Checks & discovered issues": the model chooses checks per file, the code runs them (drafts only).
+    let dsAssumptions = $state<Record<string, any>[]>([]);
+    let dsEdits = $state<Record<string, string>>({});
+    let dsPlans = $state<Record<string, any>[]>([]);
+    let dsPlanned = $state<Record<string, any>[]>([]);
+    let dsResult = $state<Record<string, any> | null>(null);
+    let dsBusy = $state(false);
+    let dsProgress = $state('');
+    let dsError = $state('');
+    let dsOpenUnit = $state('');
     let saveScope = $state<Record<string, any> | null>(null);
     let saveDomainId = $state('');
     let saveRiskAssessmentId = $state('');
@@ -1083,7 +1093,7 @@
         }
         if (parsed.type !== 'success') {
             const body = parsed.type === 'failure' ? (parsed.data as Record<string, any>) : null;
-            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? body?.understand_error ?? 'The requested operation could not finish.'));
+            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? body?.understand_error ?? body?.discover_error ?? 'The requested operation could not finish.'));
             // Allowlisted rejection codes only (quality_draft_one); unused by other actions.
             if (body?.rejection) Object.assign(failure, { rejection: body.rejection });
             throw failure;
@@ -1113,6 +1123,7 @@
     }
     function resolveScopeSources() {
         ssResult = null; ssPreview = null;
+        dsResult = null; dsPlans = []; dsPlanned = []; dsProgress = '';  // checks of another scope are not shown
         if (!ssDomainId) return;
         void scopeSourcesRun(async () => {
             ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId });
@@ -1199,6 +1210,65 @@
         return rating?.level && rating.level !== 'not_rated' ? `Proposed: ${rating.level}` : 'Not rated';
     }
 
+    // ---- Step 2: Checks & discovered issues (drafts only) ----------------------------------------
+    function discoverFields(extra: Record<string, string> = {}): Record<string, string> {
+        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId, ...extra };
+    }
+    async function discoverCall(fields: Record<string, string>) {
+        return ((await sicoPostAction('discover', fields)).data as Record<string, any>)?.discover ?? null;
+    }
+    async function runDiscovery() {
+        if (dsBusy || !ssDomainId || !unFrameworkId) return;
+        dsBusy = true; dsError = ''; dsPlans = []; dsPlanned = []; dsResult = null;
+        const started = Date.now();
+        try {
+            if (!dsAssumptions.length) dsAssumptions = (await discoverCall({ action: 'assumptions' }))?.assumptions ?? [];
+            const files = ((await discoverCall(discoverFields({ action: 'files' })))?.files ?? []) as Record<string, any>[];
+            for (const [i, file] of files.entries()) {
+                dsProgress = `Choosing checks for file ${i + 1} of ${files.length} (${file.id} ${file.name}) · one request at a time · nothing is saved`;
+                try {
+                    const planned = (await discoverCall(discoverFields({ action: 'plan', file_id: String(file.id) })))?.planned;
+                    if (planned) { dsPlanned = [...dsPlanned, planned]; dsPlans = [...dsPlans, ...(planned.plans ?? [])]; }
+                } catch (error) {
+                    dsPlanned = [...dsPlanned, { file: file.id, name: file.name, plans: [], dropped: [],
+                        error: error instanceof Error ? error.message : 'failed' }];
+                }
+            }
+            const result = await rerunChecks();
+            dsProgress = `${result?.counts?.checks ?? 0} checks in ${Math.round((Date.now() - started) / 1000)}s · drafts only, not saved`;
+        } catch (error) {
+            dsError = error instanceof Error ? error.message : 'The checks could not run.';
+        } finally {
+            dsBusy = false;
+        }
+    }
+    // The reviewer edits an assumption: the code runs the same checks again (no AI call).
+    async function rerunChecks(): Promise<Record<string, any> | null> {
+        const data = await discoverCall(discoverFields({ action: 'run', plans: JSON.stringify(dsPlans),
+            assumptions: JSON.stringify(dsEdits) }));
+        dsResult = data;
+        if (data?.assumptions) dsAssumptions = data.assumptions;
+        return data;
+    }
+    async function rerunWithAssumptions() {
+        if (dsBusy || !dsPlans.length) return;
+        dsBusy = true; dsError = '';
+        try { await rerunChecks(); } catch (error) {
+            dsError = error instanceof Error ? error.message : 'The checks could not run.';
+        } finally { dsBusy = false; }
+    }
+    function checkFiles(check: Record<string, any>): string {
+        const p = check.plan.parameters ?? {};
+        return [p.file, p.other_file].filter(Boolean).join(' + ');
+    }
+    function checkAssumption(check: Record<string, any>): string {
+        const a = check.assumption;
+        return a ? `${a.label} ${a.value} ${a.unit}${a.edited ? ' (edited)' : ''}` : '—';
+    }
+    function countsText(counts: Record<string, any>): string {
+        return Object.entries(counts ?? {}).filter(([, v]) => typeof v !== 'object')
+            .map(([k, v]) => `${k.replaceAll('_', ' ')}: ${v}`).join(' · ');
+    }
     function locatorText(locator: Record<string, any>): string {
         if (locator.sheet) return `Sheet "${locator.sheet}", row ${locator.row}`;
         if (locator.table) return `Table ${locator.table}, row ${locator.row}`;
@@ -1784,6 +1854,108 @@
                     {/each}
                 </div>
             {/if}
+            {#if ssDomainId && unFrameworkId}
+                <div class="ds-part" aria-label="Checks and discovered issues">
+                    <h3>Checks &amp; discovered issues <span class="footnote">drafts only · not saved</span></h3>
+                    <p class="cs-note">The AI chooses which check fits a file and a requirement; the code runs every check exactly and returns the exact rows. Thresholds are assessment assumptions you can edit. A person decides: nothing here is a compliance decision.</p>
+                    <button type="button" class="pa-result-open cs-action" disabled={dsBusy || unBusy} onclick={() => void runDiscovery()}>
+                        {dsBusy ? 'Running checks…' : 'Discover issues from the data (AI chooses, code checks)'}
+                    </button>
+                    {#if dsProgress}<p class="footnote" role="status">{dsProgress}</p>{/if}
+                    {#if dsError}<p class="message error" role="alert">{dsError}</p>{/if}
+                    {#if dsAssumptions.length && dsResult}
+                        <details class="cs-skipped" open><summary>Assessment assumptions — editable ({dsAssumptions.length})</summary>
+                            <table class="ss-files ds-table">
+                                <thead><tr><th>Assumption</th><th>Value</th><th>Basis</th></tr></thead>
+                                <tbody>
+                                    {#each dsAssumptions as a (a.id)}
+                                        <tr>
+                                            <td>{a.label}</td>
+                                            <td><input class="ds-value" type="number" min="1" value={dsEdits[a.id] ?? String(a.value)} aria-label={a.label}
+                                                oninput={(e) => { dsEdits = { ...dsEdits, [a.id]: (e.currentTarget as HTMLInputElement).value }; }} /> {a.unit}{#if a.edited}<span class="cs-new">edited (default {a.default})</span>{/if}</td>
+                                            <td class="cs-note">{a.basis}</td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <button type="button" class="pa-result-open" disabled={dsBusy || !dsPlans.length} onclick={() => void rerunWithAssumptions()}>Re-run the checks with these assumptions (no AI)</button>
+                        </details>
+                    {/if}
+                    {#if dsResult}
+                        <ul class="pa-result-counts ss-counts">
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.checks}</strong><span>Checks run</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.failed}</strong><span>Potential findings</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.passed}</strong><span>Evidence supports</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.requirements_not_assessed}</strong><span>Not assessed</span></li>
+                        </ul>
+                        <table class="ss-files ds-table">
+                            <thead><tr><th>Requirement</th><th>Check</th><th>Files</th><th>Assumption</th><th>Result</th><th>Counts</th></tr></thead>
+                            <tbody>
+                                {#each dsResult.checks as c (c.plan.id)}
+                                    <tr>
+                                        <td><strong>{c.plan.requirement_ref}</strong> {c.plan.requirement_name}</td>
+                                        <td>{c.plan.check_type}{#if c.plan.reason}<span class="cs-note">{c.plan.reason}</span>{/if}</td>
+                                        <td>{checkFiles(c)}</td>
+                                        <td>{checkAssumption(c)}</td>
+                                        <td class={c.result.outcome === 'fail' ? 'ds-fail' : c.result.outcome === 'pass' ? 'ds-pass' : ''}>{c.result.outcome}</td>
+                                        <td class="cs-note">{countsText(c.result.counts)}</td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                        <div class="un-drafts" aria-label="Finding and observation drafts">
+                            {#each dsResult.drafts as d, i (i)}
+                                <article class="sico-case-draft">
+                                    {#if d.kind === 'potential_finding'}
+                                        <h4>Potential finding: {d.headline} <span class="footnote">draft · status {d.finding_status} · not saved</span></h4>
+                                        <dl class="cs-rating">
+                                            <dt>Criterion</dt><dd>{d.criterion.text}</dd>
+                                            <dt>Condition</dt><dd>{d.condition}</dd>
+                                            <dt>Potential impact</dt><dd>{d.potential_impact}</dd>
+                                            <dt>Evidence</dt>
+                                            <dd>{d.evidence.files.join(' + ')} · {d.evidence.total} source unit{d.evidence.total === 1 ? '' : 's'}{d.evidence.total > d.evidence.units.length ? ` (first ${d.evidence.units.length} shown)` : ''}
+                                                <ul class="un-list">
+                                                    {#each d.evidence.units as u, j (j)}
+                                                        {@const key = `${i}:${j}`}
+                                                        <li>
+                                                            <button type="button" class="ds-locator" aria-expanded={dsOpenUnit === key} onclick={() => { dsOpenUnit = dsOpenUnit === key ? '' : key; }}>{u.file_id} · {u.file} · {locatorText(u.locator)}</button>
+                                                            {#if dsOpenUnit === key}
+                                                                <span class="cs-note">{u.text}</span>
+                                                                <button type="button" class="ds-locator" onclick={() => previewScopeFile(String(u.evidence_id))}>Open the file preview</button>
+                                                            {/if}
+                                                        </li>
+                                                    {/each}
+                                                </ul>
+                                            </dd>
+                                        </dl>
+                                    {:else}
+                                        <h4>Evidence supports {d.requirement.ref_id} <span class="footnote">observation · not saved</span></h4>
+                                        <p>{d.text}</p>
+                                        <p class="cs-note">{d.criterion.text} · {d.evidence.files.join(' + ')}</p>
+                                    {/if}
+                                    <p class="cs-note">{d.note}</p>
+                                </article>
+                            {/each}
+                        </div>
+                        {#if dsResult.not_assessed?.refs?.length}
+                            <details class="cs-skipped"><summary>Not assessed here ({dsResult.not_assessed.refs.length} requirements)</summary>
+                                <p class="cs-note">{dsResult.not_assessed.note}</p>
+                                <p class="cs-note">{dsResult.not_assessed.refs.join(', ')}</p>
+                            </details>
+                        {/if}
+                    {/if}
+                    {#if dsPlanned.some((p) => p.dropped?.length || p.error || p.skipped || p.plan_state)}
+                        <details class="cs-skipped"><summary>Dropped plans and files without checks</summary>
+                            <ul>
+                                {#each dsPlanned as p (p.file)}
+                                    {#if p.error || p.skipped || p.plan_state}<li>{p.file} {p.name}: {p.error ?? p.skipped ?? p.plan_state}</li>{/if}
+                                    {#each p.dropped ?? [] as d, j (j)}<li>{p.file} {p.name}: {d.reason}{d.plan?.requirement_ref ? ` (${d.plan.requirement_ref})` : ''}</li>{/each}
+                                {/each}
+                            </ul>
+                        </details>
+                    {/if}
+                </div>
+            {/if}
         </section>
         <section class="report" aria-label="Build a GRC case" id="start-grc-case">
             <div class="report-head">
@@ -2158,6 +2330,14 @@
     .ss-purpose { display:grid; gap:4px; font-size:12px; color:#9eb4c9; }
     .ss-purpose textarea, .cs-scope input { width:100%; box-sizing:border-box; padding:8px; background:#0e192b; color:#eef6ff; border:1px solid #46637a; border-radius:8px; font:inherit; }
     .un-drafts { display:grid; gap:10px; }
+    .ds-part { margin-top:16px; display:grid; gap:10px; }
+    .ds-part h3 { margin:0; font-size:15px; }
+    .ds-table td { vertical-align:top; }
+    .ds-table .cs-note { display:block; }
+    .ds-value { width:80px; }
+    .ds-fail { color:#ffb4a8; font-weight:600; }
+    .ds-pass { color:#9fe0b8; font-weight:600; }
+    .ds-locator { background:none; border:0; padding:0; color:#8fd3ff; text-decoration:underline; cursor:pointer; font:inherit; text-align:left; }
     .un-list { margin:6px 0; padding-left:18px; display:grid; gap:6px; font-size:13px; color:#dbe8f2; }
     .un-list .cs-note, .cs-rating .cs-note { display:block; }
     .ss-section h2 { margin:0; }
