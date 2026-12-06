@@ -74,12 +74,12 @@ ASSUMPTIONS: dict[str, dict] = {
                  "DSS 10.4 require daily review of critical logs)."},
     "critical_vulnerability_max_open_days": {
         "label": "Critical vulnerabilities fixed within", "value": 30, "unit": "days", "kind": "days",
-        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",),
+        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",), "level": "critical",
         "basis": "Common practice is to fix critical vulnerabilities within 30 days (e.g. PCI DSS 6.3.3: "
                  "critical patches within one month)."},
     "high_vulnerability_max_open_days": {
         "label": "High vulnerabilities fixed within", "value": 90, "unit": "days", "kind": "days",
-        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",),
+        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",), "level": "high",
         "basis": "Common practice is to fix high-severity vulnerabilities within 90 days."},
     "training_completion_min_percent": {
         "label": "Security awareness training completion at least", "value": 90, "unit": "%", "kind": "percent",
@@ -514,6 +514,7 @@ def plan_payload(files: dict, file_id: str, shortlist: list, assumptions: dict, 
                      **({"needs_assumption": True} if dc.needs_threshold(o["check_type"], o["parameters"]) else {})}
                     for o in options],
         "assumptions": [{"id": a["id"], "label": a["label"], "for": a["applies_to"],
+                         **({"only_with_filter": a["level"]} if a.get("level") else {}),
                          "fits": [c.ref_id for c in shortlist if assumption_fits(a, c.text)]}
                         for a in assumptions.values()],
     }
@@ -651,6 +652,9 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "assumption_missing_or_unfit"
         if not assumption_fits(assumption, ref.get("text") or ""):
             return None, "assumption_not_for_this_requirement"
+        severity = assumption.get("level")
+        if severity and not (p.get("where_values") and all(dc.norm(v) == severity for v in p["where_values"])):
+            return None, "severity_assumption_needs_matching_filter"  # e.g. "critical" only on rows filtered to Critical
     vocabulary = vocabulary or set()
     plan = {"file": file_id, "requirement_ref": ref["ref_id"], "requirement_name": ref["name"],
             "check_type": check_type, "parameters": p, "assumption": assumption["id"] if assumption else None,

@@ -220,6 +220,14 @@ class DiscoveryTests(TestCase):
                                                 "open_values": ["Open"], "where_column": "severity",
                                                 "where_values": ["Critical"]}}, vulns)
         self.assertIsNone(reason)
+        # Item 3: a severity assumption needs a filter on that severity.
+        vuln = {**base, "requirement_ref": "A.8.8", "check_type": "open_too_long",
+                "assumption": "critical_vulnerability_max_open_days",
+                "parameters": {"days_column": "days_open", "status_column": "status", "open_values": ["Open"]}}
+        self.assertEqual(validate(vuln, vulns), (None, "severity_assumption_needs_matching_filter"))
+        high = {**vuln, "parameters": {**vuln["parameters"], "where_column": "severity", "where_values": ["High"]}}
+        self.assertEqual(validate(high, vulns), (None, "severity_assumption_needs_matching_filter"))
+        self.assertIsNone(validate({**high, "assumption": "high_vulnerability_max_open_days"}, vulns)[1])
         plan, _ = validate({**base, "requirement_ref": "A.5.1", "check_type": "document_field",
                             "assumption": "policy_review_max_age_days",
                             "parameters": {"label": "last REVIEW", "mode": "older_than"}}, policy)
