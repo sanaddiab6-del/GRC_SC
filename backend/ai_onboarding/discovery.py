@@ -875,8 +875,110 @@ def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict, r
     return None
 
 
+# ------------------------------------------------------------------------------- merge -> one finding
+
+# For checks whose subject is access itself (not the file's topic), the control in plain words (used to
+# find the primary requirement of a finding; generic vocabulary, no data).
+_CONTROL_WORDS = {
+    "cross_file_match": "access rights provisioned reviewed modified and removed when people leave",
+    "shared_usage": "identity of each individual user; unique account",
+}
+FEW_ROWS = 5  # failing rows few enough to tell what they are about (e.g. one document of a register)
+
+
+def _finding_subject(group: list[dict], files: dict) -> tuple[str, str, list]:
+    """(subject, claim) of a group of failed checks. Subject: what the evidence is about - the text of a
+    few failing rows of one register (e.g. which document), else the file's title, or the control words
+    when the check is about access. Claim: the subject plus the columns, labels and values tested."""
+    plan = group[0]["plan"]
+    units = group[0]["evidence"]["units"]
+    source = files[plan["file"]]
+    rows = [u["text"] for u in units]
+    control = " ".join(dict.fromkeys(_CONTROL_WORDS.get(d["plan"]["check_type"], "") for d in group)).strip()
+    title = _plain(f"{source.name} {source.description}")
+    title_topics = set(pt.topics_for_text(title, limit=2))
+    # the first cell of a row names its item (a document of a register, a supplier, an asset)
+    items = _plain(" ".join(re.sub(r"^[^:|]{1,40}:\s*", "", t.split(" | ")[0]) for t in rows))
+    item_topics = pt.topics_for_text(items, limit=1) if source.rows and len(rows) <= FEW_ROWS else ()
+    topics = None
+    if control:
+        subject = control
+    elif item_topics and item_topics[0] not in title_topics:
+        subject, topics = items, list(item_topics)  # items on another subject (e.g. one procedure of a register)
+    else:
+        subject = title
+    words = []
+    for d in group:
+        p = d["plan"]["parameters"]
+        words += [str(p.get(k)) for k in ("column", "key_column", "date_column", "label") if p.get(k)]
+        words += [str(v) for k in ("values", "fields") for v in p.get(k) or []]
+    subject = _plain(subject)
+    claim = _plain(" ".join([subject, f"{source.name} {source.description}", *words]))[:800]
+    return subject, claim, topics or pt.topics_for_text(subject, limit=2) or pt.topics_for_text(claim, limit=2)
+
+
+def primary_requirement(group: list[dict], files: dict, refs: dict, candidates: list | None) -> tuple[dict, list]:
+    """(primary {ref_id, name}, related [{ref_id, name}]) of a merged finding. Primary: the most specific
+    Annex A control for the subject (retrieved by topic from the failing checks); a clause (4-10) only
+    when no Annex A control fits. Related: the other requirements the checks were planned for."""
+    chosen = list(dict.fromkeys(d["requirement"]["ref_id"] for d in group))
+    subject, claim, topics = _finding_subject(group, files)
+    primary = None
+    if candidates:
+        ranked = [c.ref_id for c in pt.shortlist_requirements(candidates, topics, claim=claim, k=8, subject_words=subject[:200])
+                  if _norm_ref(c.ref_id) in refs]
+        annex = [r for r in ranked if r.upper().startswith("A.")]
+        primary = (annex or ranked or [None])[0]
+    primary = primary or chosen[0]
+    info = lambda r: {"ref_id": refs[_norm_ref(r)]["ref_id"], "name": refs[_norm_ref(r)]["name"]}  # noqa: E731
+    return info(primary), [info(r) for r in chosen if _norm_ref(r) != _norm_ref(primary)]
+
+
+def _merge_key(draft: dict, files: dict):
+    units = draft["evidence"]["units"]
+    plan = draft["plan"]
+    names = tuple(sorted(draft["evidence"]["files"]))
+    if not files[plan["file"]].rows:  # a document: its field checks are one finding about the document
+        return ("document", plan["file"])
+    return ("rows", names, frozenset((u["file_id"], json.dumps(u["locator"], sort_keys=True)) for u in units))
+
+
+def merge_findings(drafts: list[dict], files: dict, refs: dict, candidates: list | None) -> list[dict]:
+    """Failed checks on the same rows of the same file(s) (or the same document) become ONE finding with
+    one primary requirement and its related requirements."""
+    groups: dict = {}
+    for d in drafts:
+        groups.setdefault(_merge_key(d, files), []).append(d)
+    merged = []
+    for group in groups.values():
+        primary, related = primary_requirement(group, files, refs, candidates)
+        first = group[0]
+        units, seen = [], set()
+        for d in group:
+            for u in d["evidence"]["units"]:
+                key = (u["file_id"], json.dumps(u["locator"], sort_keys=True))
+                if key not in seen:
+                    seen.add(key)
+                    units.append(u)
+        impact = next((d["plan"].get("impact") for d in group if d["plan"].get("impact")), None)
+        merged.append({
+            "kind": "potential_finding", "finding_status": "Identified", "check_ids": [d["check_id"] for d in group],
+            "check_id": first["check_id"], "requirement": primary, "related_requirements": related,
+            "headline": f"{primary['ref_id']} {primary['name']} may not be met",
+            "criterion": first["criterion"], "criteria": [d["criterion"] for d in group],
+            "condition": " ".join(dict.fromkeys(d["condition"] for d in group)),
+            "conditions": [d["condition"] for d in group], "fail_when": [d["plan"]["fail_when"] for d in group],
+            "evidence": {"files": sorted({f for d in group for f in d["evidence"]["files"]}),
+                         "units": units[:EVIDENCE_IN_DRAFT],
+                         "total": max(d["evidence"]["total"] for d in group) if len(group) == 1 else len(seen)},
+            "potential_impact": impact or "To be described by the reviewer.", "impact_by": "model" if impact else None,
+            "merged_checks": len(group),
+            "note": "Potential finding drafted from the data: the requirement may not be met. A person decides."})
+    return merged
+
+
 def run_plans(plans: list[dict], sources: dict, refs: dict, assumptions: dict, reference_date: date,
-              vocabulary: set | None = None) -> dict:
+              vocabulary: set | None = None, candidates: list | None = None) -> dict:
     """Validate again (the plans come back from the page), run every check, make the drafts."""
     files = sources["files"]
     checks, drafts, dropped, covered, seen = [], [], [], set(), set()
@@ -896,7 +998,10 @@ def run_plans(plans: list[dict], sources: dict, refs: dict, assumptions: dict, r
                        "reference_date": reference_date.isoformat()})
         draft = make_draft(plan, result, assumption, files, refs)
         if draft:
-            drafts.append(draft)
+            drafts.append({**draft, "plan": plan} if draft["kind"] == "potential_finding" else draft)
+    findings = merge_findings([d for d in drafts if d["kind"] == "potential_finding"], files, refs, candidates)
+    covered |= {f["requirement"]["ref_id"] for f in findings}
+    drafts = findings + [d for d in drafts if d["kind"] != "potential_finding"]
     not_assessed = sorted((r["ref_id"] for r in refs.values() if r["ref_id"] not in covered), key=_ref_order)
     return {"checks": checks, "drafts": drafts, "dropped": dropped, "reference_date": reference_date.isoformat(),
             "counts": {"checks": len(checks), "failed": sum(c["result"]["outcome"] == dc.FAIL for c in checks),

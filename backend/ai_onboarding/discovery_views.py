@@ -87,6 +87,6 @@ class DiscoverView(APIView):
                                 status=status.HTTP_503_SERVICE_UNAVAILABLE)
             return Response({"planned": planned, "business_records_written": False})
         result = dv.run_plans(values["plans"], sources, refs, assumptions, timezone.localdate(),
-                              dv.vocabulary_of(files, candidates))
+                              dv.vocabulary_of(files, candidates), candidates)
         return Response({**result, "assumptions": list(assumptions.values()), "scope_name": sources["scope_name"],
                          "business_records_written": False})

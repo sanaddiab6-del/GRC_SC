@@ -362,7 +362,7 @@ class DiscoveryTests(TestCase):
     def run_plans(self, plans, overrides=None, it=False):
         sources, (candidates, refs) = self.sources(it), self.refs()
         return dv.run_plans(plans, sources, refs, dv.resolve_assumptions(overrides), REF,
-                            dv.vocabulary_of(sources["files"], candidates))
+                            dv.vocabulary_of(sources["files"], candidates), candidates)
 
     def test_run_makes_potential_findings_observations_and_keeps_the_assumption(self):
         sources = self.sources()
@@ -443,6 +443,67 @@ class DiscoveryTests(TestCase):
         # a file on another subject: the same coverage check does not support a logging requirement
         other = self.run_plans([{**plans[0], "requirement_ref": "A.8.15", "assumption": "control_coverage_min_percent"}])
         self.assertFalse([d for d in other["drafts"] if d["kind"] == "evidence_supports"])
+
+    ISSUE_PLANS = [  # (name, file, requirement the model chose, check, assumption, parameters) - one per issue
+        ("leavers", "hr_leavers_2026.xlsx", "A.6.5", "cross_file_match", None,
+         {"key_column": "Employee ID", "other_file": "it_active_accounts_export.csv", "other_key_column": "EmployeeID",
+          "mode": "found", "other_where_column": "AccountStatus", "other_where_values": ["Enabled"]}),
+        ("leavers", "hr_leavers_2026.xlsx", "A.8.2", "cross_file_match", None,
+         {"key_column": "Employee ID", "other_file": "it_active_accounts_export.csv", "other_key_column": "EmployeeID",
+          "mode": "found", "other_where_column": "AccountStatus", "other_where_values": ["Enabled"]}),
+        ("db_admin", "prod_db_access_log.csv", "A.8.3", "shared_usage", "account_max_users",
+         {"key_column": "db_user", "actor_column": "os_user"}),
+        ("backup", "backup_log_90_days.csv", "A.8.15", "empty_column", None, {"column": "restore_test"}),
+        ("policy", "information_security_policy.pdf", "A.5.36", "document_field", "policy_review_max_age_days",
+         {"label": "Last review", "mode": "older_than"}),
+        ("policy", "information_security_policy.pdf", "5.2", "document_field", None, {"label": "Approved by", "mode": "empty"}),
+        ("supplier", "supplier_register.xlsx", "A.5.20", "value_in", None,
+         {"column": "Security clauses in contract", "values": ["No"]}),
+        ("supplier", "supplier_register.xlsx", "A.5.22", "value_in", None, {"column": "NDA signed", "values": ["No"]}),
+        ("owner", "asset_inventory.xlsx", "A.5.9", "missing_field", None, {"fields": ["Owner"]}),
+        ("training", "security_training_records.xlsx", "A.6.3", "value_in", None, {"column": "Status", "values": ["Not started"]}),
+        ("training", "security_training_records.xlsx", "7.2", "missing_field", None, {"fields": ["Completion date"]}),
+        ("logs", "log_review_register.csv", "A.8.15", "stale_date", "log_review_max_age_days", {"date_column": "review_date"}),
+        ("vulns", "vulnerability_scan_2026-11.csv", "A.8.8", "open_too_long", "critical_vulnerability_max_open_days",
+         {"days_column": "days_open", "status_column": "status", "open_values": ["Open"], "where_column": "severity",
+          "where_values": ["Critical"]}),
+        ("ir", "document_register.docx", "7.5.2", "value_in", None, {"column": "Status", "values": ["Draft"]}),
+    ]
+
+    def issue_plans(self, sources):
+        fid = lambda name: self.fid(sources, name)  # noqa: E731
+        out = []
+        for _name, file, ref, check, assumption, params in self.ISSUE_PLANS:
+            params = {**params, **({"other_file": fid(params["other_file"])} if "other_file" in params else {})}
+            out.append({"file": fid(file), "requirement_ref": ref, "check_type": check, "assumption": assumption,
+                        "parameters": params, "impact": "Unauthorised access could follow."})
+        return out
+
+    def test_duplicates_merge_into_one_finding_with_a_primary_requirement(self):
+        """Item 4: failed checks on the same rows of the same file(s) (or one document) are ONE finding; the
+        primary is the most specific Annex A control for the subject, the others are related."""
+        sources = self.sources()
+        out = self.run_plans(self.issue_plans(sources))
+        self.assertEqual(out["counts"]["checks"], len(self.ISSUE_PLANS))
+        findings = [d for d in out["drafts"] if d["kind"] == "potential_finding"]
+        got = {tuple(f["evidence"]["files"]): (f["requirement"]["ref_id"], sorted(r["ref_id"] for r in f["related_requirements"]),
+                                                f["merged_checks"]) for f in findings}
+        self.assertEqual(len(findings), 10)  # 14 failed checks -> 10 findings (duplicates merged)
+        expected = {  # file(s): (primary, related = the other requirements planned, checks merged)
+            ("hr_leavers_2026.xlsx", "it_active_accounts_export.csv"): ("A.5.18", ["A.6.5", "A.8.2"], 2),
+            ("prod_db_access_log.csv",): ("A.5.16", ["A.8.3"], 1),
+            ("backup_log_90_days.csv",): ("A.8.13", ["A.8.15"], 1),
+            ("information_security_policy.pdf",): ("A.5.1", ["5.2", "A.5.36"], 2),
+            ("supplier_register.xlsx",): ("A.5.20", ["A.5.22"], 2),
+            ("asset_inventory.xlsx",): ("A.5.9", [], 1),
+            ("security_training_records.xlsx",): ("A.6.3", ["7.2"], 2),
+            ("log_review_register.csv",): ("A.8.15", [], 1),
+            ("vulnerability_scan_2026-11.csv",): ("A.8.8", [], 1),
+            ("document_register.docx",): ("A.5.24", ["7.5.2"], 1)}
+        self.assertEqual(got, expected)
+        training = next(f for f in findings if f["requirement"]["ref_id"] == "A.6.3")
+        self.assertEqual((training["evidence"]["total"], len(training["conditions"]), len(training["fail_when"])), (48, 2, 2))
+        self.assertIn("A.5.18", out["counts"] and [f["requirement"]["ref_id"] for f in findings])
 
     def test_population_mismatches_become_questions_not_findings(self):
         """Item 5: lists that differ and accounts used from several machines are questions for the reviewer;
