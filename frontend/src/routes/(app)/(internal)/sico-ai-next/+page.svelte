@@ -81,6 +81,8 @@
     let unDrafts = $state<Record<string, any>[]>([]);
     let unBusy = $state(false);
     let unProgress = $state('');
+    let unStep = $state(0);
+    let unTotal = $state(0);
     let unError = $state('');
     // Step 2 "Checks & discovered issues": the model chooses checks per file, the code runs them (drafts only).
     let dsAssumptions = $state<Record<string, any>[]>([]);
@@ -90,6 +92,8 @@
     let dsResult = $state<Record<string, any> | null>(null);
     let dsBusy = $state(false);
     let dsProgress = $state('');
+    let dsStep = $state(0);
+    let dsTotal = $state(0);
     let dsError = $state('');
     let dsOpenUnit = $state('');
     let saveScope = $state<Record<string, any> | null>(null);
@@ -1160,14 +1164,17 @@
             const jobs: [string, string][] = [['objective', ''], ['profile', ''], ['scope', ''], ...assets.map((a) => ['asset', String(a.cite)] as [string, string])];
             const total = jobs.length + Math.max(0, departments.length - 1);
             let step = 0;
+            unTotal = total; unStep = 0;
             for (const [kind, cite] of jobs) {
                 step += 1;
                 unProgress = `Draft ${step} of ${total} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · nothing is saved`;
+                unStep = step - 1;
                 if (kind === 'profile' && departments.length) {
                     const collected: Record<string, any>[] = [];
                     for (const [i, dept] of departments.entries()) {
                         if (i) step += 1;
                         unProgress = `Draft ${step} of ${total} (profile: ${dept.department}) · one request at a time · nothing is saved`;
+                        unStep = step - 1;
                         try {
                             const response = await sicoPostAction('understand', { ...understandFields({ action: 'draft', kind: 'profile' }), perimeter_id: String(dept.id) });
                             const part = (response.data as Record<string, any>)?.understand?.draft;
@@ -1195,6 +1202,7 @@
                     unDrafts = [...unDrafts, { kind, failed: true, asset: cite, reason: error instanceof Error ? error.message : 'failed' }];
                 }
             }
+            unStep = total;
             unProgress = `${unDrafts.filter((d) => !d.failed).length} drafts in ${Math.round((Date.now() - started) / 1000)}s · not saved`;
         } catch (error) {
             unError = error instanceof Error ? error.message : 'The drafts could not be prepared.';
@@ -1224,7 +1232,9 @@
         try {
             if (!dsAssumptions.length) dsAssumptions = (await discoverCall({ action: 'assumptions' }))?.assumptions ?? [];
             const files = ((await discoverCall(discoverFields({ action: 'files' })))?.files ?? []) as Record<string, any>[];
+            dsTotal = files.length + 1; dsStep = 0;  // one step per file, then the code runs the checks
             for (const [i, file] of files.entries()) {
+                dsStep = i;
                 dsProgress = `Choosing checks for file ${i + 1} of ${files.length} (${file.id} ${file.name}) · one request at a time · nothing is saved`;
                 try {
                     const planned = (await discoverCall(discoverFields({ action: 'plan', file_id: String(file.id) })))?.planned;
@@ -1234,7 +1244,10 @@
                         error: error instanceof Error ? error.message : 'failed' }];
                 }
             }
+            dsStep = files.length;
+            dsProgress = 'Running the checks (code, no AI) · nothing is saved';
             const result = await rerunChecks();
+            dsStep = dsTotal;
             dsProgress = `${result?.counts?.checks ?? 0} checks in ${Math.round((Date.now() - started) / 1000)}s · drafts only, not saved`;
         } catch (error) {
             dsError = error instanceof Error ? error.message : 'The checks could not run.';
@@ -1773,6 +1786,7 @@
             <button type="button" class="pa-result-open cs-action" disabled={unBusy || !ssDomainId || !unFrameworkId || (unType === 'custom' && unCustomType.trim().length < 3)} onclick={() => void runUnderstanding()}>
                 {unBusy ? 'Preparing drafts…' : 'Understand the organization (AI drafts)'}
             </button>
+            {#if unTotal && (unBusy || unStep)}<progress class="sico-progress" max={unTotal} value={unStep} aria-label="Understand the organization progress">{unStep} of {unTotal}</progress>{/if}
             {#if unProgress}<p class="footnote" role="status">{unProgress}</p>{/if}
             {#if unError}<p class="message error" role="alert">{unError}</p>{/if}
             {#if ssBusy}<p class="footnote" role="status">Reading the scope…</p>{/if}
@@ -1861,6 +1875,7 @@
                     <button type="button" class="pa-result-open cs-action" disabled={dsBusy || unBusy} onclick={() => void runDiscovery()}>
                         {dsBusy ? 'Running checks…' : 'Discover issues from the data (AI chooses, code checks)'}
                     </button>
+                    {#if dsTotal && (dsBusy || dsStep)}<progress class="sico-progress" max={dsTotal} value={dsStep} aria-label="Discovery progress">{dsStep} of {dsTotal}</progress>{/if}
                     {#if dsProgress}<p class="footnote" role="status">{dsProgress}</p>{/if}
                     {#if dsError}<p class="message error" role="alert">{dsError}</p>{/if}
                     {#if dsAssumptions.length && dsResult}
@@ -2331,6 +2346,7 @@
     .ss-purpose textarea, .cs-scope input { width:100%; box-sizing:border-box; padding:8px; background:#0e192b; color:#eef6ff; border:1px solid #46637a; border-radius:8px; font:inherit; }
     .un-drafts { display:grid; gap:10px; }
     .ds-part { margin-top:16px; display:grid; gap:10px; }
+    .sico-progress { width:100%; height:8px; accent-color:#8fd3ff; }
     .ds-part h3 { margin:0; font-size:15px; }
     .ds-table td { vertical-align:top; }
     .ds-table .cs-note { display:block; }

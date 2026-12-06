@@ -780,15 +780,15 @@ export const actions = {
             payload.assumptions = Object.fromEntries(Object.entries(edits).slice(0, 30)
                 .map(([k, v]) => [String(k).slice(0, 60), String(v ?? '').slice(0, 12)]));
         } catch {
-            return fail(400, { discover_error: 'Invalid checks or assumptions.' });
+            return fail(400, { discover_error: 'The checks could not run: invalid checks or assumptions. Nothing was saved.' });
         }
         try {
-            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/discover/', payload);
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/discover-issues/', payload);
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) return fail(response.status, { discover_error: caseSaveMessage(data) });
+            if (!response.ok) return fail(response.status, { discover_error: discoverMessage(data, response.status) });
             return { discover: data };
         } catch {
-            return fail(502, { discover_error: 'SICO could not run the checks.' });
+            return fail(502, { discover_error: 'SICO could not reach the checks service. Nothing was saved.' });
         }
     },
     // Scope & sources (read-only, no model): organizations, records in scope, file preview.
@@ -1052,6 +1052,17 @@ function preAssessmentJudgement(raw: any): Record<string, string> {
         relation: String(raw?.relation ?? '').slice(0, 40),
         violated_clause: String(raw?.violated_clause ?? '').slice(0, 600)
     };
+}
+
+// Step 2 errors have their own message (never the save panel's "case review was refused").
+function discoverMessage(value: unknown, status: number): string {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        const detail = (value as Record<string, unknown>).detail;
+        if (typeof detail === 'string' && detail.trim()) return detail.slice(0, 500);
+    }
+    if (status === 403) return 'You may not run checks on this organization or framework. Nothing was saved.';
+    if (status === 404) return 'The organization, scope, framework or file was not found. Nothing was saved.';
+    return `The checks could not run (HTTP ${status}). Nothing was saved.`;
 }
 
 function caseSaveMessage(value: unknown): string {
