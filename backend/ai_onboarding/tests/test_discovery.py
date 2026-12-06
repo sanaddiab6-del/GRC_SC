@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding import discovery as dv
+from ai_onboarding import discovery_checks as dc
 from ai_onboarding.discovery_views import DiscoverView
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
@@ -187,6 +188,18 @@ class DiscoveryTests(TestCase):
                                    "parameters": {"key_column": "Asset ID", "other_file": laptops, "mode": "not_found",
                                                   "other_key_column": "device"}}, inventory),
                          (None, "key_values_have_different_forms"))
+        # Item 1: a failing set of access-REDUCING states is not a deficiency (value_in and cross_file_match).
+        self.assertEqual(validate({**base, "requirement_ref": "A.5.18", "check_type": "value_in",
+                                   "parameters": {"column": "AccountStatus", "values": ["Disabled"]}}, accounts),
+                         (None, "fails_on_access_reducing_state"))
+        leavers_whole = self.fid(self.sources(), "hr_leavers_2026.xlsx")
+        self.assertEqual(dv.validate_plan({**base, "requirement_ref": "A.5.18", "check_type": "cross_file_match",
+                                           "parameters": {"key_column": "Employee ID", "other_file": accounts,
+                                                          "other_key_column": "EmployeeID", "mode": "found",
+                                                          "other_where_column": "AccountStatus",
+                                                          "other_where_values": ["Disabled"]}},
+                                          leavers_whole, self.sources()["files"], refs, assumptions),
+                         (None, "fails_on_access_reducing_state"))
         # "found in B" is an issue only with a condition on B (e.g. the account is still enabled).
         leavers_it = self.fid(self.sources(), "hr_leavers_2026.xlsx")
         whole = self.sources()["files"]
@@ -254,6 +267,9 @@ class DiscoveryTests(TestCase):
         self.assertEqual(len(planned["plans"]), 1)
         self.assertEqual(planned["dropped"][0]["reason"], "requirement_not_in_framework")
         self.assertEqual(planned["plans"][0]["parameters"]["other_where_values"], ["Enabled"])
+        self.assertEqual(planned["plans"][0]["fail_when"],  # the direction, written by code
+                         "Fails when a Employee ID of hr_leavers_2026.xlsx is found in it_active_accounts_export.csv "
+                         "(EmployeeID) with AccountStatus “Enabled”.")
 
     def test_code_enumerates_the_check_options_of_each_file(self):
         """The code lists every check it can run on a file (exact columns and values, no result); the model
@@ -272,6 +288,9 @@ class DiscoveryTests(TestCase):
                 self.assertNotIn("outcome", o)
         has = lambda name, check, **p: option_id(opts[name], check, **p)  # noqa: E731
         has("backup_log_90_days.csv", "empty_column", column="restore_test")
+        aws = dv.enumerate_options(files, f("aws_iam_mfa_export.csv"))  # an inactive key is not offered as a problem
+        self.assertFalse([o for o in aws if o["check_type"] == "value_in"
+                          and any(dc.reduces_access(v) for v in o["parameters"]["values"])])
         has("vulnerability_scan_2026-11.csv", "open_too_long", days_column="days_open", where_column="severity",
             where_values=["Critical"], open_values=["Open"])
         self.assertFalse([o for o in opts["vulnerability_scan_2026-11.csv"]

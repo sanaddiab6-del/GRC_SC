@@ -398,7 +398,7 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
         if 0 < empty < rows:
             options.append(_option("missing_field", {"fields": [c], "mode": "records"}, f"every row has a {c}"))
         if len(values) <= LOW_CARDINALITY:
-            negative = [v for k, v in values.items() if dc.states_negative(v)]
+            negative = [v for k, v in values.items() if dc.states_negative(v) and not dc.reduces_access(v)]
             positive = [v for k, v in values.items() if dc.states_positive(v)]
             if negative:
                 options.append(_option("value_in", {"column": c, "values": negative},
@@ -617,6 +617,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "value_in_needs_a_categorical_column"
         if not all(dc.states_negative(v) for v in p["values"]):
             return None, "value_does_not_state_a_problem"
+        if any(dc.reduces_access(v) for v in p["values"]):
+            return None, "fails_on_access_reducing_state"
     if check_type == "stale_date" and dc.column_kind(source, p["date_column"]) != "dates":
         return None, "date_column_has_no_dates"
     if check_type == "open_too_long":
@@ -632,6 +634,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
     if check_type == "cross_file_match":
         if p["mode"] == "found" and not p.get("other_where_column"):
             return None, "found_needs_a_condition"
+        if p["mode"] == "found" and any(dc.reduces_access(v) for v in p.get("other_where_values") or []):
+            return None, "fails_on_access_reducing_state"
         kinds = dc.column_kind(source, p["key_column"]), dc.column_kind(other, p["other_key_column"])
         if "empty" in kinds or kinds[0] != kinds[1]:
             return None, "key_columns_do_not_fit"
@@ -653,8 +657,45 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             **({"ignored_parameters": ignored} if ignored else {}),
             "reason": gate_text(raw.get("reason"), vocabulary) or "",
             "impact": gate_text(raw.get("impact"), vocabulary)}
+    plan["fail_when"] = fail_when(check_type, p, files)
     plan["id"] = hashlib.sha1(json.dumps([check_type, p, ref["ref_id"]], sort_keys=True).encode()).hexdigest()[:12]
     return plan, None
+
+
+def fail_when(check_type: str, p: dict, files: dict) -> str:
+    """The failing direction of a plan, written by code from its parameters (shown with every check)."""
+    q = lambda values: ", ".join(f"“{v}”" for v in values or [])  # noqa: E731
+    where = f" (rows where {p['where_column']} is {q(p['where_values'])})" if p.get("where_column") else ""
+    name = files[p["file"]].name
+    if check_type == "cross_file_match":
+        other = files[p["other_file"]].name
+        if p.get("mode") == "not_found":
+            return f"Fails when a {p['key_column']} of {name}{where} is not found in {other} ({p['other_key_column']})."
+        return (f"Fails when a {p['key_column']} of {name}{where} is found in {other} ({p['other_key_column']}) "
+                f"with {p['other_where_column']} {q(p['other_where_values'])}.")
+    if check_type == "value_in":
+        return f"Fails when {p['column']} of {name}{where} is in {{{q(p['values'])}}}."
+    if check_type == "empty_column":
+        return f"Fails when {p['column']} of {name}{where} is empty in every row."
+    if check_type == "missing_field":
+        if p.get("mode") == "columns":
+            return f"Fails when a required column ({', '.join(p['fields'])}) is absent from {name}."
+        return f"Fails when {' or '.join(p['fields'])} of {name}{where} is empty in a row."
+    if check_type == "stale_date":
+        if p.get("mode") == "each":
+            return f"Fails when a {p['date_column']} of {name}{where} is older than the assumption, or missing."
+        return f"Fails when the latest {p['date_column']} of {name}{where} is older than the assumption."
+    if check_type == "ratio_threshold":
+        return f"Fails when the share of rows of {name}{where} with {p['column']} {q(p['values'])} is below the assumption."
+    if check_type == "open_too_long":
+        status = f" with {p['status_column']} {q(p['open_values'])}" if p.get("status_column") else ""
+        return f"Fails when an item of {name}{where}{status} is open longer than the assumption."
+    if check_type == "shared_usage":
+        return (f"Fails when one {p['key_column']} of {name}{where} is used by more distinct {p['actor_column']} "
+                f"values than the assumption.")
+    if p.get("mode") == "older_than":
+        return f"Fails when the date of “{p['label']}” in {name} is older than the assumption."
+    return f"Fails when “{p['label']}” in {name} has no value."
 
 
 def plan_file(selection, sources: dict, file_id: str, candidates: list, refs: dict, assumptions: dict) -> dict:

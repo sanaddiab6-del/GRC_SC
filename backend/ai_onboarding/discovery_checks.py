@@ -109,6 +109,14 @@ success successful compliant verified valid""".split())
 OPEN_VALUES = frozenset(("open", "pending", "in progress", "new", "unresolved", "outstanding", "overdue"))
 
 
+# States that REDUCE access (an account or key switched off): finding them is not a deficiency.
+ACCESS_REDUCING = frozenset("disabled false inactive revoked locked expired terminated deactivated suspended".split())
+
+
+def reduces_access(value: Any) -> bool:
+    return norm(value) in ACCESS_REDUCING
+
+
 def states_negative(value: Any) -> bool:
     text = norm(value)
     return text in NEGATIVE_VALUES or text.startswith(NEGATIVE_PREFIXES)
