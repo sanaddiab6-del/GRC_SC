@@ -216,12 +216,17 @@ class DiscoveryTests(TestCase):
                                                           "other_key_column": "EmployeeID"}},
                                           leavers_it, whole, refs, assumptions), (None, "found_needs_a_condition"))
         # Valid: names are matched without case and written back as in the file; an unused parameter is ignored.
-        plan, reason = validate({**base, "requirement_ref": "a.8.13", "check_type": "ratio_threshold",
+        aws = self.fid(sources, "aws_iam_mfa_export.csv")
+        plan, reason = validate({**base, "requirement_ref": "a.8.5", "check_type": "ratio_threshold",
                                  "assumption": "control_coverage_min_percent",
-                                 "parameters": {"column": "STATUS", "values": ["success"], "mode": "each"}})
+                                 "parameters": {"column": "MFA_ACTIVE", "values": ["TRUE"], "mode": "each"}}, aws)
         self.assertIsNone(reason)
         self.assertEqual((plan["requirement_ref"], plan["parameters"], plan["ignored_parameters"]),
-                         ("A.8.13", {"file": backup, "column": "status", "values": ["Success"]}, ["mode"]))
+                         ("A.8.5", {"file": aws, "column": "mfa_active", "values": ["true"]}, ["mode"]))
+        # the coverage assumption needs a security attribute (a job status is not one)
+        self.assertEqual(validate({**base, "check_type": "ratio_threshold", "assumption": "control_coverage_min_percent",
+                                   "parameters": {"column": "status", "values": ["Success"]}}),
+                         (None, "coverage_needs_a_security_attribute"))
         plan, reason = validate({**base, "requirement_ref": "A.8.8", "check_type": "open_too_long",
                                  "assumption": "critical_vulnerability_max_open_days",
                                  "parameters": {"date_column": "first_detected", "status_column": "status",
@@ -234,8 +239,12 @@ class DiscoveryTests(TestCase):
                 "parameters": {"days_column": "days_open", "status_column": "status", "open_values": ["Open"]}}
         self.assertEqual(validate(vuln, vulns), (None, "severity_assumption_needs_matching_filter"))
         high = {**vuln, "parameters": {**vuln["parameters"], "where_column": "severity", "where_values": ["High"]}}
-        self.assertEqual(validate(high, vulns), (None, "severity_assumption_needs_matching_filter"))
-        self.assertIsNone(validate({**high, "assumption": "high_vulnerability_max_open_days"}, vulns)[1])
+        plan, _ = validate(high, vulns)  # the model chose "critical" for High rows: the only fitting one is used
+        self.assertEqual((plan["assumption"], plan["assumption_by"]),
+                         ("high_vulnerability_max_open_days", "code: the only assumption that fits"))
+        self.assertEqual(validate({**high, "assumption": "high_vulnerability_max_open_days"}, vulns)[0]["assumption_by"], "model")
+        medium = {**vuln, "parameters": {**vuln["parameters"], "where_column": "severity", "where_values": ["Medium"]}}
+        self.assertEqual(validate(medium, vulns), (None, "severity_assumption_needs_matching_filter"))  # none fits
         plan, _ = validate({**base, "requirement_ref": "A.5.1", "check_type": "document_field",
                             "assumption": "policy_review_max_age_days",
                             "parameters": {"label": "last REVIEW", "mode": "older_than"}}, policy)
@@ -323,6 +332,11 @@ class DiscoveryTests(TestCase):
         self.assertFalse([o for o in opts["hr_leavers_2026.xlsx"]  # being disabled is no issue
                           if o["parameters"].get("other_where_values") == ["Disabled"]])
         self.assertFalse([o for o in opts["backup_log_90_days.csv"] if o["parameters"].get("column") == "notes"])
+        found = [o for o in dv.enumerate_options(files, f("aws_iam_mfa_export.csv"))
+                 if o["check_type"] == "cross_file_match" and o["parameters"]["mode"] == "found"]
+        self.assertEqual(found, [])  # cloud users are not a list of people who left
+        self.assertFalse([o for o in opts["document_register.docx"]  # approvals are per document: no "latest"
+                          if o["check_type"] == "stale_date" and o["parameters"]["mode"] == "latest"])
         # two populations (everyone trained vs every account) are not a list of exceptions: no "found" option
         self.assertFalse([o for o in opts["security_training_records.xlsx"]
                           if o["check_type"] == "cross_file_match" and o["parameters"]["mode"] == "found"])
@@ -448,12 +462,12 @@ class DiscoveryTests(TestCase):
              "assumption": "control_coverage_min_percent",
              "parameters": {"column": "encryption_status", "values": ["Encrypted"]}},
             {"file": fid("vulnerability_scan_2026-11.csv"), "requirement_ref": "A.8.8", "check_type": "open_too_long",
-             "assumption": "record_review_max_age_days",
+             "assumption": "high_vulnerability_max_open_days",
              "parameters": {"days_column": "days_open", "status_column": "status", "open_values": ["Open"],
-                            "where_column": "severity", "where_values": ["Medium"]}},
+                            "where_column": "severity", "where_values": ["High"]}},
             # passes, but proves nothing about these requirements:
-            {"file": fid("backup_log_90_days.csv"), "requirement_ref": "A.8.13", "check_type": "ratio_threshold",
-             "assumption": "control_coverage_min_percent", "parameters": {"column": "checksum_verified", "values": ["Yes"]}},
+            {"file": fid("security_training_records.xlsx"), "requirement_ref": "A.6.3", "check_type": "ratio_threshold",
+             "assumption": "training_completion_min_percent", "parameters": {"column": "Status", "values": ["Completed"]}},
             {"file": fid("security_training_records.xlsx"), "requirement_ref": "A.5.18", "check_type": "cross_file_match",
              "assumption": None, "parameters": {"key_column": "Employee ID", "other_file": accounts,
                                                 "other_key_column": "EmployeeID", "mode": "not_found"}},
@@ -461,9 +475,10 @@ class DiscoveryTests(TestCase):
              "assumption": "record_review_max_age_days", "parameters": {"date_column": "review_date"}}]
         out = self.run_plans(plans)
         outcomes = {c["plan"]["requirement_ref"]: c["result"]["outcome"] for c in out["checks"]}
-        self.assertEqual((outcomes["A.8.5"], outcomes["A.8.1"], outcomes["A.8.8"], outcomes["A.8.13"]),
-                         ("pass", "pass", "pass", "pass"))
+        self.assertEqual((outcomes["A.8.5"], outcomes["A.8.1"], outcomes["A.8.8"]), ("pass", "pass", "pass"))
+        self.assertEqual(outcomes["A.6.3"], "fail")  # a completion ratio is a finding when it fails, never evidence
         supports = sorted(d["requirement"]["ref_id"] for d in out["drafts"] if d["kind"] == "evidence_supports")
+        self.assertEqual(sorted(d["reason"] for d in out["dropped"]), [])
         self.assertEqual(supports, ["A.8.1", "A.8.5", "A.8.8"])
         self.assertTrue(all(d["why"] for d in out["drafts"] if d["kind"] == "evidence_supports"))
         # a file on another subject: the same coverage check does not support a logging requirement
@@ -514,10 +529,11 @@ class DiscoveryTests(TestCase):
         findings = [d for d in out["drafts"] if d["kind"] == "potential_finding"]
         got = {tuple(f["evidence"]["files"]): (f["requirement"]["ref_id"], sorted(r["ref_id"] for r in f["related_requirements"]),
                                                 f["merged_checks"]) for f in findings}
+        self.maxDiff = None
         self.assertEqual(len(findings), 10)  # 14 failed checks -> 10 findings (duplicates merged)
         expected = {  # file(s): (primary, related = the other requirements planned, checks merged)
             ("hr_leavers_2026.xlsx", "it_active_accounts_export.csv"): ("A.5.18", ["A.6.5", "A.8.2"], 2),
-            ("prod_db_access_log.csv",): ("A.5.16", ["A.8.3"], 1),
+            ("prod_db_access_log.csv",): ("A.8.2", ["A.8.3"], 1),  # an admin account: privileged access
             ("backup_log_90_days.csv",): ("A.8.13", ["A.8.15"], 1),
             ("information_security_policy.pdf",): ("A.5.1", ["5.2", "A.5.36"], 2),
             ("supplier_register.xlsx",): ("A.5.20", ["A.5.22"], 2),
@@ -560,6 +576,12 @@ class DiscoveryTests(TestCase):
         question = next(d for d in out["drafts"] if d["check_id"] == by_check["user"])
         self.assertTrue(question["question"].endswith("?") and question["evidence"]["total"] == 11)
         self.assertEqual((out["counts"]["findings"], out["counts"]["clarifications"]), (2, 2))
+        missing_id = self.run_plans([{"file": accounts, "requirement_ref": "A.5.16", "check_type": "missing_field",
+                                      "parameters": {"fields": ["EmployeeID"]}}])
+        self.assertEqual([d["kind"] for d in missing_id["drafts"]], ["needs_clarification"])  # service accounts?
+        owner = self.run_plans([{"file": fid("asset_inventory.xlsx"), "requirement_ref": "A.5.9",
+                                 "check_type": "missing_field", "parameters": {"fields": ["Owner"]}}])
+        self.assertEqual([d["kind"] for d in owner["drafts"]], ["potential_finding"])  # an owner is not an identifier
 
     def test_run_revalidates_plans_and_the_it_scope_cannot_use_the_supplier_register(self):
         supplier = self.fid(self.sources(), "supplier_register.xlsx")

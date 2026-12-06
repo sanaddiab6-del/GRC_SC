@@ -64,7 +64,7 @@ ASSUMPTIONS: dict[str, dict] = {
                  "common practice is at least once a year."},
     "record_review_max_age_days": {
         "label": "Periodic review or assessment record within", "value": 365, "unit": "days", "kind": "days",
-        "applies_to": ("stale_date", "document_field", "open_too_long"),
+        "applies_to": ("stale_date", "document_field"),
         "basis": "Periodic activities such as supplier assessments or access reviews are commonly done at "
                  "least once a year."},
     "log_review_max_age_days": {
@@ -88,7 +88,7 @@ ASSUMPTIONS: dict[str, dict] = {
                  "(ISO/IEC 27001:2022 A.6.3 requires awareness for all personnel)."},
     "control_coverage_min_percent": {
         "label": "Coverage of a control that applies to every item at least", "value": 100, "unit": "%",
-        "kind": "percent", "applies_to": ("ratio_threshold",),
+        "kind": "percent", "applies_to": ("ratio_threshold",), "security_attribute": True,
         "topics": ("mfa", "authentication_passwords", "encryption_keys", "endpoint_devices", "backup_continuity",
                    "vulnerability_patching", "secure_configuration", "awareness_training", "logging_monitoring"),
         "basis": "A control meant for every user or device (for example multi-factor authentication or disk "
@@ -300,6 +300,7 @@ TASK = (
     "When an option tests a candidate requirement, choose it: a check that passes is evidence too, and the "
     "reviewer decides. A coverage option on a security attribute (multi-factor authentication, encryption) "
     "shows whether that protection covers every item: choose it for the requirement about that protection. "
+    "For a shared account, prefer the option on people over the option on machines. "
     "Return no choice only if no option is about any candidate requirement."
 )
 
@@ -332,7 +333,11 @@ SECURITY_WORDS = tuple("mfa 2fa otp multifactor encrypt crypt antivirus antimalw
 # A date of a periodic control activity (a review, an approval, an assessment, a test); activity dates
 # (last logon, check-in, timestamps) say nothing about a control's recency.
 REVIEW_WORDS = tuple("review approv assess audit test inspect verif certif renew".split())
+PERIODIC_WORDS = tuple("review audit test inspect verif".split())  # one activity repeated: its latest date matters
 # An actor that is a machine (host, IP...) and an account name that reads as a service, not a person.
+# A list of people or items that LEFT (leavers, terminations, revoked items): finding them active elsewhere
+# is a deficiency of a defined control.
+EXIT_WORDS = tuple("leaver leave left terminat exit depart offboard resign former revoke".split())
 MACHINE_WORDS = tuple("host ip machine device workstation client address source node server".split())
 SERVICE_WORDS = frozenset("svc service app application system sys bot api batch daemon gateway job task "
                           "integration".split())
@@ -358,6 +363,11 @@ def is_security_attribute(source: dc.SourceFile, column: str) -> bool:
     values = _distinct(source, column)
     return (_name_has(column, SECURITY_WORDS) and 0 < len(values) <= 4
             and any(dc.states_positive(v) for v in values.values()))
+
+
+def is_exit_list(source: dc.SourceFile) -> bool:
+    return _name_has(_plain(f"{source.name} {source.description}"), EXIT_WORDS) or any(
+        _name_has(c, EXIT_WORDS) for c in source.columns)
 
 
 def _identifier_like(source: dc.SourceFile, column: str) -> bool:
@@ -435,7 +445,8 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
                 options.append(_option("ratio_threshold", {"column": c, "values": positive},
                                        f"share of rows with {c} {', '.join(positive)}"))
         if kinds[c] == "dates" and _name_has(c, REVIEW_WORDS):
-            options.append(_option("stale_date", {"date_column": c, "mode": "latest"}, f"how recent the latest {c} is"))
+            if _name_has(c, PERIODIC_WORDS):  # an approval or assessment is per item: only "each" fits
+                options.append(_option("stale_date", {"date_column": c, "mode": "latest"}, f"how recent the latest {c} is"))
             options.append(_option("stale_date", {"date_column": c, "mode": "each"}, f"how old each row's {c} is"))
     # open items: an age (a date, or a number of days) with a status that has open values
     days = [c for c in columns if kinds[c] == "numbers" and _name_has(c, AGE_WORDS)]
@@ -472,8 +483,9 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
                 if not dc.is_empty(k) and not dc.is_empty(a):
                     pairs.setdefault(dc.norm(k), set()).add(dc.norm(a))
             if any(len(v) > 1 for v in pairs.values()):
+                who = "machines" if _name_has(actor, MACHINE_WORDS) else "people"
                 options.append(_option("shared_usage", {"key_column": key, "actor_column": actor},
-                                       f"distinct {actor} per {key}"))
+                                       f"distinct {actor} ({who}) per {key}"))
     # the same identifiers in another file
     for key in columns:
         if not _identifier_like(source, key):
@@ -493,8 +505,8 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
                 if len(mine) <= len(theirs):  # every item of this file may have to be in the larger one
                     options.append(_option("cross_file_match", {**base, "mode": "not_found"},
                                            f"{key} values not found in {other.name} ({other_key})"))
-                if len(mine) > EXCEPTION_SHARE * len(theirs):
-                    continue  # "found" fits a short list of exceptions (e.g. people who left), not a population
+                if len(mine) > EXCEPTION_SHARE * len(theirs) or not is_exit_list(source):
+                    continue  # "found" fits a short list of people or items that left, not a population
                 for cond in other.columns[:MAX_PROFILE_COLUMNS]:
                     cond_values = _distinct(other, cond)
                     if cond == other_key or not 1 <= len(cond_values) <= 3:
@@ -652,6 +664,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
         return None, "date_column_has_no_dates"
     if check_type == "stale_date" and not _name_has(p["date_column"], REVIEW_WORDS):
         return None, "date_is_not_a_review_approval_assessment_or_test_date"
+    if check_type == "stale_date" and p["mode"] == "latest" and not _name_has(p["date_column"], PERIODIC_WORDS):
+        return None, "latest_fits_a_periodic_activity_only"
     if check_type == "open_too_long":
         if p.get("days_column"):
             if dc.column_kind(source, p["days_column"]) != "numbers":
@@ -667,6 +681,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "found_needs_a_condition"
         if p["mode"] == "found" and any(dc.reduces_access(v) for v in p.get("other_where_values") or []):
             return None, "fails_on_access_reducing_state"
+        if p["mode"] == "found" and not is_exit_list(source):
+            return None, "found_needs_a_list_of_people_or_items_that_left"
         kinds = dc.column_kind(source, p["key_column"]), dc.column_kind(other, p["other_key_column"])
         if "empty" in kinds or kinds[0] != kinds[1]:
             return None, "key_columns_do_not_fit"
@@ -675,25 +691,40 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "key_values_have_different_forms"
     # the assumption: required when the check needs a threshold, and it must fit the check
     need = dc.needs_threshold(check_type, p)
-    assumption = None
+    assumption, assumption_by = None, None
     if need:
-        assumption = assumptions.get(str(raw.get("assumption") or ""))
-        if assumption is None or assumption["kind"] != _KIND_OF_CHECK[need] or check_type not in assumption["applies_to"]:
-            return None, "assumption_missing_or_unfit"
-        if not assumption_fits(assumption, ref.get("text") or ""):
-            return None, "assumption_not_for_this_requirement"
-        severity = assumption.get("level")
-        if severity and not (p.get("where_values") and all(dc.norm(v) == severity for v in p["where_values"])):
-            return None, "severity_assumption_needs_matching_filter"  # e.g. "critical" only on rows filtered to Critical
+        reasons = {a["id"]: _assumption_unfit(a, need, check_type, p, source, ref) for a in assumptions.values()}
+        given = str(raw.get("assumption") or "")
+        if given in reasons and reasons[given] is None:
+            assumption, assumption_by = assumptions[given], "model"
+        else:
+            fitting = [aid for aid, why in reasons.items() if why is None]
+            if len(fitting) != 1:  # none, or a choice only the model may make
+                return None, reasons.get(given) or "assumption_missing_or_unfit"
+            assumption, assumption_by = assumptions[fitting[0]], "code: the only assumption that fits"
     vocabulary = vocabulary or set()
     plan = {"file": file_id, "requirement_ref": ref["ref_id"], "requirement_name": ref["name"],
             "check_type": check_type, "parameters": p, "assumption": assumption["id"] if assumption else None,
+            **({"assumption_by": assumption_by} if assumption_by else {}),
             **({"ignored_parameters": ignored} if ignored else {}),
             "reason": gate_text(raw.get("reason"), vocabulary) or "",
             "impact": gate_text(raw.get("impact"), vocabulary)}
     plan["fail_when"] = fail_when(check_type, p, files)
     plan["id"] = hashlib.sha1(json.dumps([check_type, p, ref["ref_id"]], sort_keys=True).encode()).hexdigest()[:12]
     return plan, None
+
+
+def _assumption_unfit(a: dict, need: str, check_type: str, p: dict, source: dc.SourceFile, ref: dict) -> str | None:
+    """Why an assumption does not fit this check and requirement (None: it fits)."""
+    if a["kind"] != _KIND_OF_CHECK[need] or check_type not in a["applies_to"]:
+        return "assumption_missing_or_unfit"
+    if not assumption_fits(a, ref.get("text") or ""):
+        return "assumption_not_for_this_requirement"
+    if a.get("level") and not (p.get("where_values") and all(dc.norm(v) == a["level"] for v in p["where_values"])):
+        return "severity_assumption_needs_matching_filter"  # e.g. "critical" only on rows filtered to Critical
+    if a.get("security_attribute") and not is_security_attribute(source, p.get("column") or ""):
+        return "coverage_needs_a_security_attribute"
+    return None
 
 
 def fail_when(check_type: str, p: dict, files: dict) -> str:
@@ -884,6 +915,11 @@ def clarification_question(plan: dict, result: dict, files: dict) -> str | None:
     if plan["check_type"] == "cross_file_match" and p.get("mode") == "not_found":
         return (f"{result['condition']} Is this expected (for example service, external or cloud-only accounts), "
                 f"or should each of them have a record in {files[p['other_file']].name}?")
+    if plan["check_type"] == "missing_field" and p.get("mode", "records") == "records":
+        source = files[plan["file"]]
+        if all(_identifier_like(source, f) for f in p["fields"]):
+            return (f"{result['condition']} Are these rows a different kind of item by design (for example service "
+                    f"or shared accounts with no person), or is the identifier missing?")
     if plan["check_type"] == "shared_usage":
         shared = list((result["counts"].get("actors_per_shared_key") or {}))
         service = bool(shared) and all(set(re.findall(r"[a-z]+", str(k).casefold())) & SERVICE_WORDS for k in shared)
@@ -975,6 +1011,8 @@ def primary_requirement(group: list[dict], files: dict, refs: dict, candidates: 
         ranked = [c.ref_id for c in pt.shortlist_requirements(candidates, topics, claim=claim, k=8, subject_words=subject[:200])
                   if _norm_ref(c.ref_id) in refs]
         annex = [r for r in ranked if r.upper().startswith("A.")]
+        own = [r for r in annex if set(pt.topics_for_text(refs[_norm_ref(r)]["text"] or "", limit=1)) & set(topics)]
+        annex = own or annex  # a control whose own topic is the subject comes first
         primary = (annex or ranked or [None])[0]
     primary = primary or chosen[0]
     info = lambda r: {"ref_id": refs[_norm_ref(r)]["ref_id"], "name": refs[_norm_ref(r)]["name"]}  # noqa: E731
