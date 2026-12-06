@@ -329,6 +329,9 @@ NOTE_WORDS = tuple("note comment remark memo description".split())
 # A security attribute: a column stating that a protection is on for an item (generic vocabulary).
 SECURITY_WORDS = tuple("mfa 2fa otp multifactor encrypt crypt antivirus antimalware malware edr firewall patch harden "
                        "tls ssl".split())
+# A date of a periodic control activity (a review, an approval, an assessment, a test); activity dates
+# (last logon, check-in, timestamps) say nothing about a control's recency.
+REVIEW_WORDS = tuple("review approv assess audit test inspect verif certif renew".split())
 ACTOR_WORDS = tuple("user host ip machine device workstation client person employee name source address".split())
 
 
@@ -427,7 +430,7 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
             elif positive:
                 options.append(_option("ratio_threshold", {"column": c, "values": positive},
                                        f"share of rows with {c} {', '.join(positive)}"))
-        if kinds[c] == "dates":
+        if kinds[c] == "dates" and _name_has(c, REVIEW_WORDS):
             options.append(_option("stale_date", {"date_column": c, "mode": "latest"}, f"how recent the latest {c} is"))
             options.append(_option("stale_date", {"date_column": c, "mode": "each"}, f"how old each row's {c} is"))
     # open items: an age (a date, or a number of days) with a status that has open values
@@ -643,6 +646,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "fails_on_access_reducing_state"
     if check_type == "stale_date" and dc.column_kind(source, p["date_column"]) != "dates":
         return None, "date_column_has_no_dates"
+    if check_type == "stale_date" and not _name_has(p["date_column"], REVIEW_WORDS):
+        return None, "date_is_not_a_review_approval_assessment_or_test_date"
     if check_type == "open_too_long":
         if p.get("days_column"):
             if dc.column_kind(source, p["days_column"]) != "numbers":
@@ -794,7 +799,32 @@ def _criterion(plan: dict, assumption: dict | None) -> dict:
             "text": text}
 
 
-def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict) -> dict | None:
+def subject_topics(source: dc.SourceFile) -> set:
+    """The topics of what a file is about: its title (name, evidence name, description)."""
+    return set(pt.topics_for_text(_plain(f"{source.name} {source.description}"), limit=3))
+
+
+def demonstrates(plan: dict, files: dict, refs: dict) -> tuple[bool, str]:
+    """(True, reason) when a PASSED check really demonstrates its requirement: coverage of a security
+    attribute, or open items within the limit, on a file about the requirement's subject. Recency of an
+    activity, a population found or not found, or a file on another subject is no evidence."""
+    source = files[plan["file"]]
+    p = plan["parameters"]
+    if plan["check_type"] == "ratio_threshold" and is_security_attribute(source, p["column"]):
+        kind = f"coverage of {p['column']}"
+    elif plan["check_type"] == "open_too_long":
+        kind = "open items within the limit"
+    else:
+        return False, "this check type does not demonstrate a requirement when it passes"
+    ref = refs.get(_norm_ref(plan["requirement_ref"])) or {}
+    topic = set(pt.topics_for_text(ref.get("text") or "", limit=1))
+    file_topics = subject_topics(source) | set(pt.topics_for_text(_plain(p.get("column") or ""), limit=1))
+    if not topic & file_topics:
+        return False, f"{source.name} is not about the subject of {plan['requirement_ref']}"
+    return True, f"{kind} in {source.name}, a file about the subject of {plan['requirement_ref']}"
+
+
+def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict, refs: dict | None = None) -> dict | None:
     names = [files[plan["file"]].name] + ([files[plan["parameters"]["other_file"]].name]
                                           if plan["parameters"].get("other_file") else [])
     requirement = {"ref_id": plan["requirement_ref"], "name": plan["requirement_name"]}
@@ -807,7 +837,10 @@ def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict) -
                 "potential_impact": plan.get("impact") or "To be described by the reviewer.",
                 "note": "Potential finding drafted from the data: the requirement may not be met. A person decides."}
     if result["outcome"] == dc.PASS:
-        return {"kind": "evidence_supports", "check_id": plan["id"], "requirement": requirement,
+        shown, why = demonstrates(plan, files, refs or {})
+        if not shown:
+            return None  # a pass that proves nothing about the requirement: no observation
+        return {"kind": "evidence_supports", "why": why, "check_id": plan["id"], "requirement": requirement,
                 "text": f"Evidence supports {plan['requirement_ref']} {plan['requirement_name']}: {result['condition']}",
                 "criterion": _criterion(plan, assumption), "evidence": {"files": names},
                 "note": "An observation, not a compliance decision: a person decides."}
@@ -833,7 +866,7 @@ def run_plans(plans: list[dict], sources: dict, refs: dict, assumptions: dict, r
         covered.add(plan["requirement_ref"])
         checks.append({"plan": plan, "result": result, "assumption": assumption,
                        "reference_date": reference_date.isoformat()})
-        draft = make_draft(plan, result, assumption, files)
+        draft = make_draft(plan, result, assumption, files, refs)
         if draft:
             drafts.append(draft)
     not_assessed = sorted((r["ref_id"] for r in refs.values() if r["ref_id"] not in covered), key=_ref_order)

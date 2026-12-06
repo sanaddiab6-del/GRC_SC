@@ -154,14 +154,18 @@ class DiscoveryTests(TestCase):
              "value_not_in_column:column"),
             ({**base, "check_type": "stale_date", "assumption": "log_review_max_age_days",
               "parameters": {"date_column": "job_name"}}, "date_column_has_no_dates"),
-            ({**base, "check_type": "stale_date", "parameters": {"date_column": "date"}}, "assumption_missing_or_unfit"),
-            ({**base, "check_type": "stale_date", "assumption": "training_completion_min_percent",
-              "parameters": {"date_column": "date"}}, "assumption_missing_or_unfit"),
+            ({**base, "check_type": "stale_date", "assumption": "log_review_max_age_days",
+              "parameters": {"date_column": "date"}}, "date_is_not_a_review_approval_assessment_or_test_date"),
             ({**base, "check_type": "value_in", "parameters": {"column": "status", "values": ["Success"],
                                                                "where_column": "job_name"}}, "incomplete_filter:where_column"),
         ]
         for raw, reason in cases:
             self.assertEqual(validate(raw), (None, reason), raw["check_type"])
+        logs = self.fid(sources, "log_review_register.csv")
+        for assumption in ("none", "training_completion_min_percent"):
+            self.assertEqual(validate({**base, "requirement_ref": "A.8.15", "check_type": "stale_date", "assumption": assumption,
+                                       "parameters": {"date_column": "review_date"}}, logs),
+                             (None, "assumption_missing_or_unfit"))
         cross = {**base, "requirement_ref": "A.5.18", "check_type": "cross_file_match",
                  "parameters": {"key_column": "EmployeeID", "other_file": supplier, "other_key_column": "Supplier"}}
         self.assertEqual(validate(cross, accounts), (None, "other_file_not_in_scope"))
@@ -183,6 +187,10 @@ class DiscoveryTests(TestCase):
         self.assertEqual(validate({**base, "requirement_ref": "A.8.8", "check_type": "stale_date",
                                    "assumption": "policy_review_max_age_days",
                                    "parameters": {"date_column": "last_seen"}}, vulns),
+                         (None, "date_is_not_a_review_approval_assessment_or_test_date"))  # an activity date
+        self.assertEqual(validate({**base, "requirement_ref": "A.8.15", "check_type": "stale_date",
+                                   "assumption": "policy_review_max_age_days",
+                                   "parameters": {"date_column": "review_date"}}, self.fid(sources, "log_review_register.csv")),
                          (None, "assumption_not_for_this_requirement"))
         self.assertEqual(validate({**base, "requirement_ref": "A.5.9", "check_type": "cross_file_match",
                                    "parameters": {"key_column": "Asset ID", "other_file": laptops, "mode": "not_found",
@@ -336,6 +344,9 @@ class DiscoveryTests(TestCase):
         has("document_register.docx", "value_in", column="Status", values=["Draft"])
         has("security_training_records.xlsx", "ratio_threshold", column="Status", values=["Completed"])
         has("log_review_register.csv", "stale_date", date_column="review_date", mode="latest")
+        # Item 2: recency of activity dates (logons, timestamps, detection) is not a stale_date option.
+        for name in ("vulnerability_scan_2026-11.csv", "prod_db_access_log.csv", "backup_log_90_days.csv"):
+            self.assertFalse([o for o in opts[name] if o["check_type"] == "stale_date"], name)
         # every option is accepted by the validator for a fitting requirement (no option is dropped for its shape)
         _c, refs = self.refs()
         assumptions = dv.resolve_assumptions()
@@ -394,8 +405,44 @@ class DiscoveryTests(TestCase):
         self.assertEqual((stored["assumption"]["value"], stored["reference_date"]), (90, "2026-12-06"))
         # The reviewer edits the assumption: the same plan now passes.
         edited = self.run_plans(plans[1:2], {"training_completion_min_percent": "50"})
-        self.assertEqual((edited["drafts"][0]["kind"], edited["checks"][0]["assumption"]["edited"]),
-                         ("evidence_supports", True))
+        self.assertEqual((edited["checks"][0]["result"]["outcome"], edited["checks"][0]["assumption"]["edited"]),
+                         ("pass", True))
+        self.assertEqual(edited["drafts"], [])  # a completion status is not a security attribute: no observation
+
+    def test_evidence_supports_only_when_the_check_demonstrates_the_requirement(self):
+        """Item 2: coverage of a security attribute / open items within the limit, on a file about the
+        requirement's subject. Never: a population found, the recency of an activity, another subject."""
+        sources = self.sources()
+        fid = lambda name: self.fid(sources, name)  # noqa: E731
+        accounts = fid("it_active_accounts_export.csv")
+        plans = [
+            {"file": fid("aws_iam_mfa_export.csv"), "requirement_ref": "A.8.5", "check_type": "ratio_threshold",
+             "assumption": "control_coverage_min_percent", "parameters": {"column": "mfa_active", "values": ["true"]}},
+            {"file": fid("laptop_encryption_report.csv"), "requirement_ref": "A.8.1", "check_type": "ratio_threshold",
+             "assumption": "control_coverage_min_percent",
+             "parameters": {"column": "encryption_status", "values": ["Encrypted"]}},
+            {"file": fid("vulnerability_scan_2026-11.csv"), "requirement_ref": "A.8.8", "check_type": "open_too_long",
+             "assumption": "record_review_max_age_days",
+             "parameters": {"days_column": "days_open", "status_column": "status", "open_values": ["Open"],
+                            "where_column": "severity", "where_values": ["Medium"]}},
+            # passes, but proves nothing about these requirements:
+            {"file": fid("backup_log_90_days.csv"), "requirement_ref": "A.8.13", "check_type": "ratio_threshold",
+             "assumption": "control_coverage_min_percent", "parameters": {"column": "checksum_verified", "values": ["Yes"]}},
+            {"file": fid("security_training_records.xlsx"), "requirement_ref": "A.5.18", "check_type": "cross_file_match",
+             "assumption": None, "parameters": {"key_column": "Employee ID", "other_file": accounts,
+                                                "other_key_column": "EmployeeID", "mode": "not_found"}},
+            {"file": fid("log_review_register.csv"), "requirement_ref": "9.3.2", "check_type": "stale_date",
+             "assumption": "record_review_max_age_days", "parameters": {"date_column": "review_date"}}]
+        out = self.run_plans(plans)
+        outcomes = {c["plan"]["requirement_ref"]: c["result"]["outcome"] for c in out["checks"]}
+        self.assertEqual((outcomes["A.8.5"], outcomes["A.8.1"], outcomes["A.8.8"], outcomes["A.8.13"]),
+                         ("pass", "pass", "pass", "pass"))
+        supports = sorted(d["requirement"]["ref_id"] for d in out["drafts"] if d["kind"] == "evidence_supports")
+        self.assertEqual(supports, ["A.8.1", "A.8.5", "A.8.8"])
+        self.assertTrue(all(d["why"] for d in out["drafts"] if d["kind"] == "evidence_supports"))
+        # a file on another subject: the same coverage check does not support a logging requirement
+        other = self.run_plans([{**plans[0], "requirement_ref": "A.8.15", "assumption": "control_coverage_min_percent"}])
+        self.assertFalse([d for d in other["drafts"] if d["kind"] == "evidence_supports"])
 
     def test_run_revalidates_plans_and_the_it_scope_cannot_use_the_supplier_register(self):
         supplier = self.fid(self.sources(), "supplier_register.xlsx")
