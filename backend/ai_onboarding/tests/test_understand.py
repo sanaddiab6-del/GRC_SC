@@ -514,3 +514,18 @@ class UnderstandTests(TestCase):
         logged = log.call_args.kwargs
         self.assertEqual((logged["asset"], logged["failure"]), (vpn["cite"], "local_ai_provider_schema_mismatch"))
         self.assertIn("output_excerpt", logged)
+
+    def test_rubric_words_are_not_names_in_asset_rationales(self):
+        # Live run 2026-12-06: every I/A rationale began "Errors in ..." / "Loss of ..." and was refused as a name.
+        ctx = self.ctx("IT")
+        gateway = self.asset(ctx, "Payment gateway servers (DUMMY)")
+        row = f"{self.file_id(ctx, 'asset_inventory.xlsx')}:Assets:row2"
+        output = {"confidentiality": {"level": "4", "source_key": row,
+                                      "rationale": "The payment gateway servers handle card and payment data."},
+                  "integrity": {"level": "4", "source_key": row,
+                                "rationale": "Errors in the payment gateway servers would alter payments and transactions."},
+                  "availability": {"level": "4", "source_key": row,
+                                   "rationale": "Loss of the payment gateway servers would stop payment processing via Stripe."}}
+        draft = ou.generate_draft(selection(output), ctx, "asset", asset=gateway)
+        self.assertEqual([draft["ratings"][n]["level"] for n in ou.CIA], ["4", "4", "not_rated"])
+        self.assertEqual(draft["ratings"]["availability"]["gate"], "invented_name")  # Stripe is not in scope

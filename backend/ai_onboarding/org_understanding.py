@@ -574,6 +574,10 @@ RUBRIC_RULE = (
     "succeeds. Those are assessed later, not in this step.")
 
 
+RUBRIC_WORDS = frozenset(w for text in (RUBRIC_RULE, *(t for bands in IMPACT_RUBRIC.values() for t in bands))
+                         for w in re.findall(r"[a-z0-9]+", text.casefold()))
+
+
 def rubric(scale_labels: list[str]) -> dict:
     """The rubric on the platform's scale: the four bands mapped to the labels, lowest to highest."""
     if len(scale_labels) == 4:
@@ -751,7 +755,9 @@ def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = No
                      scale=scale_name)
         if allowed is None:
             allowed = asset_sources(ctx, asset, profile_statements)
-        own = replace(ctx, citable=allowed)  # only the sources about this asset resolve
+        # Only the sources about this asset resolve; the rubric's own words ("Loss of ...", "Errors in ...")
+        # are our input, not names.
+        own = replace(ctx, citable=allowed, scope_words=ctx.scope_words | RUBRIC_WORDS)
         draft["allowed_sources"] = asset_view(ctx, asset, allowed)["allowed_source_keys"]
         ratings = {}
         for name in CIA:
