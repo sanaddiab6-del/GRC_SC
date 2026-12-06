@@ -1949,11 +1949,13 @@
                                     {:else if d.kind === 'needs_clarification'}
                                         <h4>Needs clarification: {d.requirement.ref_id} {d.requirement.name} <span class="footnote">question for the reviewer · not a finding · not saved</span></h4>
                                         <p>{d.question}</p>
+                                        {#if d.related_requirements?.length}<p class="cs-note"><strong>Related requirements:</strong> {d.related_requirements.map((r: Record<string, any>) => `${r.ref_id} ${r.name}`).join(' · ')}</p>{/if}
                                         <p class="cs-note">{d.evidence.files.join(' + ')} · {d.evidence.total} source unit{d.evidence.total === 1 ? '' : 's'}: {d.evidence.units.slice(0, 8).map((u: Record<string, any>) => locatorText(u.locator)).join(', ')}{d.evidence.total > 8 ? '…' : ''}</p>
                                     {:else}
                                         <h4>Evidence supports {d.requirement.ref_id} <span class="footnote">observation · not saved</span></h4>
                                         <p>{d.text}</p>
                                         {#if d.why}<p class="cs-note"><strong>Why this is evidence:</strong> {d.why}</p>{/if}
+                                        {#if d.related_requirements?.length}<p class="cs-note"><strong>Related requirements:</strong> {d.related_requirements.map((r: Record<string, any>) => `${r.ref_id} ${r.name}`).join(' · ')}</p>{/if}
                                         <p class="cs-note">{d.criterion.text} · {d.evidence.files.join(' + ')}</p>
                                     {/if}
                                     <p class="cs-note">{d.note}</p>
