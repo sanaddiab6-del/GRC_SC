@@ -104,3 +104,46 @@ Known limits (gates check sources, names, numbers and control words, not whether
 - **Copied wording:** several rationales copy the rubric's wording.
 - **Scope:** missing-information sentences that begin with an ordinary capitalised word ("Details", "Physical")
   are still refused as names. This was not part of this fix.
+
+## Step 2 — Discover issues from the data (2026-12-06): Nawras Pay (DUMMY), Qwen qwen3:4b-instruct, ISO/IEC 27001:2022
+
+Design: the code profiles each in-scope file and enumerates the check options it allows (exact columns and
+values, no results); the model chooses option + requirement + assumption + reason + impact; the code
+validates every choice and runs the check exactly (`discovery_checks.py`, 9 generic check types). Thresholds
+are editable assessment assumptions with a basis; the model never writes a number. Failed check ->
+"Potential finding" draft (status Identified, "may not be met"); passed -> "Evidence supports" observation.
+Drafts only: live DB row counts unchanged in every run.
+
+Final runs (commits up to 79a2e20): IT 10 files, 36 checks (21 fail / 15 pass), 444 s; Whole organization
+13 files, 47 checks (30 fail / 17 pass), 696 s.
+
+| # | Answer-key issue | IT | Whole organization (requirement, rows) |
+|---|---|---|---|
+| 1 | Leavers with enabled accounts | n/a (HR file not in IT scope) | Found: A.6.5, A.8.2 cross_file_match, leavers rows 4, 8, 12 (+ accounts rows 71, 119, 121) |
+| 2 | db_admin shared by 3 people | Found: A.5.15 shared_usage db_user/os_user, rows 3, 8, 15, 18, 21… (38) | Found: A.8.3 / A.5.15 shared_usage, same 38 rows |
+| 3 | Backups never restore-tested | Found (requirement A.8.15, should be A.8.13), rows 2-91 | Found: A.8.13 empty_column restore_test, rows 2-91 |
+| 4 | Policy outdated / not approved | Found: A.5.1 / A.5.36 document_field: Last review (line 6), Approved by (8), Approval date (9) | Found: A.5.1 Last review 2021-03-14 (line 6), Next review, Approved by, Approval date (5.2) |
+| 5 | Call-center supplier: no clauses / NDA | not reported (correct: supplier file not in IT scope) | Found: A.5.20 / A.5.19 / A.5.22 value_in, supplier_register row 2 |
+| 6 | 5 assets without owner | Found: A.5.9 missing_field Owner, rows 7, 9, 12, 17, 20 | Found: same |
+| 7 | 48 staff training not started | n/a (HR file) | Found: A.6.3 value_in Status "Not started", 48 rows |
+| 8 | Logs not reviewed ~6 months | Found: A.8.15 stale_date latest (30-day assumption), row 7 | Found: same |
+| 9 | 4 Critical vulnerabilities open too long | Found: A.8.8 open_too_long severity Critical, rows 2-5 | Found: same |
+| 10 | IR procedure Draft, no approver | Found via 7.5.2 missing_field Approved by, register rows 2 and 5 | Found: same (the Draft status itself was not chosen; A.5.24/A.5.26 not among the register's candidates) |
+| 11 | MFA 14/14 (correct) | not a finding | not a finding |
+| 12 | Laptops 95/95 encrypted (correct) | not a finding | not a finding |
+
+Possible false positives (not in the answer key), Whole organization run:
+- A.8.5 value_in `access_key_1_active` "false" (14/14): an inactive key is not a problem.
+- A.6.5 value_in AccountStatus "Disabled" (9 rows): a disabled account is not a problem.
+- A.8.3 cross_file: 3 AWS users found among enabled AD accounts (normal); 11 AWS users not in AD (may be worth a question).
+- Accounts not in the training records (15 by name, 12 by ID): likely service accounts.
+- Document register: latest Approval date 447 days old; 6 of 8 approvals older than 365 days (reviewer to judge).
+- prod_db_access_log: app_gateway on 3 hosts, svc_gateway on 3 IPs (service accounts; reviewer to judge).
+- Training: empty Completion date / Score for the same 48 rows (duplicates of #7).
+- A.8.8 open_too_long on all open items with the critical 30-day assumption (22 of 32): the severity
+  assumption was used without a severity filter.
+- IT run only: "Document control" heading read as an empty label.
+
+Next fixes (not done): a severity assumption should require a severity filter; value_in on a state that reduces
+access (inactive key / disabled account) should be refused; a heading line should not be an empty-label option;
+merge checks that fail on the same rows.
