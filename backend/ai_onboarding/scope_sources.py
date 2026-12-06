@@ -244,6 +244,11 @@ def read_pdf(data: bytes) -> tuple[list[dict], dict]:
 READERS = {"csv": read_csv, "xlsx": read_xlsx, "docx": read_docx, "pdf": read_pdf}
 
 
+def was_read(result: dict) -> bool:
+    """True when read_evidence could read the file."""
+    return result.get("status") == "read"
+
+
 def read_evidence(evidence, *, with_units: bool = True) -> dict:
     """Source units of one evidence's latest file, or a clear "not read" status. Never guesses."""
     revision = evidence.last_revision

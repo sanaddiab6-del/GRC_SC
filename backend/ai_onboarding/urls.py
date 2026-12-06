@@ -361,6 +361,8 @@ urlpatterns += [
 
 # SICO data-driven case, step 1: "Understand the organization" (drafts only, no write).
 from .understand_views import UnderstandView
+from .discovery_views import DiscoverView
 urlpatterns += [
     path('workforce/understand/', UnderstandView.as_view(), name='sico-understand'),
+    path('workforce/discover/', DiscoverView.as_view(), name='sico-discover'),
 ]
