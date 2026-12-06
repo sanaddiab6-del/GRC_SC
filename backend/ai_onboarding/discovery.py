@@ -289,8 +289,13 @@ TASK = (
     "none), reason (why this check fits this requirement) and impact (one sentence: what could happen if the "
     "check fails; no numbers). Prefer options that test whether the requirement is met: a control column that "
     "is never filled, an approval or review that is missing or old, open items, a value meaning not done, a "
-    "shared account, a person who should no longer have access. Do not choose an option whose column is only "
-    "descriptive (a type, a category, a name). Choose a requirement only if the check really is about it. "
+    "shared account, a person who should no longer have access, an owner or approver that is missing. Do not "
+    "choose an option whose column is only descriptive (a type, a category, a name), and do not treat a value "
+    "that reduces access (inactive, disabled) as a problem. A cross_file_match option 'found' fits only when "
+    "THIS file lists people or items that should no longer be active in the other file (for example people "
+    "who left); 'not found' fits only when every item of this file must also be in the other file. 'how recent "
+    "the latest' fits a register of a periodic activity (reviews, tests). An assumption fits only the "
+    "requirements listed with it under 'fits'. Choose a requirement only if the check really is about it. "
     "Return no choice if no option fits any candidate requirement."
 )
 
@@ -315,6 +320,7 @@ SMALL_FILTER = 5        # a column with at most this many values may filter open
 # Generic words in column names (English vocabulary, not data of any organization).
 ACCOUNT_WORDS = tuple("user account login credential principal".split())
 AGE_WORDS = tuple("day age open".split())
+NOTE_WORDS = tuple("note comment remark memo description".split())
 ACTOR_WORDS = tuple("user host ip machine device workstation client person employee name source address".split())
 
 
@@ -381,6 +387,8 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
     for c in columns:
         values = distinct[c]
         if kinds[c] == "empty" and rows:
+            if _name_has(c, NOTE_WORDS):
+                continue  # a free comment column records nothing required
             options.append(_option("empty_column", {"column": c}, f"{c} is filled in at least one row"))
             continue
         empty = sum(dc.is_empty(v) for v in dc.column_values(source, c))
@@ -458,7 +466,7 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
                     if cond == other_key or not 1 <= len(cond_values) <= 3:
                         continue
                     for value in cond_values.values():
-                        if dc.states_positive(value) or dc.states_negative(value):
+                        if dc.states_positive(value):  # found among active items (being inactive is no issue)
                             options.append(_option(
                                 "cross_file_match", {**base, "mode": "found", "other_where_column": cond,
                                                      "other_where_values": [value]},
@@ -499,8 +507,15 @@ def plan_payload(files: dict, file_id: str, shortlist: list, assumptions: dict, 
         "options": [{"id": o["id"], "check": o["check_type"], "on": o["on"],
                      **({"needs_assumption": True} if dc.needs_threshold(o["check_type"], o["parameters"]) else {})}
                     for o in options],
-        "assumptions": [{"id": a["id"], "label": a["label"], "for": a["applies_to"]} for a in assumptions.values()],
+        "assumptions": [{"id": a["id"], "label": a["label"], "for": a["applies_to"],
+                         "fits": [c.ref_id for c in shortlist if assumption_fits(a, c.text)]}
+                        for a in assumptions.values()],
     }
+
+
+def assumption_fits(assumption: dict, requirement_text: str) -> bool:
+    """An assumption with topics fits a requirement whose primary topic is one of them."""
+    return not assumption["topics"] or bool(set(assumption["topics"]) & set(pt.topics_for_text(requirement_text or "", limit=1)))
 
 
 def _values_in(source: dc.SourceFile, column: str, wanted) -> list[str] | None:
@@ -624,7 +639,7 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
         assumption = assumptions.get(str(raw.get("assumption") or ""))
         if assumption is None or assumption["kind"] != _KIND_OF_CHECK[need] or check_type not in assumption["applies_to"]:
             return None, "assumption_missing_or_unfit"
-        if assumption["topics"] and not set(assumption["topics"]) & set(pt.topics_for_text(ref.get("text") or "", limit=1)):
+        if not assumption_fits(assumption, ref.get("text") or ""):
             return None, "assumption_not_for_this_requirement"
     vocabulary = vocabulary or set()
     plan = {"file": file_id, "requirement_ref": ref["ref_id"], "requirement_name": ref["name"],

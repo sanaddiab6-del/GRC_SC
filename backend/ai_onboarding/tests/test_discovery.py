@@ -241,6 +241,9 @@ class DiscoveryTests(TestCase):
         self.assertNotIn(leavers, [o["id"] for o in payload["other_files"]])
         self.assertEqual(payload["candidate_requirements"][0].keys(), {"ref", "text"})
         self.assertTrue(all("value" not in a for a in payload["assumptions"]))  # the model never sees or writes numbers
+        fits = {a["id"]: a["fits"] for a in payload["assumptions"]}
+        self.assertEqual(fits["record_review_max_age_days"], payload_refs := [c["ref"] for c in payload["candidate_requirements"]])
+        self.assertTrue(set(fits["log_review_max_age_days"]) < set(payload_refs))
         self.assertEqual([o["id"] for o in payload["options"]], [o["id"] for o in options])  # code-built options
         self.assertTrue(all(set(o) <= {"id", "check", "on", "needs_assumption"} for o in payload["options"]))
         self.assertEqual(call["json_schema"]["properties"]["plans"]["items"]["properties"]["option"]["enum"],
@@ -274,6 +277,9 @@ class DiscoveryTests(TestCase):
         has("prod_db_access_log.csv", "shared_usage", key_column="db_user", actor_column="os_user")
         self.assertFalse([o for o in opts["prod_db_access_log.csv"]
                           if o["parameters"].get("actor_column") == "statement_type"])
+        self.assertFalse([o for o in opts["hr_leavers_2026.xlsx"]  # being disabled is no issue
+                          if o["parameters"].get("other_where_values") == ["Disabled"]])
+        self.assertFalse([o for o in opts["backup_log_90_days.csv"] if o["parameters"].get("column") == "notes"])
         has("hr_leavers_2026.xlsx", "cross_file_match", key_column="Employee ID", other_key_column="EmployeeID",
             mode="found", other_where_values=["Enabled"])
         has("information_security_policy.pdf", "document_field", label="Approved by", mode="empty")
