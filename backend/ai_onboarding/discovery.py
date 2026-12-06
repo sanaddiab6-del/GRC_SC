@@ -298,7 +298,9 @@ TASK = (
     "the latest' fits a register of a periodic activity (reviews, tests). An assumption fits only the "
     "requirements listed with it under 'fits'. Choose a requirement only if the check really is about it. "
     "When an option tests a candidate requirement, choose it: a check that passes is evidence too, and the "
-    "reviewer decides. Return no choice only if no option is about any candidate requirement."
+    "reviewer decides. A coverage option on a security attribute (multi-factor authentication, encryption) "
+    "shows whether that protection covers every item: choose it for the requirement about that protection. "
+    "Return no choice only if no option is about any candidate requirement."
 )
 
 
@@ -324,6 +326,9 @@ SMALL_FILTER = 5        # a column with at most this many values may filter open
 ACCOUNT_WORDS = tuple("user account login credential principal".split())
 AGE_WORDS = tuple("day age open".split())
 NOTE_WORDS = tuple("note comment remark memo description".split())
+# A security attribute: a column stating that a protection is on for an item (generic vocabulary).
+SECURITY_WORDS = tuple("mfa 2fa otp multifactor encrypt crypt antivirus antimalware malware edr firewall patch harden "
+                       "tls ssl".split())
 ACTOR_WORDS = tuple("user host ip machine device workstation client person employee name source address".split())
 
 
@@ -339,6 +344,13 @@ def _distinct(source: dc.SourceFile, column: str) -> dict:
 def _name_has(column: str, words) -> bool:
     tokens = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", column).casefold()))
     return any(w in tokens or any(t.startswith(w) for t in tokens) for w in words)
+
+
+def is_security_attribute(source: dc.SourceFile, column: str) -> bool:
+    """A boolean-like column about a protection (MFA, encryption...) with a value stating it is on."""
+    values = _distinct(source, column)
+    return (_name_has(column, SECURITY_WORDS) and 0 < len(values) <= 4
+            and any(dc.states_positive(v) for v in values.values()))
 
 
 def _identifier_like(source: dc.SourceFile, column: str) -> bool:
@@ -408,7 +420,11 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
             if negative:
                 options.append(_option("value_in", {"column": c, "values": negative},
                                        f"rows with {c} {', '.join(negative)}"))
-            if positive:
+            if positive and is_security_attribute(source, c):  # coverage of a protection: first, never cut
+                options.append({**_option("ratio_threshold", {"column": c, "values": positive},
+                                          f"coverage of a security attribute: share of rows with {c} "
+                                          f"{', '.join(positive)}"), "group": "coverage"})
+            elif positive:
                 options.append(_option("ratio_threshold", {"column": c, "values": positive},
                                        f"share of rows with {c} {', '.join(positive)}"))
         if kinds[c] == "dates":
@@ -493,9 +509,9 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
             seen.add(key)
             unique.append(o)
     # at most MAX_OPTIONS, taken in turn from each check type so that no type crowds out the others
-    by_type: dict[str, list] = {}
+    by_type: dict[str, list] = {"coverage": []}
     for o in unique:
-        by_type.setdefault(o["check_type"], []).append(o)
+        by_type.setdefault(o.get("group") or o["check_type"], []).append(o)
     chosen = []
     while len(chosen) < MAX_OPTIONS and any(by_type.values()):
         for group in by_type.values():

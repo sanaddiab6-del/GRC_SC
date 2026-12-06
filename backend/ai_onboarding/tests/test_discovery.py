@@ -297,6 +297,12 @@ class DiscoveryTests(TestCase):
         has = lambda name, check, **p: option_id(opts[name], check, **p)  # noqa: E731
         has("backup_log_90_days.csv", "empty_column", column="restore_test")
         aws = dv.enumerate_options(files, f("aws_iam_mfa_export.csv"))  # an inactive key is not offered as a problem
+        # Item 7: boolean-like security columns get a coverage option (first, never cut by the cap).
+        laptops = dv.enumerate_options(files, f("laptop_encryption_report.csv"))
+        for options, column, value in ((aws, "mfa_active", "true"), (laptops, "encryption_status", "Encrypted")):
+            coverage = [o for o in options if o.get("group") == "coverage"]
+            self.assertEqual([(o["parameters"]["column"], o["parameters"]["values"]) for o in coverage], [(column, [value])])
+            self.assertIn("coverage of a security attribute", coverage[0]["on"])
         self.assertFalse([o for o in aws if o["check_type"] == "value_in"
                           and any(dc.reduces_access(v) for v in o["parameters"]["values"])])
         has("vulnerability_scan_2026-11.csv", "open_too_long", days_column="days_open", where_column="severity",
