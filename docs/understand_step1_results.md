@@ -147,3 +147,26 @@ Possible false positives (not in the answer key), Whole organization run:
 Next fixes (not done): a severity assumption should require a severity filter; value_in on a state that reduces
 access (inactive key / disabled account) should be refused; a heading line should not be an empty-label option;
 merge checks that fail on the same rows.
+
+## Step 2 precision (2026-12-06): Nawras Pay (DUMMY), Qwen qwen3:4b-instruct
+
+Live Qwen runs (run 2) for IT and Whole organization; the model's saved plans were then replayed through
+the final code (post-processing fixes only: merging, primary requirement, questions). Live DB unchanged.
+
+| | Whole organization | IT |
+|---|---|---|
+| Checks (failed / passed) | 38 (28 / 10) | 28 (19 / 9) |
+| Answer-key issues found | 10 / 10 | 7 / 7 in scope (#1, #5, #7 are outside IT) |
+| Potential findings (before: 29) | 12 | 9 |
+| False findings | 1 (6 register documents approved more than 365 days ago) | 1 (same) |
+| Needs clarification | 6 | 4 |
+| Evidence supports | 3: A.8.5 MFA, A.8.1 laptop encryption, A.8.8 High vulnerabilities within limit | 3 (same) |
+| Wrong "evidence supports" | 0 | 0 |
+| Step 1 scope: AI missing-information statements accepted | 7 (asked again once) | 4 |
+
+Primary requirements: leavers still enabled A.5.18; db_admin shared A.8.2; backup restore A.8.13;
+policy A.5.1 (+5.2, A.5.36); register documents without approver A.5.1 (+7.5.2); Draft incident procedure A.5.24;
+supplier A.5.20 (+A.5.19, A.5.22); assets without owner A.5.9; training A.6.3; log review A.8.15; critical vulnerabilities A.8.8.
+
+Known limit: a stale_date check on an approval-date column (allowed by the rule) flags documents approved
+more than a year ago; the dataset treats those as fine.
