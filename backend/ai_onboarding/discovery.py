@@ -788,8 +788,55 @@ def plan_file(selection, sources: dict, file_id: str, candidates: list, refs: di
             out["dropped"].append({"reason": "duplicate", "plan": raw})
         else:
             seen.add(plan["id"])
-            out["plans"].append(plan)
+            out["plans"].append({**plan, "option": choice.get("option")})
+    missing = [plan for plan in out["plans"] if not plan.get("impact")]
+    if missing:  # the impact was refused by the gate or left out: one retry, for the impacts only
+        out["impact_retry"] = retry_impacts(selection, missing, files, vocabulary)
     return out
+
+
+IMPACT_SCHEMA = "sico_discover_impact_v1"
+IMPACT_TASK = (
+    "For each check, write ONE short sentence: what could happen to the organization if the check fails. "
+    "Plain words; no numbers, no dates, no names of people, companies or products, no verdict (never "
+    "'violates', 'non-compliant'); say 'could' or 'may'."
+)
+
+
+def retry_impacts(selection, plans: list[dict], files: dict, vocabulary: set) -> dict:
+    """One extra call for the potential impact of plans whose impact was missing or refused; each answer
+    passes the same text gate. Returns what happened (kept, still missing)."""
+    from jsonschema import Draft202012Validator, ValidationError
+
+    from .llm_errors import AiProviderError
+
+    ids = [f"C{i}" for i in range(1, len(plans) + 1)]
+    schema = {"type": "object", "additionalProperties": False, "required": ["impacts"],
+              "properties": {"impacts": {"type": "array", "maxItems": len(ids), "items": {
+                  "type": "object", "additionalProperties": False, "required": ["check", "impact"],
+                  "properties": {"check": {"type": "string", "enum": ids},
+                                 "impact": {"type": "string", "maxLength": 240}}}}}}
+    payload = {"task": IMPACT_TASK,
+               "checks": [{"check": cid, "requirement": f"{p['requirement_ref']} {p['requirement_name']}",
+                           "fails_when": p["fail_when"]} for cid, p in zip(ids, plans)]}
+    try:
+        output = selection.provider.generate_structured(
+            capability=CAPABILITY, model=selection.config.model, system_prompt=SYSTEM_PROMPT, user_payload=payload,
+            json_schema=schema, schema_name=IMPACT_SCHEMA, timeout_seconds=min(120, selection.config.timeout_seconds),
+            max_output_tokens=min(600, selection.config.max_output_tokens), temperature=TEMPERATURE)
+        Draft202012Validator(schema).validate(output)
+    except (AiProviderError, TimeoutError, ValidationError) as exc:
+        logger.warning("discover_impact_retry_failed", failure=getattr(exc, "error_code", None) or type(exc).__name__)
+        return {"asked": len(plans), "kept": 0, "failure": getattr(exc, "error_code", None) or type(exc).__name__}
+    by_id = dict(zip(ids, plans))
+    kept = 0
+    for item in output.get("impacts") or []:
+        plan = by_id.get(item.get("check"))
+        text = gate_text(item.get("impact"), vocabulary)
+        if plan is not None and text and not plan.get("impact"):
+            plan["impact"], plan["impact_by"] = text, "model_retry"
+            kept += 1
+    return {"asked": len(plans), "kept": kept}
 
 
 # ------------------------------------------------------------------------------- results -> drafts

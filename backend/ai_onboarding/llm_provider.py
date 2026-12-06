@@ -188,7 +188,7 @@ def _ollama_output_format(schema_name: str, json_schema: dict[str, Any]):
     if schema_name in {"sico_library_anchored_framework_review_v1", "sico_quality_draft_one_v2"}:
         return json_schema
     # Step 2 check plans: enums (check types, files, assumption ids) are enforced at generation time.
-    if schema_name == "sico_discover_plan_v1":
+    if schema_name in {"sico_discover_plan_v1", "sico_discover_impact_v1"}:
         return json_schema
     return "json"
 

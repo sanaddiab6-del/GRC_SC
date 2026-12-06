@@ -357,6 +357,32 @@ class DiscoveryTests(TestCase):
                                         f("backup_log_90_days.csv"), files, refs, assumptions)
         self.assertIsNone(reason)
 
+    def test_a_missing_or_refused_impact_is_asked_again_once(self):
+        """Item 8: every finding gets a short impact; a refused one (a number, a verdict) is asked again once."""
+        sources, (candidates, refs), assumptions = self.sources(), self.refs(), dv.resolve_assumptions()
+        backup = self.fid(sources, "backup_log_90_days.csv")
+        restore = option_id(dv.enumerate_options(sources["files"], backup), "empty_column", column="restore_test")
+        plan_out = {"plans": [{"option": restore, "requirement_ref": "A.8.13", "assumption": "none",
+                               "reason": "Restore tests show backups work.", "impact": "Data may be lost within 30 days."}]}
+        retry_out = {"impacts": [{"check": "C1", "impact": "Backups may not restore when they are needed."}]}
+
+        class TwoAnswers(FakeProvider):
+            def generate_structured(self, **kw):
+                self.calls.append(kw)
+                return json.loads(json.dumps(plan_out if len(self.calls) == 1 else retry_out))
+
+        sel = SimpleNamespace(provider=TwoAnswers(None),
+                              config=SimpleNamespace(model="fake", timeout_seconds=60, max_output_tokens=2000))
+        planned = dv.plan_file(sel, sources, backup, candidates, refs, assumptions)
+        self.assertEqual(len(sel.provider.calls), 2)
+        self.assertEqual(sel.provider.calls[1]["schema_name"], dv.IMPACT_SCHEMA)
+        self.assertEqual(sel.provider.calls[1]["user_payload"]["checks"][0]["fails_when"], planned["plans"][0]["fail_when"])
+        self.assertEqual((planned["plans"][0]["impact"], planned["plans"][0]["impact_by"]),
+                         ("Backups may not restore when they are needed.", "model_retry"))
+        self.assertEqual(planned["impact_retry"], {"asked": 1, "kept": 1})
+        finding = self.run_plans(planned["plans"])["drafts"][0]
+        self.assertEqual(finding["potential_impact"], "Backups may not restore when they are needed.")
+
     # -- run: results -> drafts ------------------------------------------------------------------
 
     def run_plans(self, plans, overrides=None, it=False):
