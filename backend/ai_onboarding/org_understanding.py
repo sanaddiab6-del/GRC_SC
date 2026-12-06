@@ -18,7 +18,9 @@ not accepted (2026-12-05). Gates (code) on each statement:
   * no compliance or deficiency verdict in this step;
   * the purpose text is not evidence.
 A failing statement is removed (repair). Asset review: C/I/A on the platform's native scale with
-a cited rationale, else "not rated"; one retry on a technical failure, then "needs review".
+a cited rationale, else "not rated"; one retry on a technical failure, then "needs review". An asset
+review may cite only the asset's own record, its own inventory row(s) and accepted profile statements
+about it (asset_sources, 2026-12-06); any other key makes that rating "not rated".
 The owner present/missing is computed by code from the record. Information types are candidates
 derived by code from file columns and assets; the model may only describe them, with a source.
 """
@@ -26,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import scope_sources as ss
@@ -96,6 +98,7 @@ class Context:
     vocabulary: set = field(default_factory=set)    # words of the inputs and the record/file names
     scope_words: set = field(default_factory=set)   # words of every source unit and record in scope
     assets: list = field(default_factory=list)
+    inventory_units: list = field(default_factory=list)  # rows of inventory-type files: {key, text, values}
     departments: list = field(default_factory=list)
     info_types: list = field(default_factory=list)  # [{type, sources}]
     scale: str = "1-4"
@@ -168,7 +171,9 @@ def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, 
                "description": _short(asset.description, 200)}
         assets.append(row)
         ctx.assets.append({"cite": key, "id": str(asset.pk), "name": asset.name, "type": asset.type,
-                           "owners": owners, "labels": labels, "description": asset.description or ""})
+                           "owners": owners, "labels": labels, "description": asset.description or "",
+                           "ref_id": asset.ref_id or "",
+                           "supports": [p.name for p in asset.parent_assets.all()]})  # the process it supports
         cite(key, " ".join(f"{k}: {v}" for k, v in row.items() if k != "key"),
              {"kind": "asset", "id": str(asset.pk), "name": asset.name})
     suppliers = []
@@ -197,14 +202,19 @@ def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, 
             continue
         stats = result.get("stats") or {}
         sheets = stats.get("sheets") or []
+        columns = (stats.get("columns") or (sheets[0]["columns"] if sheets else [])
+                   or [c for t in stats.get("tables") or [] for c in t.get("columns", [])])
+        inventory = is_inventory_file(result["file_name"], evidence.name, columns)
         for unit in result["units"]:  # every unit is citable, the model only sees the samples
             source = {"kind": "file", "evidence_id": result["evidence_id"], "file": result["file_name"],
                       "sha256": result["sha256"], "locator": unit["locator"]}
             cite(locator_key(fid, unit["locator"]), unit["text"], source)
             if "sheet" in unit["locator"] and len(sheets) == 1:  # one sheet: "F3:row4" is the same unit
                 cite(f"{fid}:row{unit['locator']['row']}", unit["text"], source)
-        columns = (stats.get("columns") or (sheets[0]["columns"] if sheets else [])
-                   or [c for t in stats.get("tables") or [] for c in t.get("columns", [])])
+            if inventory and unit.get("values"):
+                aliases = [f"{fid}:row{unit['locator']['row']}"] if "sheet" in unit["locator"] and len(sheets) == 1 else []
+                ctx.inventory_units.append({"key": locator_key(fid, unit["locator"]), "aliases": aliases,
+                                            "text": unit["text"], "values": unit["values"]})
         files.append({
             "id": fid, "name": result["file_name"], "labels": result["labels"], "type": result["file_type"],
             "columns": columns[:MAX_COLUMNS],
@@ -270,16 +280,65 @@ def information_type_candidates(ctx: Context) -> list[dict]:
     return out
 
 
-def department_files(ctx: Context, labels: set) -> list[dict]:
-    return [f for f in ctx.view["files"] if labels & set(f["labels"])]
+def is_inventory_file(file_name: str, evidence_name: str, columns: list[str]) -> bool:
+    """An inventory-type file: named an inventory, or a table with an asset name / asset ID column."""
+    words = _words(f"{file_name} {evidence_name}".replace("_", " "))
+    return "inventory" in words or bool({_seq(c) for c in columns} & {"asset", "asset id", "asset name", "asset ref"})
 
 
-def asset_view(ctx: Context, asset: dict) -> dict:
-    """A smaller context for one asset review: the asset and the files of its department."""
-    files = department_files(ctx, set(asset["labels"])) or ctx.view["files"][:3]
+def _base_name(name: str) -> str:
+    """'Payment gateway servers (DUMMY)' -> 'Payment gateway servers'."""
+    return re.sub(r"\s*\([^()]*\)\s*$", "", name or "").strip() or (name or "")
+
+
+def _mentions(text: str, names) -> bool:
+    said = f" {_seq(text)} "
+    return any(f" {_seq(n)} " in said for n in names if _seq(n))
+
+
+def asset_sources(ctx: Context, asset: dict, profile_statements: list[dict] | None = None) -> dict:
+    """The only sources an asset review may cite (code, 2026-12-06), normalized key -> citable entry:
+    (a) the asset's own record; (b) its own row(s) in inventory-type files, matched on the asset name or
+    ID in a cell; (c) accepted profile statements (checked again here) that mention the asset or the
+    process it supports, as P1, P2... Any other key makes that rating not_rated."""
+    allowed = {_norm_key(asset["cite"]): ctx.citable[_norm_key(asset["cite"])]}
+    names = {_seq(asset["name"]), _seq(_base_name(asset["name"])), _seq(asset.get("ref_id", ""))} - {""}
+    for unit in ctx.inventory_units:
+        if any(_seq(str(v)) in names or _seq(_base_name(str(v))) in names for v in unit["values"].values()):
+            for key in (unit["key"], *unit["aliases"]):
+                allowed[_norm_key(key)] = ctx.citable[_norm_key(key)]
+    own_keys = set(allowed)
+    mention = [asset["name"], _base_name(asset["name"]), *asset.get("supports", []),
+               *(_base_name(p) for p in asset.get("supports", []))]
+    n = 0
+    for item in profile_statements or []:
+        kept, _gone = gate_statement({"text": item.get("text"), "source_key": item.get("source_key")}, ctx)
+        if not kept or not (_mentions(kept["text"], mention) or _norm_key(kept["source_key"]) in own_keys):
+            continue
+        n += 1
+        allowed[_norm_key(f"P{n}")] = {
+            "key": f"P{n}", "text": kept["text"],
+            "source": {"kind": "profile_statement", "name": f"accepted profile statement ({kept['source_key']})",
+                       "text": kept["text"], "cites": kept["sources"]}}
+    return allowed
+
+
+def asset_view(ctx: Context, asset: dict, allowed: dict) -> dict:
+    """The context of one asset review: only the sources about this asset (no other files or rows)."""
     record = next(a for a in ctx.view["records"]["assets"] if a["key"] == asset["cite"])
+    rest, seen = [], {id(allowed[_norm_key(asset["cite"])]["source"])}
+    for found in allowed.values():  # a one-sheet row and its alias key are the same unit: shown once
+        if id(found["source"]) not in seen:
+            seen.add(id(found["source"]))
+            rest.append(found)
     return {"organization": ctx.organization, "scope": ctx.scope_name, "framework": ctx.framework,
-            "asset": record, "department_files": files[:6]}
+            "asset": record,
+            **({"supports": asset["supports"]} if asset.get("supports") else {}),
+            "inventory_rows": [{"key": f["key"], "text": _short(f["text"], 400)} for f in rest
+                               if f["source"].get("kind") == "file"],
+            "profile_statements": [{"key": f["key"], "text": f["text"]} for f in rest
+                                   if f["source"].get("kind") == "profile_statement"],
+            "allowed_source_keys": [asset["cite"], *(f["key"] for f in rest)]}
 
 
 # ------------------------------------------------------------------------------- gates
@@ -416,7 +475,8 @@ TASKS = {
              "source_key of a record or file unit of that type), exclusions (only if a source states one) and "
              "missing_information (information absent from the records and files that would be needed; no source).",
     "asset": "Propose confidentiality, integrity and availability for this asset on the scale given. For each, "
-             "give the level, a one-line rationale and the source_key it rests on (the asset key or a file unit). "
+             "give the level, a one-line rationale and the source_key it rests on: ONLY one of allowed_source_keys "
+             "(the asset record, its own inventory row, or a profile statement about it). "
              "If nothing supports a level, answer not_rated.",
 }
 
@@ -433,14 +493,16 @@ def _call(selection, kind: str, payload: dict, schema: dict, tokens: int) -> dic
     return output
 
 
-def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None) -> dict:
+def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None,
+                   profile_statements: list[dict] | None = None) -> dict:
     from jsonschema import ValidationError
 
     from .llm_errors import AiProviderError
 
     scale_name, scale_labels, to_value = security_scale()
     if kind == "asset":
-        payload = {"task": TASKS[kind], "context": asset_view(ctx, asset),
+        allowed = asset_sources(ctx, asset, profile_statements)
+        payload = {"task": TASKS[kind], "context": asset_view(ctx, asset, allowed),
                    "scale": {"name": scale_name, "levels": scale_labels, "meaning": "lowest to highest need of protection"}}
         schema = _schema(kind, scale_labels)
         failure = None
@@ -452,7 +514,7 @@ def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None
                 failure = getattr(exc, "error_code", None) or type(exc).__name__
         else:
             return needs_review(ctx, asset, failure, scale_name)
-        return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
+        return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name, allowed=allowed)
     payload = {"task": TASKS[kind], "context": ctx.view}
     if kind == "scope":  # a smaller context: names and columns, the candidates and their keys (no samples)
         payload["context"] = {
@@ -497,7 +559,8 @@ def needs_review(ctx: Context, asset: dict, failure: str | None, scale_name: str
 
 
 def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = None,
-               to_value: dict | None = None, scale_name: str = "1-4") -> dict:
+               to_value: dict | None = None, scale_name: str = "1-4", allowed: dict | None = None,
+               profile_statements: list[dict] | None = None) -> dict:
     removed: list[dict] = []
     draft = _base(kind, ctx)
     if kind == "objective":
@@ -546,12 +609,20 @@ def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = No
     else:
         draft.update(asset=asset["name"], asset_id=asset["id"], asset_cite=asset["cite"], owner=_owner(asset),
                      scale=scale_name)
+        if allowed is None:
+            allowed = asset_sources(ctx, asset, profile_statements)
+        own = replace(ctx, citable=allowed)  # only the sources about this asset resolve
+        draft["allowed_sources"] = asset_view(ctx, asset, allowed)["allowed_source_keys"]
         ratings = {}
         for name in CIA:
             item = output.get(name) or {}
             level = item.get("level")
-            kept, gone = gate_statement({"text": item.get("rationale"), "source_key": item.get("source_key")},
-                                        ctx, field=name)
+            key = (item.get("source_key") or "").strip()
+            if key and _norm_key(key) not in allowed:
+                kept, gone = None, {"sentence": str(item.get("rationale") or "").strip(), "source_key": key,
+                                    "reason": "source_not_about_this_asset", "field": name}
+            else:
+                kept, gone = gate_statement({"text": item.get("rationale"), "source_key": key}, own, field=name)
             removed += [gone] if gone else []
             if level in (to_value or {}) and kept:
                 ratings[name] = {"level": level, "native_value": to_value[level], "rationale": kept["text"],
@@ -559,6 +630,7 @@ def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = No
             else:
                 reason = "no_supported_rationale" if level in (to_value or {}) else "model_did_not_rate"
                 ratings[name] = {"level": NOT_RATED, "native_value": None, "reason": reason,
+                                 **({"gate": gone["reason"]} if gone else {}),
                                  "rationale": kept["text"] if kept else None}
         draft["ratings"] = ratings
     draft["removed"] = removed

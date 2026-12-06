@@ -35,6 +35,9 @@ class UnderstandInput(serializers.Serializer):
     asset_cite = serializers.RegexField(regex=re.compile(r"^A\d{1,3}$"), required=False)
     # merge_profile: the department profile statements, checked again by code (no model call).
     statements = serializers.ListField(child=serializers.DictField(), required=False, max_length=80, default=list)
+    # asset draft: the accepted profile statements; code re-checks them and keeps those about the asset.
+    profile_statements = serializers.ListField(child=serializers.DictField(), required=False, max_length=80,
+                                               default=list)
 
     def validate(self, attrs):
         if attrs["action"] != "inputs":
@@ -105,7 +108,10 @@ class UnderstandView(APIView):
         from .pre_assessment_views import provider_selection
 
         try:
-            draft = ou.generate_draft(provider_selection(), ctx, values["kind"], asset=asset)
+            profile = [{"text": str(i.get("text") or "")[:300], "source_key": str(i.get("source_key") or "")[:60]}
+                       for i in values["profile_statements"]]
+            draft = ou.generate_draft(provider_selection(), ctx, values["kind"], asset=asset,
+                                      profile_statements=profile)
         except (AiProviderError, TimeoutError) as exc:
             return Response({"detail": "The AI model did not answer; try again.",
                              "failure_reason": getattr(exc, "error_code", "provider_timeout") or "provider_failure"},

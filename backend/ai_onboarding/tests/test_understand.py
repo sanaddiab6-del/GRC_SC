@@ -327,3 +327,55 @@ class UnderstandTests(TestCase):
         self.assertEqual(draft["status"], ou.NEEDS_REVIEW)
         self.assertEqual(len([m for m in draft["missing_information"] if m.get("by_code")]), 5)
         self.assertTrue(draft["information_type_candidates"])
+
+    # -- asset review fix 1 (2026-12-06): only sources about this asset ------------------------
+
+    def test_asset_review_may_cite_only_its_record_inventory_row_and_profile_statements_about_it(self):
+        ctx = self.ctx("IT")
+        gateway = self.asset(ctx, "Payment gateway servers (DUMMY)")
+        inventory = self.file_id(ctx, "asset_inventory.xlsx")
+        backup = self.file_id(ctx, "backup_log_90_days.csv")
+        profile = [
+            {"text": "Payment gateway servers are a supporting asset of the IT department.", "source_key": gateway["cite"]},
+            {"text": "A nightly backup job runs for the production wallet database.", "source_key": f"{backup}:row2"},
+            {"text": "Payment gateway servers run on Oracle Linux.", "source_key": gateway["cite"]}]  # invented name
+        allowed = ou.asset_sources(ctx, gateway, profile)
+        self.assertEqual({f["key"] for f in allowed.values()},
+                         {gateway["cite"], f"{inventory}:Assets:row2", f"{inventory}:row2", "P1"})
+        self.assertIn("DUMMY-AST-01", allowed[ou._norm_key(f"{inventory}:row2")]["text"])
+        self.assertEqual(allowed[ou._norm_key("P1")]["text"], profile[0]["text"])
+        # Another asset gets its own row, not the gateway's.
+        backup_server = ou.asset_sources(ctx, self.asset(ctx, "Backup server (DUMMY)"))
+        self.assertNotIn(ou._norm_key(f"{inventory}:row2"), backup_server)
+        self.assertIn(ou._norm_key(f"{inventory}:row7"), backup_server)
+
+        output = {"confidentiality": {"level": "4", "source_key": f"{inventory}:row2",
+                                      "rationale": "The inventory lists the payment gateway servers of the IT department."},
+                  "integrity": {"level": "3", "source_key": f"{backup}:row2",
+                                "rationale": "The gateway handles the production wallet database jobs."},
+                  "availability": {"level": "4", "source_key": "P1",
+                                   "rationale": "Payment gateway servers are a supporting asset of the IT department."}}
+        sel = selection(output)
+        draft = ou.generate_draft(sel, ctx, "asset", asset=gateway, profile_statements=profile)
+        payload = sel.provider.payloads[0]["context"]
+        self.assertNotIn("department_files", payload)
+        self.assertEqual([r["key"] for r in payload["inventory_rows"]], [f"{inventory}:Assets:row2"])
+        self.assertEqual(payload["profile_statements"], [{"key": "P1", "text": profile[0]["text"]}])
+        self.assertEqual(payload["allowed_source_keys"], [gateway["cite"], f"{inventory}:Assets:row2", "P1"])
+        self.assertNotIn("backup_log_90_days.csv", json.dumps(payload))
+        ratings = draft["ratings"]
+        self.assertEqual(ratings["confidentiality"]["level"], "4")
+        self.assertEqual(ratings["confidentiality"]["sources"][0]["file"], "asset_inventory.xlsx")
+        self.assertEqual((ratings["integrity"]["level"], ratings["integrity"]["gate"]),
+                         ("not_rated", "source_not_about_this_asset"))
+        self.assertEqual(ratings["availability"]["level"], "4")
+        self.assertEqual(ratings["availability"]["sources"][0]["kind"], "profile_statement")
+        # Through the endpoint: the profile statements reach the asset review.
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=selection(output)) as made:
+            from core.models import Perimeter
+
+            response = self.post(action="draft", kind="asset", asset_cite=gateway["cite"], domain_id=str(self.domain.pk),
+                                 perimeter_id=str(Perimeter.objects.get(folder=self.domain, name="IT (DUMMY)").pk),
+                                 framework_id=str(self.c.framework.id), profile_statements=profile)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(made.return_value.provider.payloads[0]["context"]["profile_statements"][0]["key"], "P1")

@@ -735,6 +735,19 @@ export const actions = {
                 return fail(400, { understand_error: 'Invalid department statements.' });
             }
         }
+        if (action === 'draft' && payload.kind === 'asset' && form.get('profile_statements')) {
+            // Accepted profile statements; the backend re-checks them and keeps those about this asset.
+            try {
+                const raw = String(form.get('profile_statements') ?? '[]');
+                if (raw.length > 60000) throw new Error('too long');
+                const list = JSON.parse(raw);
+                if (!Array.isArray(list) || list.length > 80) throw new Error('invalid');
+                payload.profile_statements = list.map((x: any) => ({ text: String(x?.text ?? '').slice(0, 300),
+                    source_key: String(x?.source_key ?? '').slice(0, 60) }));
+            } catch {
+                return fail(400, { understand_error: 'Invalid profile statements.' });
+            }
+        }
         try {
             const response = await fetchAiOnboardingBackend(event, '/ai/workforce/understand/', payload);
             const data = await response.json().catch(() => ({}));

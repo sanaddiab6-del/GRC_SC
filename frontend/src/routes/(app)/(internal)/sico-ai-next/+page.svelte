@@ -1172,7 +1172,11 @@
                     continue;
                 }
                 try {
-                    const response = await sicoPostAction('understand', understandFields({ action: 'draft', kind, ...(cite ? { asset_cite: cite } : {}) }));
+                    // An asset review may cite the accepted profile statements about this asset (checked again by code).
+                    const profile = kind === 'asset' ? (unDrafts.find((d) => d.kind === 'profile' && !d.failed)?.statements ?? [])
+                        .map((st: Record<string, any>) => ({ text: st.text, source_key: st.source_key })) : [];
+                    const response = await sicoPostAction('understand', understandFields({ action: 'draft', kind,
+                        ...(cite ? { asset_cite: cite } : {}), ...(profile.length ? { profile_statements: JSON.stringify(profile) } : {}) }));
                     const draft = (response.data as Record<string, any>)?.understand?.draft;
                     if (draft) unDrafts = [...unDrafts, draft];
                 } catch (error) {
