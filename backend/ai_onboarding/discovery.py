@@ -337,6 +337,8 @@ PERIODIC_WORDS = tuple("review audit test inspect verif".split())  # one activit
 # An actor that is a machine (host, IP...) and an account name that reads as a service, not a person.
 # A list of people or items that LEFT (leavers, terminations, revoked items): finding them active elsewhere
 # is a deficiency of a defined control.
+# A column that identifies an item or a person (an id, an account, a mail address).
+ID_WORDS = tuple("id identifier mail email account login username number code".split())
 EXIT_WORDS = tuple("leaver leave left terminat exit depart offboard resign former revoke".split())
 MACHINE_WORDS = tuple("host ip machine device workstation client address source node server".split())
 SERVICE_WORDS = frozenset("svc service app application system sys bot api batch daemon gateway job task "
@@ -917,7 +919,7 @@ def clarification_question(plan: dict, result: dict, files: dict) -> str | None:
                 f"or should each of them have a record in {files[p['other_file']].name}?")
     if plan["check_type"] == "missing_field" and p.get("mode", "records") == "records":
         source = files[plan["file"]]
-        if all(_identifier_like(source, f) for f in p["fields"]):
+        if all(_identifier_like(source, f) and _name_has(f, ID_WORDS) for f in p["fields"]):
             return (f"{result['condition']} Are these rows a different kind of item by design (for example service "
                     f"or shared accounts with no person), or is the identifier missing?")
     if plan["check_type"] == "shared_usage":
@@ -966,6 +968,9 @@ _CONTROL_WORDS = {
     "cross_file_match": "access rights provisioned reviewed modified and removed when people leave",
     "shared_usage": "identity of each individual user; unique account",
 }
+# A register of documents whose approval or review is tested: the subject is the policy control itself.
+DOCUMENT_WORDS = tuple("document policy policies procedure standard".split())
+DOCUMENT_CONTROL = "information security policy and topic-specific policies defined approved by management reviewed at planned intervals"
 FEW_ROWS = 5  # failing rows few enough to tell what they are about (e.g. one document of a register)
 
 
@@ -984,6 +989,10 @@ def _finding_subject(group: list[dict], files: dict) -> tuple[str, str, list]:
     items = _plain(" ".join(re.sub(r"^[^:|]{1,40}:\s*", "", t.split(" | ")[0]) for t in rows))
     item_topics = pt.topics_for_text(items, limit=1) if source.rows and len(rows) <= FEW_ROWS else ()
     topics = None
+    tested = [str(v) for d in group for k in ("date_column", "column") for v in [d["plan"]["parameters"].get(k)] if v]
+    tested += [str(f) for d in group for f in d["plan"]["parameters"].get("fields") or []]
+    if not control and source.rows and _name_has(title, DOCUMENT_WORDS) and tested             and all(_name_has(c, REVIEW_WORDS) for c in tested):
+        control = DOCUMENT_CONTROL  # documents not approved / not reviewed
     if control:
         subject = control
     elif item_topics and item_topics[0] not in title_topics:
@@ -1026,6 +1035,51 @@ def _merge_key(draft: dict, files: dict):
     if not files[plan["file"]].rows:  # a document: its field checks are one finding about the document
         return ("document", plan["file"])
     return ("rows", names, frozenset((u["file_id"], json.dumps(u["locator"], sort_keys=True)) for u in units))
+
+
+def merge_clarifications(drafts: list[dict]) -> list[dict]:
+    """Questions on the same rows of the same files are ONE question (e.g. the same accounts missing
+    from another list, asked for two requirements)."""
+    groups: dict = {}
+    for d in drafts:
+        ev = d["evidence"]
+        key = (tuple(sorted(ev["files"])), ev["total"],
+               frozenset((u.get("file_id"), json.dumps(u.get("locator"), sort_keys=True)) for u in ev["units"]))
+        groups.setdefault(key, []).append(d)
+    out = []
+    for group in groups.values():
+        first = group[0]
+        related = list({d["requirement"]["ref_id"]: d["requirement"] for d in group[1:]
+                        if d["requirement"]["ref_id"] != first["requirement"]["ref_id"]}.values())
+        out.append({**first, "related_requirements": related, "merged_checks": len(group),
+                    "check_ids": [d["check_id"] for d in group]})
+    return out
+
+
+def merge_observations(drafts: list[dict], files: dict, refs: dict, candidates: list | None) -> list[dict]:
+    """The same passing check planned for several requirements is ONE observation: primary = the
+    requirement about what the check covers (the security attribute or the open items), the others related."""
+    groups: dict = {}
+    for d in drafts:
+        plan = d["plan"]
+        groups.setdefault((plan["file"], plan["check_type"], json.dumps(plan["parameters"], sort_keys=True)), []).append(d)
+    out = []
+    for group in groups.values():
+        chosen = list(dict.fromkeys(d["requirement"]["ref_id"] for d in group))
+        primary = chosen[0]
+        if len(chosen) > 1 and candidates:
+            p = group[0]["plan"]["parameters"]
+            subject = _plain(p.get("column") or p.get("where_column") or "")
+            source = files[group[0]["plan"]["file"]]
+            topics = pt.topics_for_text(subject, limit=1) or list(subject_topics(source))[:2]
+            ranked = [c.ref_id for c in pt.shortlist_requirements(candidates, topics, claim=f"{subject} {_plain(source.name)}",
+                                                                   k=len(candidates), subject_words=subject)]
+            primary = next((r for r in ranked if r in chosen), primary)
+        main = next(d for d in group if d["requirement"]["ref_id"] == primary)
+        out.append({**{k: v for k, v in main.items() if k != "plan"},
+                    "related_requirements": [d["requirement"] for d in group if d["requirement"]["ref_id"] != primary],
+                    "merged_checks": len(group)})
+    return out
 
 
 def merge_findings(drafts: list[dict], files: dict, refs: dict, candidates: list | None) -> list[dict]:
@@ -1083,10 +1137,12 @@ def run_plans(plans: list[dict], sources: dict, refs: dict, assumptions: dict, r
                        "reference_date": reference_date.isoformat()})
         draft = make_draft(plan, result, assumption, files, refs)
         if draft:
-            drafts.append({**draft, "plan": plan} if draft["kind"] == "potential_finding" else draft)
+            drafts.append({**draft, "plan": plan} if draft["kind"] in ("potential_finding", "evidence_supports") else draft)
     findings = merge_findings([d for d in drafts if d["kind"] == "potential_finding"], files, refs, candidates)
     covered |= {f["requirement"]["ref_id"] for f in findings}
-    drafts = findings + [d for d in drafts if d["kind"] != "potential_finding"]
+    observations = merge_observations([d for d in drafts if d["kind"] == "evidence_supports"], files, refs, candidates)
+    questions = merge_clarifications([d for d in drafts if d["kind"] == "needs_clarification"])
+    drafts = findings + questions + observations
     not_assessed = sorted((r["ref_id"] for r in refs.values() if r["ref_id"] not in covered), key=_ref_order)
     return {"checks": checks, "drafts": drafts, "dropped": dropped, "reference_date": reference_date.isoformat(),
             "counts": {"checks": len(checks), "failed": sum(c["result"]["outcome"] == dc.FAIL for c in checks),

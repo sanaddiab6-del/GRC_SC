@@ -481,6 +481,12 @@ class DiscoveryTests(TestCase):
         self.assertEqual(sorted(d["reason"] for d in out["dropped"]), [])
         self.assertEqual(supports, ["A.8.1", "A.8.5", "A.8.8"])
         self.assertTrue(all(d["why"] for d in out["drafts"] if d["kind"] == "evidence_supports"))
+        # the same coverage check planned for three requirements: ONE observation, primary = what it covers
+        mfa3 = self.run_plans([{**plans[0], "requirement_ref": r} for r in ("A.5.16", "A.8.5", "A.5.17")])
+        observations = [d for d in mfa3["drafts"] if d["kind"] == "evidence_supports"]
+        self.assertEqual(len(observations), 1)
+        self.assertEqual((observations[0]["requirement"]["ref_id"], sorted(r["ref_id"] for r in observations[0]["related_requirements"])),
+                         ("A.8.5", ["A.5.16", "A.5.17"]))
         # a file on another subject: the same coverage check does not support a logging requirement
         other = self.run_plans([{**plans[0], "requirement_ref": "A.8.15", "assumption": "control_coverage_min_percent"}])
         self.assertFalse([d for d in other["drafts"] if d["kind"] == "evidence_supports"])
@@ -579,6 +585,14 @@ class DiscoveryTests(TestCase):
         missing_id = self.run_plans([{"file": accounts, "requirement_ref": "A.5.16", "check_type": "missing_field",
                                       "parameters": {"fields": ["EmployeeID"]}}])
         self.assertEqual([d["kind"] for d in missing_id["drafts"]], ["needs_clarification"])  # service accounts?
+        twice = self.run_plans([{"file": accounts, "requirement_ref": r, "check_type": "missing_field",
+                                 "parameters": {"fields": ["EmployeeID"]}} for r in ("A.5.16", "A.5.18")])
+        self.assertEqual([(d["kind"], d["merged_checks"], [r["ref_id"] for r in d["related_requirements"]])
+                          for d in twice["drafts"]], [("needs_clarification", 2, ["A.5.18"])])  # one question
+        approver = self.run_plans([{"file": fid("document_register.docx"), "requirement_ref": "A.5.1",
+                                    "check_type": "missing_field", "parameters": {"fields": ["Approved by"]}}])
+        self.assertEqual([d["kind"] for d in approver["drafts"]], ["potential_finding"])  # a name, not an identifier
+        self.assertEqual(approver["drafts"][0]["requirement"]["ref_id"], "A.5.1")  # documents not approved: the policy control
         owner = self.run_plans([{"file": fid("asset_inventory.xlsx"), "requirement_ref": "A.5.9",
                                  "check_type": "missing_field", "parameters": {"fields": ["Owner"]}}])
         self.assertEqual([d["kind"] for d in owner["drafts"]], ["potential_finding"])  # an owner is not an identifier
