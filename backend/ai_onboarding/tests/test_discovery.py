@@ -444,6 +444,36 @@ class DiscoveryTests(TestCase):
         other = self.run_plans([{**plans[0], "requirement_ref": "A.8.15", "assumption": "control_coverage_min_percent"}])
         self.assertFalse([d for d in other["drafts"] if d["kind"] == "evidence_supports"])
 
+    def test_population_mismatches_become_questions_not_findings(self):
+        """Item 5: lists that differ and accounts used from several machines are questions for the reviewer;
+        a defined control (leavers found with an active status, one person per account) stays a finding."""
+        sources = self.sources()
+        fid = lambda name: self.fid(sources, name)  # noqa: E731
+        accounts, log = fid("it_active_accounts_export.csv"), fid("prod_db_access_log.csv")
+        plans = [
+            {"file": fid("aws_iam_mfa_export.csv"), "requirement_ref": "A.5.18", "check_type": "cross_file_match",
+             "parameters": {"key_column": "user", "other_file": accounts, "other_key_column": "sAMAccountName",
+                            "mode": "not_found"}},
+            {"file": log, "requirement_ref": "A.5.16", "check_type": "shared_usage", "assumption": "account_max_users",
+             "parameters": {"key_column": "db_user", "actor_column": "client_host"}},
+            {"file": log, "requirement_ref": "A.5.16", "check_type": "shared_usage", "assumption": "account_max_users",
+             "parameters": {"key_column": "db_user", "actor_column": "os_user"}},
+            {"file": fid("hr_leavers_2026.xlsx"), "requirement_ref": "A.5.18", "check_type": "cross_file_match",
+             "parameters": {"key_column": "Employee ID", "other_file": accounts, "other_key_column": "EmployeeID",
+                            "mode": "found", "other_where_column": "AccountStatus", "other_where_values": ["Enabled"]}}]
+        out = self.run_plans(plans)
+        kinds = [(d["kind"], d.get("check_id")) for d in out["drafts"]]
+        by_check = {c["plan"]["parameters"].get("actor_column") or c["plan"]["parameters"]["key_column"]: c["plan"]["id"]
+                    for c in out["checks"]}
+        kind_of = {check: kind for kind, check in kinds}
+        self.assertEqual(kind_of[by_check["user"]], "needs_clarification")
+        self.assertEqual(kind_of[by_check["client_host"]], "needs_clarification")
+        self.assertEqual(kind_of[by_check["os_user"]], "potential_finding")
+        self.assertEqual(kind_of[by_check["Employee ID"]], "potential_finding")
+        question = next(d for d in out["drafts"] if d["check_id"] == by_check["user"])
+        self.assertTrue(question["question"].endswith("?") and question["evidence"]["total"] == 11)
+        self.assertEqual((out["counts"]["findings"], out["counts"]["clarifications"]), (2, 2))
+
     def test_run_revalidates_plans_and_the_it_scope_cannot_use_the_supplier_register(self):
         supplier = self.fid(self.sources(), "supplier_register.xlsx")
         plan = {"file": supplier, "requirement_ref": "A.5.20", "check_type": "value_in", "assumption": None,

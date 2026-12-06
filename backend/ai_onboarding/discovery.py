@@ -332,6 +332,10 @@ SECURITY_WORDS = tuple("mfa 2fa otp multifactor encrypt crypt antivirus antimalw
 # A date of a periodic control activity (a review, an approval, an assessment, a test); activity dates
 # (last logon, check-in, timestamps) say nothing about a control's recency.
 REVIEW_WORDS = tuple("review approv assess audit test inspect verif certif renew".split())
+# An actor that is a machine (host, IP...) and an account name that reads as a service, not a person.
+MACHINE_WORDS = tuple("host ip machine device workstation client address source node server".split())
+SERVICE_WORDS = frozenset("svc service app application system sys bot api batch daemon gateway job task "
+                          "integration".split())
 ACTOR_WORDS = tuple("user host ip machine device workstation client person employee name source address".split())
 
 
@@ -824,10 +828,34 @@ def demonstrates(plan: dict, files: dict, refs: dict) -> tuple[bool, str]:
     return True, f"{kind} in {source.name}, a file about the subject of {plan['requirement_ref']}"
 
 
+def clarification_question(plan: dict, result: dict, files: dict) -> str | None:
+    """A failed check that shows a population mismatch, not a deficiency of a defined control, becomes a
+    question for the reviewer: items of one list not found in another, or accounts used from several
+    machines / service-like accounts. A defined control (leavers must be disabled: found with an active
+    status; one person per account) stays a finding."""
+    p = plan["parameters"]
+    if plan["check_type"] == "cross_file_match" and p.get("mode") == "not_found":
+        return (f"{result['condition']} Is this expected (for example service, external or cloud-only accounts), "
+                f"or should each of them have a record in {files[p['other_file']].name}?")
+    if plan["check_type"] == "shared_usage":
+        shared = list((result["counts"].get("actors_per_shared_key") or {}))
+        service = bool(shared) and all(set(re.findall(r"[a-z]+", str(k).casefold())) & SERVICE_WORDS for k in shared)
+        if _name_has(p["actor_column"], MACHINE_WORDS) or service:
+            return (f"{result['condition']} Are these service or application accounts used from several "
+                    f"machines by design, or are they shared by people?")
+    return None
+
+
 def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict, refs: dict | None = None) -> dict | None:
     names = [files[plan["file"]].name] + ([files[plan["parameters"]["other_file"]].name]
                                           if plan["parameters"].get("other_file") else [])
     requirement = {"ref_id": plan["requirement_ref"], "name": plan["requirement_name"]}
+    if result["outcome"] == dc.FAIL and (question := clarification_question(plan, result, files)):
+        return {"kind": "needs_clarification", "check_id": plan["id"], "requirement": requirement,
+                "question": question, "condition": result["condition"],
+                "evidence": {"files": names, "units": result["failing_units"][:EVIDENCE_IN_DRAFT],
+                             "total": result["failing_units_total"]},
+                "note": "A question for the reviewer, not a finding: the lists may differ for good reasons."}
     if result["outcome"] == dc.FAIL:
         return {"kind": "potential_finding", "finding_status": "Identified", "check_id": plan["id"], "requirement": requirement,
                 "headline": f"{plan['requirement_ref']} {plan['requirement_name']} may not be met",
@@ -872,6 +900,9 @@ def run_plans(plans: list[dict], sources: dict, refs: dict, assumptions: dict, r
     not_assessed = sorted((r["ref_id"] for r in refs.values() if r["ref_id"] not in covered), key=_ref_order)
     return {"checks": checks, "drafts": drafts, "dropped": dropped, "reference_date": reference_date.isoformat(),
             "counts": {"checks": len(checks), "failed": sum(c["result"]["outcome"] == dc.FAIL for c in checks),
+                       "findings": sum(d["kind"] == "potential_finding" for d in drafts),
+                       "clarifications": sum(d["kind"] == "needs_clarification" for d in drafts),
+                       "evidence_supports": sum(d["kind"] == "evidence_supports" for d in drafts),
                        "passed": sum(c["result"]["outcome"] == dc.PASS for c in checks),
                        "not_run": sum(c["result"]["outcome"] == dc.NOT_RUN for c in checks),
                        "requirements_covered": len(covered), "requirements_not_assessed": len(not_assessed)},
