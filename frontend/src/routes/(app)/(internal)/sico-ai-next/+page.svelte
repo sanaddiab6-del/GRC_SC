@@ -1847,7 +1847,7 @@
                                 <p><strong>Information types</strong> <span class="cs-note">Candidates found by code: {(d.information_type_candidates ?? []).map((t: Record<string, any>) => t.type).join(', ') || 'none'}</span></p>
                                 {#if d.information_types.length}<ul class="un-list">{#each d.information_types as it}<li><strong>{it.type}</strong> — {it.text}<span class="cs-note">{it.sources.map(sourceText).join(' | ')}</span></li>{/each}</ul>{/if}
                                 {#if d.exclusions.length}<p><strong>Exclusions</strong></p><ul class="un-list">{#each d.exclusions as it}<li>{it.text}</li>{/each}</ul>{/if}
-                                <p><strong>Missing information</strong></p>
+                                <p><strong>Missing information</strong>{#if d.missing_information_by_model} <span class="cs-note">AI statements accepted: {d.missing_information_by_model.accepted}{d.missing_information_by_model.retried ? ' (asked again once)' : ''}{d.missing_information_by_model.failure ? ` · the AI part failed: ${d.missing_information_by_model.failure}` : ''}</span>{/if}</p>
                                 <ul class="un-list">{#each d.missing_information as it}<li>{it.text}{#if it.by_code}<span class="cs-new">from the records</span>{/if}</li>{/each}</ul>
                             {:else if d.kind === 'asset'}
                                 <h4>Asset review: {d.asset} <span class="footnote">draft · not saved · scale {d.scale}</span></h4>

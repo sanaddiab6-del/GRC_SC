@@ -655,15 +655,55 @@ def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None
     for _attempt in range(2):  # one retry on a technical failure
         try:
             output = _call(selection, kind, payload, schema, 400 if kind == "objective" else 900)
-            return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
+            draft = gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name)
+            return ensure_missing_information(selection, ctx, payload["context"], draft) if kind == "scope" else draft
         except (AiProviderError, TimeoutError, ValidationError) as exc:
             failure = getattr(exc, "error_code", None) or type(exc).__name__
     if kind == "scope":  # the parts written by code are still valid; the model's part needs a person
         draft = gate_draft("scope", {"information_types": [], "exclusions": [], "missing_information": []}, ctx)
         draft.update(status=NEEDS_REVIEW, reason=f"The AI part of the scope failed twice ({failure}); "
                                                    "information types, exclusions and requests need a person.")
-        return draft
+        return ensure_missing_information(selection, ctx, payload["context"], draft)
     raise AiProviderError(failure or "provider_failure", f"The AI {kind} draft failed twice ({failure}).")
+
+
+MISSING_TASK = (
+    "List the information an assessor would need for this scope that is ABSENT from the records and files "
+    "given (for example a register, a review or approval record, a plan or a test result that no file "
+    "contains). Listing absent information is not a judgement of the organization: it is a request for "
+    "evidence. One short sentence each, no source key; use only names that appear in the context; no numbers."
+)
+
+
+def ensure_missing_information(selection, ctx: Context, context: dict, draft: dict) -> dict:
+    """The model's missing-information part must run: when the scope answer kept none of it (left out or
+    refused by the gate), one focused call asks for it alone; every statement passes the same gate. The
+    draft reports how many model statements were accepted."""
+    from jsonschema import ValidationError
+
+    from .llm_errors import AiProviderError
+
+    model = [m for m in draft.get("missing_information") or [] if not m.get("by_code")]
+    report = {"accepted": len(model), "retried": False}
+    if not model:
+        report["retried"] = True
+        schema = {"type": "object", "additionalProperties": False, "required": ["missing_information"],
+                  "properties": {"missing_information": {"type": "array", "maxItems": 8,
+                                                         "items": _statement(need_source=False)}}}
+        try:
+            output = _call(selection, "missing", {"task": MISSING_TASK, "context": context}, schema, 700)
+        except (AiProviderError, TimeoutError, ValidationError) as exc:
+            report["failure"] = getattr(exc, "error_code", None) or type(exc).__name__
+            output = {}
+        for item in output.get("missing_information") or []:
+            kept, gone = gate_statement(item, ctx, need_source=False, field="missing_information")
+            if kept:
+                draft["missing_information"].append(kept)
+                report["accepted"] += 1
+            elif gone:
+                draft.setdefault("removed", []).append(gone)
+    draft["missing_information_by_model"] = report
+    return draft
 
 
 def _base(kind: str, ctx: Context) -> dict:

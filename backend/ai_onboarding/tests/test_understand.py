@@ -323,10 +323,39 @@ class UnderstandTests(TestCase):
 
         sel = SimpleNamespace(provider=Down(), config=SimpleNamespace(model="m", timeout_seconds=60, max_output_tokens=1200))
         draft = ou.generate_draft(sel, self.ctx(), "scope")
-        self.assertEqual(Down.calls, 2)
+        self.assertEqual(Down.calls, 3)  # 2 scope attempts + the focused missing-information call
         self.assertEqual(draft["status"], ou.NEEDS_REVIEW)
+        self.assertEqual(draft["missing_information_by_model"],
+                         {"accepted": 0, "retried": True, "failure": "ai_provider_request_failed"})
         self.assertEqual(len([m for m in draft["missing_information"] if m.get("by_code")]), 5)
         self.assertTrue(draft["information_type_candidates"])
+
+    def test_scope_missing_information_from_the_model_always_runs(self):
+        """Step 2 precision item 10: when the scope answer keeps no model missing-information statement, one
+        focused call asks for it alone; accepted statements are shown and counted."""
+        answers = [{"information_types": [], "exclusions": [], "missing_information": []},
+                   {"missing_information": [{"text": "Restore test records for the backups are not in the files."},
+                                            {"text": "The approval record of the information security policy."}]}]
+
+        class Two:
+            calls = []
+
+            def generate_structured(self, **kw):
+                Two.calls.append(kw)
+                return json.loads(json.dumps(answers[len(Two.calls) - 1]))
+
+        sel = SimpleNamespace(provider=Two(), config=SimpleNamespace(model="m", timeout_seconds=60, max_output_tokens=1200))
+        draft = ou.generate_draft(sel, self.ctx(), "scope")
+        self.assertEqual(len(Two.calls), 2)
+        self.assertIn("not a judgement", Two.calls[1]["user_payload"]["task"])
+        model = [m["text"] for m in draft["missing_information"] if not m.get("by_code")]
+        self.assertEqual(len(model), 2)
+        self.assertEqual(draft["missing_information_by_model"], {"accepted": 2, "retried": True})
+        # a scope answer that already has model statements: no extra call
+        Two.calls, answers[0] = [], {"information_types": [], "exclusions": [],
+                                     "missing_information": [{"text": "Restore test records for the backups."}]}
+        draft = ou.generate_draft(sel, self.ctx(), "scope")
+        self.assertEqual((len(Two.calls), draft["missing_information_by_model"]), (1, {"accepted": 1, "retried": False}))
 
     # -- asset review fix 1 (2026-12-06): only sources about this asset ------------------------
 
