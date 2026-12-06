@@ -282,6 +282,9 @@ class DiscoveryTests(TestCase):
         self.assertFalse([o for o in opts["hr_leavers_2026.xlsx"]  # being disabled is no issue
                           if o["parameters"].get("other_where_values") == ["Disabled"]])
         self.assertFalse([o for o in opts["backup_log_90_days.csv"] if o["parameters"].get("column") == "notes"])
+        # two populations (everyone trained vs every account) are not a list of exceptions: no "found" option
+        self.assertFalse([o for o in opts["security_training_records.xlsx"]
+                          if o["check_type"] == "cross_file_match" and o["parameters"]["mode"] == "found"])
         has("hr_leavers_2026.xlsx", "cross_file_match", key_column="Employee ID", other_key_column="EmployeeID",
             mode="found", other_where_values=["Enabled"])
         has("information_security_policy.pdf", "document_field", label="Approved by", mode="empty")

@@ -318,6 +318,7 @@ def plan_schema(option_ids: list[str], assumption_ids: list[str]) -> dict:
 # ------------------------------------------------------------------------------- check options (code)
 
 MAX_OPTIONS = 30
+EXCEPTION_SHARE = 0.5   # a list of exceptions is at most this share of the population it is checked against
 SMALL_FILTER = 5        # a column with at most this many values may filter open items
 # Generic words in column names (English vocabulary, not data of any organization).
 ACCOUNT_WORDS = tuple("user account login credential principal".split())
@@ -461,8 +462,11 @@ def enumerate_options(files: dict, file_id: str) -> list[dict]:
                 if not (mine & set(theirs)) or not (my_shapes & {dc.value_shape(v) for v in theirs.values()}):
                     continue
                 base = {"key_column": key, "other_file": other.file_id, "other_key_column": other_key}
-                options.append(_option("cross_file_match", {**base, "mode": "not_found"},
-                                       f"{key} values not found in {other.name} ({other_key})"))
+                if len(mine) <= len(theirs):  # every item of this file may have to be in the larger one
+                    options.append(_option("cross_file_match", {**base, "mode": "not_found"},
+                                           f"{key} values not found in {other.name} ({other_key})"))
+                if len(mine) > EXCEPTION_SHARE * len(theirs):
+                    continue  # "found" fits a short list of exceptions (e.g. people who left), not a population
                 for cond in other.columns[:MAX_PROFILE_COLUMNS]:
                     cond_values = _distinct(other, cond)
                     if cond == other_key or not 1 <= len(cond_values) <= 3:
