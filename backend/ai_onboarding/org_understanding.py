@@ -360,6 +360,76 @@ primary supporting owner owners scope objective assessment review profile includ
 confidentiality integrity availability level rated not rationale source sources""".split())
 
 
+# Asset classification rates business impact; a rationale that rests on control status is refused.
+_CONTROL_STATUS = re.compile(
+    r"\b(?:backups?|backed\s+up|checksums?|encrypt\w*|decrypt\w*|monitor\w*|review\w*|redundan\w*|"
+    r"high[-\s]?availability|failover|fail-over|replicat\w*|logs?\s+(?:show|shows|indicate|indicates|confirm|"
+    r"confirms|record|records)|logged|logging|patch\w*|mfa|multi-?factor|restor\w*|"
+    r"succe(?:ed|eds|eded|ssful|ssfully)|protected|hardened|firewall\w*|access\s+control\w*)\b", re.IGNORECASE)
+_HA = re.compile(r"\bHA\b")
+
+
+def control_status_words(text: str, asset_name: str = "") -> list[str]:
+    """Control-status words in a rating rationale; words of the asset's own name do not count
+    (the Backup server may say it holds backups)."""
+    own = {w.rstrip("s") for w in _words(_base_name(asset_name))}
+    found = [m.group(0) for m in _CONTROL_STATUS.finditer(text or "")
+             if m.group(0).split()[0].casefold().rstrip("s") not in own]
+    return found + [m.group(0) for m in _HA.finditer(text or "")]
+
+
+# Positive qualifiers are removed unless the cited unit states them (every Step-1 draft, 2026-12-06).
+_QUALIFIERS = {
+    "regular": ("regular", "regularly"),
+    "reliable": ("reliable", "reliably", "reliability"),
+    "consistent": ("consistent", "consistently"),
+    "ensure": ("ensure", "ensures", "ensuring", "ensured"),
+    "proper": ("proper", "properly"),
+    "secure": ("secure", "securely", "secured"),
+}
+_QUALIFIER_FAMILY = {form: family for family, forms in _QUALIFIERS.items() for form in forms}
+_ENSURE_CLAUSE = re.compile(r"(?:\s*,\s*|\s+)(?:thereby\s+|thus\s+|and\s+)?(?:ensuring|to\s+ensure|so\s+as\s+to\s+ensure|"
+                            r"which\s+ensures?|that\s+ensures?)\b[^.;!?]*", re.IGNORECASE)
+_QUALIFIER_ADVERB = re.compile(r"\b(?:regularly|reliably|consistently|properly|securely)\b\s*", re.IGNORECASE)
+_QUALIFIER_ADJECTIVE = re.compile(r"(?<!\bto )\b(?:regular|reliable|consistent|proper|secure|secured)\s+(?=[A-Za-z])",
+                                  re.IGNORECASE)
+_DANGLING = frozenset("""to and or of the a an that which is are was were be by for with in on as at from
+aims aim seeks seek intends intend helps help""".split())
+
+
+def strip_qualifiers(text: str, cited_text: str = "") -> tuple[str | None, list[str]]:
+    """(text without unsupported positive qualifiers, what was removed). A sentence that cannot stand
+    without its qualifier (for example "The policy ensures that ...") is dropped; None if none is left."""
+    allowed = {_QUALIFIER_FAMILY[w] for w in _words(cited_text) if w in _QUALIFIER_FAMILY}
+    unsupported = lambda word: _QUALIFIER_FAMILY.get(word.casefold()) not in (None, *allowed)  # noqa: E731
+    if not any(unsupported(w) for w in re.findall(r"[A-Za-z]+", text or "")):
+        return text, []
+    removed: list[str] = []
+
+    def drop(match, word):
+        if not unsupported(word):
+            return match.group(0)
+        removed.append(match.group(0).strip(" ,"))
+        return " " if match.group(0).endswith(" ") and not match.group(0).startswith((" ", ",")) else ""
+
+    kept = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if not any(unsupported(w) for w in re.findall(r"[A-Za-z]+", sentence)):
+            kept.append(sentence)
+            continue
+        out = _ENSURE_CLAUSE.sub(lambda m: drop(m, "ensure"), sentence)
+        out = _QUALIFIER_ADVERB.sub(lambda m: drop(m, m.group(0).strip()), out)
+        out = _QUALIFIER_ADJECTIVE.sub(lambda m: drop(m, m.group(0).strip()), out)
+        out = re.sub(r"\s+([,.;:!?])", r"\1", re.sub(r"\s{2,}", " ", out)).strip()
+        out = re.sub(r",([.;!?])", r"\1", out)
+        words = re.findall(r"[A-Za-z0-9']+", out)
+        if len(words) < 4 or any(unsupported(w) for w in words) or words[-1].casefold() in _DANGLING:
+            removed.append(sentence)  # cannot stand without the qualifier: the sentence goes
+            continue
+        kept.append(out[0].upper() + out[1:])
+    return (" ".join(kept) or None), removed
+
+
 def _norm_text(text: str) -> str:
     return " ".join(str(text or "").casefold().split())
 
@@ -420,7 +490,11 @@ def gate_statement(item: dict, ctx: Context, *, need_source: bool = True, check_
     reason, found = check_statement(text, key, ctx, need_source=need_source, check_purpose=check_purpose)
     if reason:
         return None, {"sentence": text, "source_key": key, "reason": reason, **extra}
-    kept = {"text": text, "source_key": key, "sources": [_source_view(found)] if found else [], **extra}
+    stripped, qualifiers = strip_qualifiers(text, found["text"] if found else "")
+    if stripped is None:
+        return None, {"sentence": text, "source_key": key, "reason": "unsupported_qualifier", **extra}
+    kept = {"text": stripped, "source_key": key, "sources": [_source_view(found)] if found else [], **extra,
+            **({"qualifiers_removed": qualifiers, "original": text} if qualifiers else {})}
     return kept, None
 
 
@@ -661,6 +735,10 @@ def gate_draft(kind: str, output: dict, ctx: Context, *, asset: dict | None = No
                                     "reason": "source_not_about_this_asset", "field": name}
             else:
                 kept, gone = gate_statement({"text": item.get("rationale"), "source_key": key}, own, field=name)
+            control = control_status_words(kept["text"] if kept else "", asset["name"])
+            if control:  # protection is assessed later, not here
+                kept, gone = None, {"sentence": kept["text"], "source_key": key, "reason": "control_status_rationale",
+                                    "words": control, "field": name}
             removed += [gone] if gone else []
             if level in (to_value or {}) and kept:
                 ratings[name] = {"level": level, "native_value": to_value[level], "rationale": kept["text"],

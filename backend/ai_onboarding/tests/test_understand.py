@@ -401,3 +401,51 @@ class UnderstandTests(TestCase):
         self.assertIn("never how well the asset is protected", payload["task"])
         # Another scale: the four bands are given lowest to highest.
         self.assertIn("bands_lowest_to_highest_map_onto_the_scale", ou.rubric(["low", "moderate", "high"]))
+
+    # -- asset review fix 3: control status is not a reason; unsupported qualifiers are removed
+
+    def test_control_status_rationale_is_not_rated(self):
+        ctx = self.ctx("IT")
+        gateway = self.asset(ctx, "Payment gateway servers (DUMMY)")
+        key = gateway["cite"]
+        output = {"confidentiality": {"level": "3", "source_key": key,
+                                      "rationale": "Backups of the gateway succeed and checksums match."},
+                  "integrity": {"level": "3", "source_key": key, "rationale": "There is no HA evidence for the gateway."},
+                  "availability": {"level": "4", "source_key": key,
+                                   "rationale": "The payment gateway servers support payment processing for the company."}}
+        draft = ou.generate_draft(selection(output), ctx, "asset", asset=gateway)
+        self.assertEqual((draft["ratings"]["confidentiality"]["level"], draft["ratings"]["confidentiality"]["gate"]),
+                         ("not_rated", "control_status_rationale"))
+        self.assertEqual(draft["ratings"]["integrity"]["gate"], "control_status_rationale")
+        self.assertEqual(draft["ratings"]["availability"]["level"], "4")
+        for text in ("The gateway logs show no outage.", "Card data on the servers is encrypted.",
+                     "The servers are monitored and reviewed monthly.", "A redundant high-availability pair runs it."):
+            self.assertTrue(ou.control_status_words(text, gateway["name"]), text)
+        # The asset's own name is not control status: the Backup server holds backups.
+        self.assertEqual(ou.control_status_words("The backup server holds backups of the wallet database.",
+                                                 "Backup server (DUMMY)"), [])
+
+    def test_unsupported_positive_qualifiers_are_removed_in_every_draft(self):
+        ctx = self.ctx("IT")
+        backup = self.file_id(ctx, "backup_log_90_days.csv")
+        profile = ou.gate_draft("profile", {"statements": [
+            {"topic": "processes", "text": "A backup job runs regularly for the production wallet database.",
+             "source_key": f"{backup}:row2"},
+            {"topic": "processes", "text": "The backup job copies the wallet database, ensuring data is recoverable.",
+             "source_key": f"{backup}:row2"},
+            {"topic": "processes", "text": "The backup process ensures that the wallet database is safe.",
+             "source_key": f"{backup}:row2"}]}, ctx)
+        self.assertEqual([s["text"] for s in profile["statements"]],
+                         ["A backup job runs for the production wallet database.",
+                          "The backup job copies the wallet database."])
+        self.assertEqual(profile["statements"][0]["qualifiers_removed"], ["regularly"])
+        self.assertEqual(profile["removed"][0]["reason"], "unsupported_qualifier")
+        objective = ou.gate_draft("objective", {"objective": f"This compliance gap assessment reviews {ds.DOMAIN} "
+                                                             "against the framework to ensure reliable operations."}, ctx)
+        self.assertEqual(objective["objective"], f"This compliance gap assessment reviews {ds.DOMAIN} against the framework.")
+        scope = ou.gate_draft("scope", {"information_types": [], "exclusions": [], "missing_information": [
+            {"text": "Records that show staff properly handle card data."}]}, ctx)
+        self.assertEqual(scope["missing_information"][-1]["text"], "Records that show staff handle card data.")
+        # Kept when the cited unit states it.
+        self.assertEqual(ou.strip_qualifiers("Accounts are reviewed regularly.", "Reviews run regularly")[1], [])
+        self.assertEqual(ou.strip_qualifiers("Payroll uses a secure portal.", "")[0], "Payroll uses a portal.")
