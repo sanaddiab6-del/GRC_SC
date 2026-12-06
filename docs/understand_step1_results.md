@@ -54,3 +54,53 @@ No verdict sentence and no purpose-as-evidence sentence reached the gates.
 - **Main DB:** unchanged.
 
 Remaining limit: 4 asset reviews in total failed twice with `local_ai_provider_schema_mismatch` and are marked "needs review".
+
+## Asset review quality fix (2026-12-06), live run 4: Nawras Pay (DUMMY), IT
+
+Asset classification rates the business impact if C, I or A is lost, not how well the asset is protected.
+Changes (one commit each):
+- **Allowed sources per asset (code):** the asset's own record, its own inventory row(s) matched on the name or
+  ID in a cell, and accepted profile statements about it (P1, P2...). Any other key makes that rating not_rated.
+- **Rubric:** levels 1-4 for C/I/A by business impact; control status is never a reason.
+- **Gates:**
+  - control-status words in a rationale make that rating not_rated (the asset's own name excepted);
+  - unsupported qualifiers ("regular", "reliable", "ensuring", "properly", "secure"...) are stripped in every
+    draft.
+- **Name check:** candidate type names, possessives and in-scope evidence names are now accepted.
+- **Failure details:** a refused output records the schema rule and path; it is still "needs review", with no
+  further retries.
+- **Purpose box:** shown only for "Write your own…".
+- **Follow-up from the first live run:** all 16 I/A rationales began with rubric words ("Errors in", "Loss of")
+  and were refused as names, so only C was rated. Rubric words now count as known words.
+
+Results:
+- Qwen qwen3:4b-instruct, purpose empty (compliance gap). Run time 5.1 min. Main DB unchanged (row counts
+  compared).
+- 8/8 asset reviews made, 0 "needs review".
+- 21/24 levels rated. The other 3 were not_rated by the control-status gate: Backup server I ("checksum"),
+  Firewall cluster I and Production wallet database I ("access controls").
+
+| Asset | C | I | A | Cited sources |
+|---|---|---|---|---|
+| AWS cloud account | 3 | 3 | 3 | own inventory row |
+| Active Directory | 3 | 3 | 3 | own inventory row |
+| Backup server (owner missing) | 3 | not rated | 3 | P1 (its own backup profile statement), own row |
+| Corporate laptops | 3 | 3 | 3 | own inventory row |
+| Firewall cluster | 3 | not rated | 4 | own inventory row |
+| Payment gateway servers | 4 | 4 | 4 | P1 ("critical, classified Confidential"), own row |
+| Production wallet database | 4 | not rated | 3 | P1 (classified Confidential, high criticality), own row |
+| VPN gateway (owner missing) | 3 | 3 | 4 | own inventory row |
+
+- **Sources:** every cited source is about its asset. No backup log or other asset's row was cited.
+- **Control status:** 0 rated rationales rest on control status.
+- **Payment gateway:**
+  - C 4: card/payment data, fraud;
+  - I 4: payments, balances, transactions;
+  - A 4: payment/transaction processing stops.
+
+Known limits (gates check sources, names, numbers and control words, not whether the impact is plausible):
+- **Overreach:** some rationales stretch the rubric. Firewall cluster and VPN gateway A 4 say "would stop payment
+  processing". Production wallet database A 3 mentions "payroll or customer support", where 4 fits better.
+- **Copied wording:** several rationales copy the rubric's wording.
+- **Scope:** missing-information sentences that begin with an ordinary capitalised word ("Details", "Physical")
+  are still refused as names. This was not part of this fix.
