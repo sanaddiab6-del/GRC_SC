@@ -379,3 +379,25 @@ class UnderstandTests(TestCase):
                                  framework_id=str(self.c.framework.id), profile_statements=profile)
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(made.return_value.provider.payloads[0]["context"]["profile_statements"][0]["key"], "P1")
+
+    # -- asset review fix 2: the business-impact rubric ----------------------------------------
+
+    def test_asset_review_prompt_has_a_business_impact_rubric_without_control_status(self):
+        ctx = self.ctx("IT")
+        gateway = self.asset(ctx, "Payment gateway servers (DUMMY)")
+        sel = selection({name: {"level": "not_rated", "rationale": "Nothing in the sources.", "source_key": gateway["cite"]}
+                         for name in ou.CIA})
+        ou.generate_draft(sel, ctx, "asset", asset=gateway)
+        payload = sel.provider.payloads[0]
+        rubric = payload["rubric"]
+        self.assertEqual(set(rubric), {"rule", *ou.CIA})
+        for name in ou.CIA:
+            self.assertEqual(list(rubric[name]), ["1", "2", "3", "4"])  # the native 1-4 labels
+        self.assertIn("Card or payment data", rubric["confidentiality"]["4"])
+        self.assertIn("payment or transaction processing", rubric["availability"]["4"])
+        for word in ("business impact", "Do NOT use control status", "backups", "encryption", "monitoring",
+                     "redundancy", "reviews"):
+            self.assertIn(word, rubric["rule"])
+        self.assertIn("never how well the asset is protected", payload["task"])
+        # Another scale: the four bands are given lowest to highest.
+        self.assertIn("bands_lowest_to_highest_map_onto_the_scale", ou.rubric(["low", "moderate", "high"]))

@@ -464,6 +464,42 @@ def _schema(kind: str, scale_labels: list[str], info_types: list[str] | None = N
     return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
 
 
+# Asset classification (handbook step 11) rates the BUSINESS IMPACT if C, I or A of the asset is lost,
+# not how well it is protected: control status is assessed later (discovery). Four bands, lowest first.
+IMPACT_RUBRIC = {
+    "confidentiality": (
+        "Public or harmless information: disclosure causes no harm.",
+        "Internal information: disclosure causes limited harm.",
+        "Confidential business information, or personal data of a limited group such as staff: disclosure "
+        "causes significant harm.",
+        "Card or payment data, credentials or keys, bulk customer personal or financial data, or payroll: "
+        "disclosure causes severe harm (fraud, regulatory penalties, loss of customer trust)."),
+    "integrity": (
+        "Wrong or altered data has no business effect.",
+        "Errors cause minor rework and are easily corrected.",
+        "Errors affect business decisions, customer or employee records, or reporting.",
+        "Errors alter payments, balances, transactions, financial records or access rights."),
+    "availability": (
+        "Loss can be tolerated for a long time; no business process depends on it.",
+        "Loss slows a business process; a manual workaround exists.",
+        "Loss stops an internal business process (for example payroll, HR or customer support).",
+        "Loss stops payment or transaction processing or a customer-facing service."),
+}
+RUBRIC_RULE = (
+    "Rate the business impact if the confidentiality, integrity or availability of this asset were lost, from "
+    "what the asset is, the information it holds and the business process it supports (and the inventory's "
+    "classification or criticality when given). Do NOT use control status as a reason: backups, checksums, "
+    "encryption, monitoring, logging, redundancy, high availability, reviews, or whether anything works or "
+    "succeeds. Those are assessed later, not in this step.")
+
+
+def rubric(scale_labels: list[str]) -> dict:
+    """The rubric on the platform's scale: the four bands mapped to the labels, lowest to highest."""
+    if len(scale_labels) == 4:
+        return {"rule": RUBRIC_RULE, **{name: dict(zip(scale_labels, bands)) for name, bands in IMPACT_RUBRIC.items()}}
+    return {"rule": RUBRIC_RULE, "bands_lowest_to_highest_map_onto_the_scale": IMPACT_RUBRIC}
+
+
 TASKS = {
     "objective": "Write the assessment objective statement (2-3 sentences): what will be assessed, for which "
                  "organization and scope, against which framework, and the assessment type. No facts about the "
@@ -476,7 +512,8 @@ TASKS = {
              "missing_information (information absent from the records and files that would be needed; no source).",
     "asset": "Propose confidentiality, integrity and availability for this asset on the scale given. For each, "
              "give the level, a one-line rationale and the source_key it rests on: ONLY one of allowed_source_keys "
-             "(the asset record, its own inventory row, or a profile statement about it). "
+             "(the asset record, its own inventory row, or a profile statement about it). Use the rubric: rate the "
+             "business impact of losing C, I or A, never how well the asset is protected. "
              "If nothing supports a level, answer not_rated.",
 }
 
@@ -503,7 +540,8 @@ def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None
     if kind == "asset":
         allowed = asset_sources(ctx, asset, profile_statements)
         payload = {"task": TASKS[kind], "context": asset_view(ctx, asset, allowed),
-                   "scale": {"name": scale_name, "levels": scale_labels, "meaning": "lowest to highest need of protection"}}
+                   "scale": {"name": scale_name, "levels": scale_labels, "meaning": "lowest to highest business impact"},
+                   "rubric": rubric(scale_labels)}
         schema = _schema(kind, scale_labels)
         failure = None
         for _attempt in range(2):  # one retry on a technical failure, never a guess
