@@ -1899,8 +1899,9 @@
                     {#if dsResult}
                         <ul class="pa-result-counts ss-counts">
                             <li class="pa-count pa-tbc"><strong>{dsResult.counts.checks}</strong><span>Checks run</span></li>
-                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.failed}</strong><span>Potential findings</span></li>
-                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.passed}</strong><span>Evidence supports</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.findings ?? dsResult.counts.failed}</strong><span>Potential findings</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.clarifications ?? 0}</strong><span>Need clarification</span></li>
+                            <li class="pa-count pa-tbc"><strong>{dsResult.counts.evidence_supports ?? 0}</strong><span>Evidence supports</span></li>
                             <li class="pa-count pa-tbc"><strong>{dsResult.counts.requirements_not_assessed}</strong><span>Not assessed</span></li>
                         </ul>
                         <table class="ss-files ds-table">
@@ -1909,7 +1910,7 @@
                                 {#each dsResult.checks as c (c.plan.id)}
                                     <tr>
                                         <td><strong>{c.plan.requirement_ref}</strong> {c.plan.requirement_name}</td>
-                                        <td>{c.plan.check_type}{#if c.plan.reason}<span class="cs-note">{c.plan.reason}</span>{/if}</td>
+                                        <td>{c.plan.check_type}{#if c.plan.fail_when}<span class="cs-note ds-when">{c.plan.fail_when}</span>{/if}{#if c.plan.reason}<span class="cs-note">{c.plan.reason}</span>{/if}</td>
                                         <td>{checkFiles(c)}</td>
                                         <td>{checkAssumption(c)}</td>
                                         <td class={c.result.outcome === 'fail' ? 'ds-fail' : c.result.outcome === 'pass' ? 'ds-pass' : ''}>{c.result.outcome}</td>
@@ -1922,10 +1923,12 @@
                             {#each dsResult.drafts as d, i (i)}
                                 <article class="sico-case-draft">
                                     {#if d.kind === 'potential_finding'}
-                                        <h4>Potential finding: {d.headline} <span class="footnote">draft · status {d.finding_status} · not saved</span></h4>
+                                        <h4>Potential finding: {d.headline} <span class="footnote">draft · status {d.finding_status} · not saved{d.merged_checks > 1 ? ` · ${d.merged_checks} checks merged` : ''}</span></h4>
                                         <dl class="cs-rating">
-                                            <dt>Criterion</dt><dd>{d.criterion.text}</dd>
-                                            <dt>Condition</dt><dd>{d.condition}</dd>
+                                            <dt>Primary requirement</dt><dd><strong>{d.requirement.ref_id}</strong> {d.requirement.name}</dd>
+                                            {#if d.related_requirements?.length}<dt>Related requirements</dt><dd>{d.related_requirements.map((r: Record<string, any>) => `${r.ref_id} ${r.name}`).join(' · ')}</dd>{/if}
+                                            <dt>Criterion</dt><dd>{#each (d.criteria ?? [d.criterion]) as cr, k (k)}<span class="ds-line">{cr.text}</span>{/each}</dd>
+                                            <dt>Condition</dt><dd>{#each (d.conditions ?? [d.condition]) as cond, k (k)}<span class="ds-line">{cond}</span>{/each}</dd>
                                             <dt>Potential impact</dt><dd>{d.potential_impact}</dd>
                                             <dt>Evidence</dt>
                                             <dd>{d.evidence.files.join(' + ')} · {d.evidence.total} source unit{d.evidence.total === 1 ? '' : 's'}{d.evidence.total > d.evidence.units.length ? ` (first ${d.evidence.units.length} shown)` : ''}
@@ -1943,9 +1946,14 @@
                                                 </ul>
                                             </dd>
                                         </dl>
+                                    {:else if d.kind === 'needs_clarification'}
+                                        <h4>Needs clarification: {d.requirement.ref_id} {d.requirement.name} <span class="footnote">question for the reviewer · not a finding · not saved</span></h4>
+                                        <p>{d.question}</p>
+                                        <p class="cs-note">{d.evidence.files.join(' + ')} · {d.evidence.total} source unit{d.evidence.total === 1 ? '' : 's'}: {d.evidence.units.slice(0, 8).map((u: Record<string, any>) => locatorText(u.locator)).join(', ')}{d.evidence.total > 8 ? '…' : ''}</p>
                                     {:else}
                                         <h4>Evidence supports {d.requirement.ref_id} <span class="footnote">observation · not saved</span></h4>
                                         <p>{d.text}</p>
+                                        {#if d.why}<p class="cs-note"><strong>Why this is evidence:</strong> {d.why}</p>{/if}
                                         <p class="cs-note">{d.criterion.text} · {d.evidence.files.join(' + ')}</p>
                                     {/if}
                                     <p class="cs-note">{d.note}</p>
@@ -2350,7 +2358,10 @@
     .ds-part h3 { margin:0; font-size:15px; }
     .ds-table td { vertical-align:top; }
     .ds-table .cs-note { display:block; }
-    .ds-value { width:80px; }
+    .ds-value { width:90px; padding:4px 6px; color:#ffffff; background:#0b1f30; border:1px solid #8fd3ff; border-radius:4px; font-weight:700; font-size:14px; }
+    .ds-value:focus { outline:2px solid #8fd3ff; outline-offset:1px; }
+    .ds-line { display:block; }
+    .ds-when { color:#cfe6f5; font-style:italic; }
     .ds-fail { color:#ffb4a8; font-weight:600; }
     .ds-pass { color:#9fe0b8; font-weight:600; }
     .ds-locator { background:none; border:0; padding:0; color:#8fd3ff; text-decoration:underline; cursor:pointer; font:inherit; text-align:left; }
