@@ -1134,7 +1134,8 @@
     }
     function understandFields(extra: Record<string, string> = {}): Record<string, string> {
         return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId,
-            assessment_type: unType, custom_type: unCustomType.trim(), purpose: unPurpose.trim(), ...extra };
+            assessment_type: unType, custom_type: unCustomType.trim(),
+            purpose: unType === 'custom' ? unPurpose.trim() : '', ...extra };  // the box is shown only for "Write your own…"
     }
     async function runUnderstanding() {
         if (unBusy || !ssDomainId || !unFrameworkId) return;
@@ -1694,9 +1695,11 @@
                     <label>Your assessment type<input type="text" bind:value={unCustomType} maxlength="120" disabled={unBusy} /></label>
                 {/if}
             </div>
-            <label class="ss-purpose">Purpose (why this assessment; never used as evidence)
-                <textarea bind:value={unPurpose} rows="2" maxlength="2000" disabled={unBusy}></textarea>
-            </label>
+            {#if unType === 'custom'}
+                <label class="ss-purpose">Purpose (why this assessment; never used as evidence)
+                    <textarea bind:value={unPurpose} rows="2" maxlength="2000" disabled={unBusy}></textarea>
+                </label>
+            {/if}
             <button type="button" class="pa-result-open cs-action" disabled={unBusy || !ssDomainId || !unFrameworkId || (unType === 'custom' && unCustomType.trim().length < 3)} onclick={() => void runUnderstanding()}>
                 {unBusy ? 'Preparing drafts…' : 'Understand the organization (AI drafts)'}
             </button>
