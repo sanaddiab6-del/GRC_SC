@@ -146,8 +146,6 @@ class DiscoveryTests(TestCase):
             ({**base, "check_type": "stale_date", "parameters": {"date_column": "date"}}, "assumption_missing_or_unfit"),
             ({**base, "check_type": "stale_date", "assumption": "training_completion_min_percent",
               "parameters": {"date_column": "date"}}, "assumption_missing_or_unfit"),
-            ({**base, "check_type": "empty_column", "parameters": {"column": "restore_test", "label": "x"}},
-             "parameter_not_for_this_check:label"),
             ({**base, "check_type": "value_in", "parameters": {"column": "status", "values": ["Success"],
                                                                "where_column": "job_name"}}, "incomplete_filter:where_column"),
         ]
@@ -161,12 +159,37 @@ class DiscoveryTests(TestCase):
                          (None, "label_not_in_document"))
         self.assertEqual(dv.validate_plan({**base, "check_type": "empty_column", "parameters": {"column": "restore_test"}},
                                           supplier, files, refs, assumptions), (None, "file_not_in_scope"))
-        # Valid: names are matched without case and written back as in the file.
-        plan, reason = validate({**base, "requirement_ref": "a.8.13", "check_type": "value_in",
-                                 "parameters": {"column": "STATUS", "values": ["success"]}})
+        # Live run 1 (2026-12-06): benign values, a non-categorical column, an assumption on another topic and
+        # a join of unrelated identifiers are refused by code.
+        inventory, laptops = self.fid(sources, "asset_inventory.xlsx"), self.fid(sources, "laptop_encryption_report.csv")
+        vulns = self.fid(sources, "vulnerability_scan_2026-11.csv")
+        self.assertEqual(validate({**base, "requirement_ref": "A.5.9", "check_type": "value_in",
+                                   "parameters": {"column": "Type", "values": ["Supporting"]}}, inventory),
+                         (None, "value_does_not_state_a_problem"))
+        self.assertEqual(validate({**base, "requirement_ref": "A.8.8", "check_type": "value_in",
+                                   "parameters": {"column": "cve", "values": ["CVE-2025-21298"]}}, vulns),
+                         (None, "value_in_needs_a_categorical_column"))
+        self.assertEqual(validate({**base, "requirement_ref": "A.8.8", "check_type": "stale_date",
+                                   "assumption": "policy_review_max_age_days",
+                                   "parameters": {"date_column": "last_seen"}}, vulns),
+                         (None, "assumption_not_for_this_requirement"))
+        self.assertEqual(validate({**base, "requirement_ref": "A.5.9", "check_type": "cross_file_match",
+                                   "parameters": {"key_column": "Asset ID", "other_file": laptops,
+                                                  "other_key_column": "device"}}, inventory),
+                         (None, "key_values_have_different_forms"))
+        # Valid: names are matched without case and written back as in the file; an unused parameter is ignored.
+        plan, reason = validate({**base, "requirement_ref": "a.8.13", "check_type": "ratio_threshold",
+                                 "assumption": "control_coverage_min_percent",
+                                 "parameters": {"column": "STATUS", "values": ["success"], "mode": "each"}})
         self.assertIsNone(reason)
-        self.assertEqual((plan["requirement_ref"], plan["parameters"]),
-                         ("A.8.13", {"file": backup, "column": "status", "values": ["Success"]}))
+        self.assertEqual((plan["requirement_ref"], plan["parameters"], plan["ignored_parameters"]),
+                         ("A.8.13", {"file": backup, "column": "status", "values": ["Success"]}, ["mode"]))
+        plan, reason = validate({**base, "requirement_ref": "A.8.8", "check_type": "open_too_long",
+                                 "assumption": "critical_vulnerability_max_open_days",
+                                 "parameters": {"date_column": "first_detected", "status_column": "status",
+                                                "open_values": ["Open"], "where_column": "severity",
+                                                "where_values": ["Critical"]}}, vulns)
+        self.assertIsNone(reason)
         plan, _ = validate({**base, "requirement_ref": "A.5.1", "check_type": "document_field",
                             "assumption": "policy_review_max_age_days",
                             "parameters": {"label": "last REVIEW", "mode": "older_than"}}, policy)

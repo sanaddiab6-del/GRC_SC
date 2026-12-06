@@ -52,10 +52,12 @@ EVIDENCE_IN_DRAFT = 50
 
 # Assessment assumptions: code defaults from common practice, each with its basis. The reviewer may
 # edit a value; the model only chooses an id. kind: days / percent / count (matches the check).
+# topics (optional): the requirement must be on one of these topics (pre_assessment_topics) for the
+# assumption to fit; without topics it fits any requirement.
 ASSUMPTIONS: dict[str, dict] = {
     "policy_review_max_age_days": {
         "label": "Policy or procedure reviewed within", "value": 365, "unit": "days", "kind": "days",
-        "applies_to": ("stale_date", "document_field"),
+        "applies_to": ("stale_date", "document_field"), "topics": ("governance_policy",),
         "basis": "Policies are reviewed at planned intervals (ISO/IEC 27001:2022 A.5.1, clause 5.2); "
                  "common practice is at least once a year."},
     "record_review_max_age_days": {
@@ -65,21 +67,21 @@ ASSUMPTIONS: dict[str, dict] = {
                  "least once a year."},
     "log_review_max_age_days": {
         "label": "Security log review within", "value": 30, "unit": "days", "kind": "days",
-        "applies_to": ("stale_date",),
+        "applies_to": ("stale_date",), "topics": ("logging_monitoring",),
         "basis": "Common practice is to review security logs at least monthly (stricter schemes such as PCI "
                  "DSS 10.4 require daily review of critical logs)."},
     "critical_vulnerability_max_open_days": {
         "label": "Critical vulnerabilities fixed within", "value": 30, "unit": "days", "kind": "days",
-        "applies_to": ("open_too_long",),
+        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",),
         "basis": "Common practice is to fix critical vulnerabilities within 30 days (e.g. PCI DSS 6.3.3: "
                  "critical patches within one month)."},
     "high_vulnerability_max_open_days": {
         "label": "High vulnerabilities fixed within", "value": 90, "unit": "days", "kind": "days",
-        "applies_to": ("open_too_long",),
+        "applies_to": ("open_too_long",), "topics": ("vulnerability_patching",),
         "basis": "Common practice is to fix high-severity vulnerabilities within 90 days."},
     "training_completion_min_percent": {
         "label": "Security awareness training completion at least", "value": 90, "unit": "%", "kind": "percent",
-        "applies_to": ("ratio_threshold",),
+        "applies_to": ("ratio_threshold",), "topics": ("awareness_training",),
         "basis": "A common target for annual security awareness completion is 90% or more of staff "
                  "(ISO/IEC 27001:2022 A.6.3 requires awareness for all personnel)."},
     "control_coverage_min_percent": {
@@ -90,6 +92,7 @@ ASSUMPTIONS: dict[str, dict] = {
     "account_max_users": {
         "label": "Distinct users or hosts allowed per account at most", "value": 1, "unit": "users or hosts",
         "kind": "count", "applies_to": ("shared_usage",),
+        "topics": ("access_control", "authentication_passwords", "mfa"),
         "basis": "An account identifies one person (ISO/IEC 27001:2022 A.5.16, A.8.5); shared accounts break "
                  "individual accountability."},
 }
@@ -108,8 +111,8 @@ def resolve_assumptions(overrides: dict | None = None) -> dict:
             low, high = _LIMITS[a["kind"]]
             if number is not None and low <= number <= high and number != a["value"]:
                 value, edited = (int(number) if float(number).is_integer() else number), True
-        out[aid] = {"id": aid, **{k: v for k, v in a.items() if k != "applies_to"},
-                    "applies_to": list(a["applies_to"]), "value": value, "default": a["value"], "edited": edited,
+        out[aid] = {"id": aid, **{k: v for k, v in a.items() if k not in ("applies_to", "topics")},
+                    "applies_to": list(a["applies_to"]), "topics": list(a.get("topics") or []), "value": value, "default": a["value"], "edited": edited,
                     "editable": True}
     return out
 
@@ -138,7 +141,8 @@ def load_sources(user, domain_id: str, perimeter_id: str | None) -> dict:
                 columns += [c for c in unit["values"] if c not in columns]
             elif unit.get("text"):
                 lines.append({"locator": unit["locator"], "text": unit["text"]})
-        files[fid] = dc.SourceFile(fid, result["file_name"], result["evidence_id"], columns, rows, lines)
+        files[fid] = dc.SourceFile(fid, result["file_name"], result["evidence_id"], columns, rows, lines,
+                                   description=" ".join(filter(None, [evidence.name, evidence.description])))
     files = dict(sorted(files.items(), key=lambda kv: int(kv[0][1:])))
     perimeter = scope["perimeter"]
     return {"files": files, "not_read": not_read, "organization": scope["domain"].name,
@@ -165,7 +169,8 @@ def column_profile(source: dc.SourceFile, column: str) -> dict:
 
 
 def file_profile(source: dc.SourceFile) -> dict:
-    profile = {"id": source.file_id, "name": source.name, "kind": source.kind, "rows": len(source.rows)}
+    profile = {"id": source.file_id, "name": source.name, "record": ou._short(source.description, 200),
+               "kind": source.kind, "rows": len(source.rows)}
     if source.rows:
         profile["columns"] = [column_profile(source, c) for c in source.columns[:MAX_PROFILE_COLUMNS]]
     if source.lines:
@@ -173,16 +178,23 @@ def file_profile(source: dc.SourceFile) -> dict:
     return profile
 
 
+def _plain(text: str) -> str:
+    return re.sub(r"[_.\-]+", " ", text)
+
+
 def _topic_text(source: dc.SourceFile) -> str:
-    parts = [source.name, *source.columns, *(line["text"] for line in source.lines[:DOC_LINES])]
-    return re.sub(r"[_.\-]+", " ", " ".join(parts))
+    parts = [source.name, source.description, *source.columns, *(line["text"] for line in source.lines[:DOC_LINES])]
+    return _plain(" ".join(parts))
 
 
 def candidate_requirements(candidates: list, source: dc.SourceFile) -> list:
-    """Requirements of the selected framework retrieved by topic for this file (deterministic)."""
-    text = _topic_text(source)
-    topics = pt.topics_for_text(text, limit=3)
-    return pt.shortlist_requirements(candidates, topics, claim=text[:600], k=CANDIDATES_PER_FILE)
+    """Requirements of the selected framework retrieved by topic for this file (deterministic). The
+    topics of the file's title (name, evidence name and description) come first, then those of its
+    columns or lines: a policy's sections mention many topics, its title says what it is."""
+    title = _plain(f"{source.name} {source.description}")
+    body = _plain(" ".join([*source.columns, *(line["text"] for line in source.lines[:DOC_LINES])]))
+    topics = list(dict.fromkeys([*pt.topics_for_text(title, limit=2), *pt.topics_for_text(body, limit=2)]))[:3]
+    return pt.shortlist_requirements(candidates, topics, claim=f"{title} {title} {body}"[:600], k=CANDIDATES_PER_FILE)
 
 
 def framework_refs(user, framework) -> tuple[list, dict]:
@@ -196,7 +208,7 @@ def framework_refs(user, framework) -> tuple[list, dict]:
     refs = {}
     for c in candidates:
         if c.ref_id and not (c.has_assessable_children and not c.stands_alone):
-            refs[_norm_ref(c.ref_id)] = {"ref_id": c.ref_id, "key": c.key,
+            refs[_norm_ref(c.ref_id)] = {"ref_id": c.ref_id, "key": c.key, "text": c.text,
                                          "name": names.get(_uuid(c.key)) or ou._short(c.text, 120)}
     return candidates, refs
 
@@ -270,10 +282,15 @@ TASK = (
     "For each plan give: requirement_ref (one of candidate_requirements), check_type, parameters (columns "
     "and values exactly as in the file profile; other_file only for cross_file_match), assumption (an "
     "assumption id that fits the check type, or none), reason (why this check fits this requirement) and "
-    "impact (one sentence: what could happen if the check fails; no numbers). For value_in, choose values "
-    "that indicate a problem (for example a status meaning not done, not approved or not agreed), never "
-    "values that are normal. A check that passes is also useful: it is evidence for the requirement. "
-    "Return an empty plans list if no check fits this file."
+    "impact (one sentence: what could happen if the check fails; no numbers). Read the column profile: "
+    "a column whose kind is empty in every row -> empty_column; a column that should always be filled but has "
+    "empty cells (an owner, an approver) -> missing_field; dates of a periodic activity -> stale_date; an opened "
+    "date or days open with a status -> open_too_long; a categorical column with a value meaning not done, not "
+    "approved or not agreed (No, Draft, Not started, Never) -> value_in; a control that should cover every row "
+    "(yes/true, completed, encrypted) -> ratio_threshold; an account column with a person or host column -> "
+    "shared_usage; IDs or names that also appear in another file -> cross_file_match; label lines of a "
+    "document such as owner, review or approval -> document_field. A check that passes is useful too: it is "
+    "evidence for the requirement. Return no plan only if no column or line fits any check type."
 )
 
 _PARAMETER_NAMES = ("column", "values", "key_column", "other_file", "other_key_column", "other_where_column",
@@ -348,9 +365,8 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
     if source is None:
         return None, "file_not_in_scope"
     given = {k: v for k, v in (raw.get("parameters") or {}).items() if v not in (None, "", [])}
-    unknown = set(given) - set(spec.required) - set(spec.optional) - {"file"}
-    if unknown:
-        return None, f"parameter_not_for_this_check:{sorted(unknown)[0]}"
+    ignored = sorted(set(given) - set(spec.required) - set(spec.optional) - {"file"})
+    given = {k: v for k, v in given.items() if k not in ignored}  # a parameter this check does not use
     p: dict = {"file": file_id}
     other = None
     if "other_file" in spec.required:
@@ -409,6 +425,12 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
             return None, "label_not_in_document"
         p["label"] = label
     # types fit
+    if check_type == "value_in":
+        values = dc.column_values(source, p["column"])
+        if len({dc.norm(v) for v in values if not dc.is_empty(v)}) > LOW_CARDINALITY:
+            return None, "value_in_needs_a_categorical_column"
+        if not all(dc.states_negative(v) for v in p["values"]):
+            return None, "value_does_not_state_a_problem"
     if check_type == "stale_date" and dc.column_kind(source, p["date_column"]) != "dates":
         return None, "date_column_has_no_dates"
     if check_type == "open_too_long":
@@ -425,6 +447,9 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
         kinds = dc.column_kind(source, p["key_column"]), dc.column_kind(other, p["other_key_column"])
         if "empty" in kinds or kinds[0] != kinds[1]:
             return None, "key_columns_do_not_fit"
+        shapes = lambda f, c: {dc.value_shape(v) for v in dc.column_values(f, c) if not dc.is_empty(v)}  # noqa: E731
+        if not shapes(source, p["key_column"]) & shapes(other, p["other_key_column"]):
+            return None, "key_values_have_different_forms"
     # the assumption: required when the check needs a threshold, and it must fit the check
     need = dc.needs_threshold(check_type, p)
     assumption = None
@@ -432,9 +457,12 @@ def validate_plan(raw: dict, file_id: str, files: dict, refs: dict, assumptions:
         assumption = assumptions.get(str(raw.get("assumption") or ""))
         if assumption is None or assumption["kind"] != _KIND_OF_CHECK[need] or check_type not in assumption["applies_to"]:
             return None, "assumption_missing_or_unfit"
+        if assumption["topics"] and not set(assumption["topics"]) & set(pt.topics_for_text(ref.get("text") or "", limit=1)):
+            return None, "assumption_not_for_this_requirement"
     vocabulary = vocabulary or set()
     plan = {"file": file_id, "requirement_ref": ref["ref_id"], "requirement_name": ref["name"],
             "check_type": check_type, "parameters": p, "assumption": assumption["id"] if assumption else None,
+            **({"ignored_parameters": ignored} if ignored else {}),
             "reason": gate_text(raw.get("reason"), vocabulary) or "",
             "impact": gate_text(raw.get("impact"), vocabulary)}
     plan["id"] = hashlib.sha1(json.dumps([check_type, p, ref["ref_id"]], sort_keys=True).encode()).hexdigest()[:12]

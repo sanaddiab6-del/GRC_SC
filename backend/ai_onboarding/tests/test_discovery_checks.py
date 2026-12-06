@@ -165,6 +165,14 @@ class CheckToolboxTests(SimpleTestCase):
         self.assertEqual((len(r["failing_units"]), r["failing_units_total"], r["counts"]["matching"]),
                          (dc.MAX_UNITS, dc.MAX_UNITS + 50, dc.MAX_UNITS + 50))
 
+    def test_negative_states_and_value_shapes(self):
+        for value in ("No", "draft", "Not started", "NEVER", "Disabled", "not approved", "Non-compliant"):
+            self.assertTrue(dc.states_negative(value), value)
+        for value in ("Yes", "Completed", "Supporting", "Internal", "Critical", "0.3", "None"):
+            self.assertFalse(dc.states_negative(value), value)
+        self.assertEqual(dc.value_shape("E0903"), dc.value_shape("e1001"))
+        self.assertNotEqual(dc.value_shape("ABC-XY-01"), dc.value_shape("AB-CD-001"))
+
     def test_column_kind(self):
         self.assertEqual(dc.column_kind(self.people, "gone_on"), "dates")
         self.assertEqual(dc.column_kind(self.people, "name"), "text")

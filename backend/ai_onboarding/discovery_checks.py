@@ -30,6 +30,7 @@ class SourceFile:
     columns: list = field(default_factory=list)   # table columns (header names)
     rows: list = field(default_factory=list)      # [{"locator", "values", "text"}] table rows
     lines: list = field(default_factory=list)     # [{"locator", "text"}] document lines / paragraphs
+    description: str = ""                         # the evidence record's name and description (metadata)
 
     @property
     def kind(self) -> str:
@@ -93,6 +94,23 @@ def find_column(columns: list[str], name: str | None) -> str | None:
 
 def column_values(source: SourceFile, column: str) -> list[str]:
     return [str(r["values"].get(column, "") or "") for r in source.rows]
+
+
+# Values that state a negative state (a control not done, not agreed, not approved): generic words,
+# not data of any organization. value_in may only look for these.
+NEGATIVE_VALUES = frozenset("""no false n failed failure fail never draft pending missing expired overdue rejected
+disabled inactive incomplete unapproved unsigned unassigned unknown absent not""".split())
+NEGATIVE_PREFIXES = ("not ", "no ", "non-", "non ", "never ")
+
+
+def states_negative(value: Any) -> bool:
+    text = norm(value)
+    return text in NEGATIVE_VALUES or text.startswith(NEGATIVE_PREFIXES)
+
+
+def value_shape(value: Any) -> str:
+    """'E0903' -> 'a9999', 'srv-01' -> 'aaa-99': compares the form of identifiers across files."""
+    return re.sub(r"[0-9]", "9", re.sub(r"[^\W\d_]", "a", norm(value)))
 
 
 def column_kind(source: SourceFile, column: str) -> str:
