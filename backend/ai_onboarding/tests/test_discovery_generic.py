@@ -1,0 +1,46 @@
+"""Step 2 must work for any organization: the discovery code may not name the dummy company's files,
+columns or values. The names are collected from the fixture files with the platform readers."""
+import re
+from pathlib import Path
+
+from django.test import SimpleTestCase
+
+from ai_onboarding import scope_sources as ss
+from ai_onboarding.fixtures.dummy_nawras import dataset as ds
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ROOT / "fixtures" / "dummy_nawras" / "files"
+MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py")
+READERS = {".csv": ss.read_csv, ".xlsx": ss.read_xlsx, ".docx": ss.read_docx}
+
+
+def fixture_columns() -> set[str]:
+    columns = set()
+    for path in FILES.iterdir():
+        reader = READERS.get(path.suffix)
+        if reader is None:
+            continue
+        units, _stats = reader(path.read_bytes())
+        for unit in units:
+            columns |= set(unit.get("values") or {})
+    return columns
+
+
+class DiscoveryIsGenericTests(SimpleTestCase):
+    def test_no_fixture_file_column_or_company_name_in_the_discovery_code(self):
+        columns = fixture_columns()
+        self.assertIn("restore_test", columns)  # the collection works
+        self.assertGreater(len(columns), 40)
+        files = {f[0] for f in ds.FILES} | {f[1] for f in ds.FILES} | {Path(f[0]).stem for f in ds.FILES}
+        words = {"nawras", "dummy", ds.DOMAIN.casefold()}
+        present = [m for m in MODULES if (ROOT / m).exists()]
+        self.assertIn("discovery_checks.py", present)
+        for module in present:
+            source = (ROOT / module).read_text(encoding="utf-8")
+            folded = source.casefold()
+            for name in files | words:
+                self.assertNotIn(name.casefold(), folded, f"{module} names {name!r}")
+            literals = set(re.findall(r"\"([^\"\n]*)\"|'([^'\n]*)'", source))
+            literals = {a or b for a, b in literals}
+            found = sorted(columns & literals)
+            self.assertEqual(found, [], f"{module} uses fixture column names as literals: {found}")
