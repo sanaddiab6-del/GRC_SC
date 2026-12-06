@@ -198,7 +198,8 @@ def candidate_requirements(candidates: list, source: dc.SourceFile) -> list:
     title = _plain(f"{source.name} {source.description}")
     body = _plain(" ".join([*source.columns, *(line["text"] for line in source.lines[:DOC_LINES])]))
     topics = list(dict.fromkeys([*pt.topics_for_text(title, limit=2), *pt.topics_for_text(body, limit=2)]))[:3]
-    return pt.shortlist_requirements(candidates, topics, claim=f"{title} {title} {body}"[:600], k=CANDIDATES_PER_FILE)
+    return pt.shortlist_requirements(candidates, topics, claim=f"{title} {title} {body}"[:600], k=CANDIDATES_PER_FILE,
+                                     subject_words=title[:200])  # requirements on the file's subject first
 
 
 def framework_refs(user, framework) -> tuple[list, dict]:
@@ -296,7 +297,8 @@ TASK = (
     "who left); 'not found' fits only when every item of this file must also be in the other file. 'how recent "
     "the latest' fits a register of a periodic activity (reviews, tests). An assumption fits only the "
     "requirements listed with it under 'fits'. Choose a requirement only if the check really is about it. "
-    "Return no choice if no option fits any candidate requirement."
+    "When an option tests a candidate requirement, choose it: a check that passes is evidence too, and the "
+    "reviewer decides. Return no choice only if no option is about any candidate requirement."
 )
 
 

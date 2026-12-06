@@ -129,6 +129,8 @@ class DiscoveryTests(TestCase):
         self.assertEqual((policy["kind"], policy["lines"][5]), ("document", "Last review 2021-03-14"))
         candidates, refs = self.refs()
         self.assertIn("A.8.13", [c.ref_id for c in dv.candidate_requirements(candidates, backup)])
+        policy_file = whole["files"][self.fid(whole, "information_security_policy.pdf")]
+        self.assertIn("A.5.1", [c.ref_id for c in dv.candidate_requirements(candidates, policy_file)][:3])  # subject first
         self.assertIn("a.5.18", refs)
         self.assertNotIn("a.5", refs)  # sections are not requirements
 
