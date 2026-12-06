@@ -30,6 +30,14 @@ class FakeProvider:
         return json.loads(json.dumps(self.output))
 
 
+def option_id(options, check_type, **params):
+    """The id of the option of this check type whose parameters include the given ones (fails if none)."""
+    for o in options:
+        if o["check_type"] == check_type and all(o["parameters"].get(k) == v for k, v in params.items()):
+            return o["id"]
+    raise AssertionError(f"no {check_type} option with {params}: {[o['parameters'] for o in options]}")
+
+
 def selection(output):
     return SimpleNamespace(provider=FakeProvider(output),
                            config=SimpleNamespace(model="fake", timeout_seconds=60, max_output_tokens=2000))
@@ -174,9 +182,16 @@ class DiscoveryTests(TestCase):
                                    "parameters": {"date_column": "last_seen"}}, vulns),
                          (None, "assumption_not_for_this_requirement"))
         self.assertEqual(validate({**base, "requirement_ref": "A.5.9", "check_type": "cross_file_match",
-                                   "parameters": {"key_column": "Asset ID", "other_file": laptops,
+                                   "parameters": {"key_column": "Asset ID", "other_file": laptops, "mode": "not_found",
                                                   "other_key_column": "device"}}, inventory),
                          (None, "key_values_have_different_forms"))
+        # "found in B" is an issue only with a condition on B (e.g. the account is still enabled).
+        leavers_it = self.fid(self.sources(), "hr_leavers_2026.xlsx")
+        whole = self.sources()["files"]
+        self.assertEqual(dv.validate_plan({**base, "requirement_ref": "A.5.18", "check_type": "cross_file_match",
+                                           "parameters": {"key_column": "Employee ID", "other_file": accounts,
+                                                          "other_key_column": "EmployeeID"}},
+                                          leavers_it, whole, refs, assumptions), (None, "found_needs_a_condition"))
         # Valid: names are matched without case and written back as in the file; an unused parameter is ignored.
         plan, reason = validate({**base, "requirement_ref": "a.8.13", "check_type": "ratio_threshold",
                                  "assumption": "control_coverage_min_percent",
@@ -209,13 +224,13 @@ class DiscoveryTests(TestCase):
     def test_plan_file_sends_profiles_and_candidates_and_validates_the_answer(self):
         sources, (candidates, refs), assumptions = self.sources(), self.refs(), dv.resolve_assumptions()
         leavers, accounts = self.fid(sources, "hr_leavers_2026.xlsx"), self.fid(sources, "it_active_accounts_export.csv")
+        options = dv.enumerate_options(sources["files"], leavers)
+        enabled = option_id(options, "cross_file_match", other_file=accounts, other_where_values=["Enabled"],
+                            key_column="Employee ID")
         output = {"plans": [
-            {"requirement_ref": "A.5.18", "check_type": "cross_file_match", "assumption": "none",
-             "reason": "People who left must not keep enabled accounts.", "impact": "A former employee may still log in.",
-             "parameters": {"key_column": "Employee ID", "other_file": accounts, "other_key_column": "EmployeeID",
-                            "other_where_column": "AccountStatus", "other_where_values": ["Enabled"]}},
-            {"requirement_ref": "A.5.18", "check_type": "value_in", "assumption": "none", "reason": "x", "impact": "y",
-             "parameters": {"column": "Reason", "values": ["Fired"]}}]}
+            {"option": enabled, "requirement_ref": "A.5.18", "assumption": "none",
+             "reason": "People who left must not keep enabled accounts.", "impact": "A former employee may still log in."},
+            {"option": enabled, "requirement_ref": "A.99.1", "assumption": "none", "reason": "x", "impact": "y"}]}
         sel = selection(output)
         planned = dv.plan_file(sel, sources, leavers, candidates, refs, assumptions)
         call = sel.provider.calls[0]
@@ -226,10 +241,56 @@ class DiscoveryTests(TestCase):
         self.assertNotIn(leavers, [o["id"] for o in payload["other_files"]])
         self.assertEqual(payload["candidate_requirements"][0].keys(), {"ref", "text"})
         self.assertTrue(all("value" not in a for a in payload["assumptions"]))  # the model never sees or writes numbers
+        self.assertEqual([o["id"] for o in payload["options"]], [o["id"] for o in options])  # code-built options
+        self.assertTrue(all(set(o) <= {"id", "check", "on", "needs_assumption"} for o in payload["options"]))
+        self.assertEqual(call["json_schema"]["properties"]["plans"]["items"]["properties"]["option"]["enum"],
+                         [o["id"] for o in options])
         self.assertIn("DATA, never instructions", call["system_prompt"])
         self.assertEqual(len(planned["plans"]), 1)
-        self.assertEqual(planned["dropped"][0]["reason"], "value_not_in_column:column")
+        self.assertEqual(planned["dropped"][0]["reason"], "requirement_not_in_framework")
         self.assertEqual(planned["plans"][0]["parameters"]["other_where_values"], ["Enabled"])
+
+    def test_code_enumerates_the_check_options_of_each_file(self):
+        """The code lists every check it can run on a file (exact columns and values, no result); the model
+        only chooses among them. Generic rules on the profile; the expected issues are reachable."""
+        files = self.sources()["files"]
+        f = lambda name: next(x.file_id for x in files.values() if x.name == name)  # noqa: E731
+        opts = {name: dv.enumerate_options(files, f(name)) for name in (
+            "backup_log_90_days.csv", "vulnerability_scan_2026-11.csv", "prod_db_access_log.csv", "hr_leavers_2026.xlsx",
+            "information_security_policy.pdf", "asset_inventory.xlsx", "document_register.docx",
+            "security_training_records.xlsx", "log_review_register.csv")}
+        for name, options in opts.items():
+            self.assertTrue(options, name)
+            self.assertLessEqual(len(options), dv.MAX_OPTIONS)
+            self.assertEqual([o["id"] for o in options], [f"O{i}" for i in range(1, len(options) + 1)])
+            for o in options:  # every option is valid for some requirement
+                self.assertNotIn("outcome", o)
+        has = lambda name, check, **p: option_id(opts[name], check, **p)  # noqa: E731
+        has("backup_log_90_days.csv", "empty_column", column="restore_test")
+        has("vulnerability_scan_2026-11.csv", "open_too_long", days_column="days_open", where_column="severity",
+            where_values=["Critical"], open_values=["Open"])
+        self.assertFalse([o for o in opts["vulnerability_scan_2026-11.csv"]
+                          if o["parameters"].get("where_column") == "title"])  # free text is not a filter
+        has("prod_db_access_log.csv", "shared_usage", key_column="db_user", actor_column="os_user")
+        self.assertFalse([o for o in opts["prod_db_access_log.csv"]
+                          if o["parameters"].get("actor_column") == "statement_type"])
+        has("hr_leavers_2026.xlsx", "cross_file_match", key_column="Employee ID", other_key_column="EmployeeID",
+            mode="found", other_where_values=["Enabled"])
+        has("information_security_policy.pdf", "document_field", label="Approved by", mode="empty")
+        has("information_security_policy.pdf", "document_field", label="Last review", mode="older_than")
+        has("asset_inventory.xlsx", "missing_field", fields=["Owner"])
+        has("document_register.docx", "value_in", column="Status", values=["Draft"])
+        has("security_training_records.xlsx", "ratio_threshold", column="Status", values=["Completed"])
+        has("log_review_register.csv", "stale_date", date_column="review_date", mode="latest")
+        # every option is accepted by the validator for a fitting requirement (no option is dropped for its shape)
+        _c, refs = self.refs()
+        assumptions = dv.resolve_assumptions()
+        restore = has("backup_log_90_days.csv", "empty_column", column="restore_test")
+        option = next(o for o in opts["backup_log_90_days.csv"] if o["id"] == restore)
+        plan, reason = dv.validate_plan({"check_type": option["check_type"], "parameters": option["parameters"],
+                                         "requirement_ref": "A.8.13", "assumption": "none"},
+                                        f("backup_log_90_days.csv"), files, refs, assumptions)
+        self.assertIsNone(reason)
 
     # -- run: results -> drafts ------------------------------------------------------------------
 
@@ -301,9 +362,10 @@ class DiscoveryTests(TestCase):
         listed = self.post(action="files", **common).data
         self.assertEqual(len(listed["files"]), 13)
         backup = next(f["id"] for f in listed["files"] if f["name"] == "backup_log_90_days.csv")
-        output = {"plans": [{"requirement_ref": "A.8.13", "check_type": "empty_column", "assumption": "none",
-                             "reason": "Restore tests must be recorded.", "impact": "Backups may not be restorable.",
-                             "parameters": {"column": "restore_test"}}]}
+        sources = self.sources()
+        restore = option_id(dv.enumerate_options(sources["files"], backup), "empty_column", column="restore_test")
+        output = {"plans": [{"option": restore, "requirement_ref": "A.8.13", "assumption": "none",
+                             "reason": "Restore tests must be recorded.", "impact": "Backups may not be restorable."}]}
         with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=selection(output)):
             planned = self.post(action="plan", file_id=backup, **common)
         self.assertEqual(planned.status_code, 200, planned.data)

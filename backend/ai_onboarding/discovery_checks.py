@@ -103,9 +103,23 @@ disabled inactive incomplete unapproved unsigned unassigned unknown absent not""
 NEGATIVE_PREFIXES = ("not ", "no ", "non-", "non ", "never ")
 
 
+# Values that state a control is in place, and values that state an item is still open.
+POSITIVE_VALUES = frozenset("""true yes y completed complete done encrypted enabled active approved signed passed pass
+success successful compliant verified valid""".split())
+OPEN_VALUES = frozenset(("open", "pending", "in progress", "new", "unresolved", "outstanding", "overdue"))
+
+
 def states_negative(value: Any) -> bool:
     text = norm(value)
     return text in NEGATIVE_VALUES or text.startswith(NEGATIVE_PREFIXES)
+
+
+def states_positive(value: Any) -> bool:
+    return norm(value) in POSITIVE_VALUES
+
+
+def states_open(value: Any) -> bool:
+    return norm(value) in OPEN_VALUES
 
 
 def value_shape(value: Any) -> str:
