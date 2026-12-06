@@ -38,13 +38,23 @@ class DiscoverInput(serializers.Serializer):
         return attrs
 
 
+def _errors_text(errors) -> str:
+    parts = []
+    for field, messages in errors.items():
+        text = " ".join(str(m) for m in (messages if isinstance(messages, list) else [messages]))
+        parts.append(text if field == "non_field_errors" else f"{field}: {text}")
+    return "; ".join(parts)[:300]
+
+
 class DiscoverView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     http_method_names = ["post", "options"]
 
     def post(self, request, format=None):
         form = DiscoverInput(data=request.data)
-        form.is_valid(raise_exception=True)
+        if not form.is_valid():
+            return Response({"detail": "The checks could not run: " + _errors_text(form.errors), "errors": form.errors},
+                            status=status.HTTP_400_BAD_REQUEST)
         values = form.validated_data
         assumptions = dv.resolve_assumptions(values["assumptions"])
         if values["action"] == "assumptions":

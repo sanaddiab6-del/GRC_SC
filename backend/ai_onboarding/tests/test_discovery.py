@@ -364,6 +364,42 @@ class DiscoveryTests(TestCase):
         forged = {**plan, "parameters": {"column": "NDA signed", "values": ["Maybe"]}}
         self.assertEqual(self.run_plans([forged])["dropped"][0]["reason"], "value_not_in_column:column")
 
+    # -- browser path: the URL and the exact request the page's server action sends ---------------
+
+    def test_browser_path_the_page_request_reaches_the_discover_view(self):
+        """Live 2026-12-06: the page got 400 {"organization": required} because an older route with the same
+        path (sico-ai page) was matched first. The tests now go through the URL, not the view object."""
+        from django.urls import resolve, reverse
+        from rest_framework.test import APIClient
+
+        url = reverse("sico-discover")
+        self.assertTrue(url.endswith("/ai/workforce/discover-issues/"), url)
+        self.assertIs(resolve(url).func.view_class, DiscoverView)
+        client = APIClient()
+        client.force_authenticate(user=self.c.admin)
+        before = grc_state()
+        ids = {"domain_id": str(self.domain.pk), "framework_id": str(self.framework.id)}  # whole organization
+        sent = lambda **x: client.post(url, {**x, "plans": [], "assumptions": {}}, format="json")  # noqa: E731
+        first = sent(action="assumptions")
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(len(first.json()["assumptions"]), len(dv.ASSUMPTIONS))
+        files = sent(action="files", **ids)
+        self.assertEqual((files.status_code, len(files.json()["files"])), (200, 13), files.content)
+        run = sent(action="run", **ids)
+        self.assertEqual((run.status_code, run.json()["counts"]["checks"]), (200, 0), run.content)
+        refused = sent(action="files")  # no organization: a readable message for the page, not a field map only
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("The checks could not run", refused.json()["detail"])
+        self.assertEqual(grc_state(), before)
+
+    def test_no_two_ai_routes_share_a_path(self):
+        from collections import Counter
+
+        from ai_onboarding import urls
+
+        routes = Counter(str(p.pattern) for p in urls.urlpatterns)
+        self.assertEqual([r for r, n in routes.items() if n > 1], [])
+
     # -- endpoint --------------------------------------------------------------------------------
 
     def test_endpoint_plans_and_runs_without_writing(self):

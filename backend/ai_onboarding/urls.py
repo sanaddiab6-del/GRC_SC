@@ -364,5 +364,6 @@ from .understand_views import UnderstandView
 from .discovery_views import DiscoverView
 urlpatterns += [
     path('workforce/understand/', UnderstandView.as_view(), name='sico-understand'),
-    path('workforce/discover/', DiscoverView.as_view(), name='sico-discover'),
+    # Not workforce/discover/: that older route (sico-ai page, above) is matched first.
+    path('workforce/discover-issues/', DiscoverView.as_view(), name='sico-discover'),
 ]
