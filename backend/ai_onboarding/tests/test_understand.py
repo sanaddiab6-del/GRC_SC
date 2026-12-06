@@ -449,3 +449,29 @@ class UnderstandTests(TestCase):
         # Kept when the cited unit states it.
         self.assertEqual(ou.strip_qualifiers("Accounts are reviewed regularly.", "Reviews run regularly")[1], [])
         self.assertEqual(ou.strip_qualifiers("Payroll uses a secure portal.", "")[0], "Payroll uses a portal.")
+
+    # -- asset review fix 4: system/product names in scope are accepted in information types --
+
+    def test_names_of_systems_in_scope_are_accepted_in_information_type_statements(self):
+        ctx = self.ctx("IT")
+        accounts = self.file_id(ctx, "it_active_accounts_export.csv")
+        aws = self.file_id(ctx, "aws_iam_mfa_export.csv")
+        draft = ou.gate_draft("scope", {"information_types": [
+            {"type": "Identity and access data", "text": "Identity and access data includes Active Directory user accounts.",
+             "source_key": f"{accounts}:row2"},
+            {"type": "Identity and access data", "text": "Identity and access data includes AWS IAM users and their MFA status.",
+             "source_key": f"{aws}:row2"},
+            {"type": "Identity and access data", "text": "Active Directory's export lists the user accounts.",
+             "source_key": f"{accounts}:row2"},
+            {"type": "Identity and access data", "text": "User accounts are kept in Microsoft Active Directory.",
+             "source_key": f"{accounts}:row2"},
+            {"type": "Identity and access data", "text": "Users are managed in Okta.", "source_key": f"{accounts}:row2"}],
+            "exclusions": [], "missing_information": []}, ctx)
+        self.assertEqual([i["text"] for i in draft["information_types"]],
+                         ["Identity and access data includes Active Directory user accounts.",
+                          "Identity and access data includes AWS IAM users and their MFA status.",
+                          "Active Directory's export lists the user accounts."])
+        self.assertEqual([r["reason"] for r in draft["removed"]], ["invented_name", "invented_name"])  # not in scope
+        # A name found only in an in-scope evidence record (its name or description) is accepted.
+        self.assertIn("directory", ctx.scope_words)
+        self.assertTrue({"credential", "report"} <= ctx.scope_words)  # "AWS IAM credential report (users and MFA)"

@@ -193,9 +193,10 @@ def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, 
         cite(key, f"name: {team.name} description: {team.description or ''}",
              {"kind": "team", "id": str(team.pk), "name": team.name})
 
-    files, not_read = [], []
+    files, not_read, evidence_texts = [], [], []
     for evidence in scope["evidences"]:
         fid = f"F{numbers['F'][str(evidence.pk)]}"
+        evidence_texts += [evidence.name, evidence.description or ""]  # in-scope records: their names count
         result = ss.read_evidence(evidence)
         if result["status"] != "read":
             not_read.append({"name": result.get("file_name") or evidence.name, "reason": result.get("reason")})
@@ -251,12 +252,14 @@ def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, 
     for text in (domain.name, scope_name, ctx.framework, assessment_type,
                  *(a["name"] for a in assets), *(s["name"] for s in suppliers), *(t["name"] for t in teams),
                  *(f["name"] for f in files), *(l for f in files for l in f["labels"]),
-                 *(c for f in files for c in f["columns"])):
+                 *(c for f in files for c in f["columns"]), *evidence_texts):
         ctx.vocabulary |= _words(text)
     ctx.scope_words = set(ctx.vocabulary)
     for found in ctx.citable.values():
         ctx.scope_words |= _words(found["text"])
     ctx.info_types = information_type_candidates(ctx)
+    for t in ctx.info_types:  # "Identity and access data ..." names its own candidate type
+        ctx.scope_words |= _words(t["type"])
     return ctx
 
 
@@ -463,7 +466,7 @@ def check_statement(text: str, source_key: str | None, ctx: Context, *, need_sou
         return "invented_number", found
     allowed_words = ctx.scope_words | _COMMON  # a name must appear somewhere in scope
     for match in _NAME.finditer(text):
-        word = match.group(0).casefold()
+        word = re.sub(r"['’]s?$", "", match.group(0).casefold())  # "Active Directory's" is "directory"
         if word not in allowed_words and word.rstrip("s") not in allowed_words and word + "s" not in allowed_words:
             return "invented_name", found
     if _VERDICT.search(text):
