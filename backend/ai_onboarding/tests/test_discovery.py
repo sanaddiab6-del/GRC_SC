@@ -316,6 +316,16 @@ class DiscoveryTests(TestCase):
             mode="found", other_where_values=["Enabled"])
         has("information_security_policy.pdf", "document_field", label="Approved by", mode="empty")
         has("information_security_policy.pdf", "document_field", label="Last review", mode="older_than")
+        # Item 6: a heading (a bare line after the title) is not a field; register statuses stay checkable.
+        self.assertFalse([o for o in opts["information_security_policy.pdf"]
+                          if o["parameters"].get("label") == "Document control"])
+        has("information_security_policy.pdf", "document_field", label="Approval date", mode="empty")
+        draft = has("document_register.docx", "value_in", column="Status", values=["Draft"])
+        option = next(o for o in opts["document_register.docx"] if o["id"] == draft)
+        _c, refs6 = self.refs()
+        self.assertIsNone(dv.validate_plan({"check_type": "value_in", "parameters": option["parameters"],
+                                            "requirement_ref": "A.5.24", "assumption": "none"},
+                                           f("document_register.docx"), files, refs6, dv.resolve_assumptions())[1])
         has("asset_inventory.xlsx", "missing_field", fields=["Owner"])
         has("document_register.docx", "value_in", column="Status", values=["Draft"])
         has("security_training_records.xlsx", "ratio_threshold", column="Status", values=["Completed"])

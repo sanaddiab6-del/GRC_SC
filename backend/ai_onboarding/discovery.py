@@ -348,29 +348,34 @@ def _identifier_like(source: dc.SourceFile, column: str) -> bool:
 
 
 def _label_lines(source: dc.SourceFile):
-    """(label, mode) for short document lines shaped "Label: value" (a date -> older_than) or a bare
-    label with no value (-> empty)."""
-    seen = set()
+    """(label, mode) for short document lines that are fields: "Label: value" or "Label <date>" (a date ->
+    older_than; an empty value -> empty), and a bare label with no value (-> empty) only inside a block of
+    fields (the line before it is a field). A bare line after a title or a paragraph is a heading, not a
+    field ("Document control")."""
+    previous_is_field = False
     for line in source.lines:
         text = " ".join(str(line.get("text") or "").split())
         words = text.split()
-        if not words or len(words) > 8:
-            continue
-        found = re.search(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", text)
-        if found and dc.date_in_text(text):
-            label = text[:found.start()].strip(" :-–—\t")
-            if 1 <= len(label.split()) <= 4 and not re.search(r"\d", label):
-                yield label, "older_than"
-            continue
-        if ":" in text:
-            label, _, value = text.partition(":")
-            label = label.strip()
-            if 1 <= len(label.split()) <= 4 and not re.search(r"\d", label) and not value.strip():
-                yield label, "empty"
-            continue
-        if (len(words) <= 3 and not re.search(r"\d", text) and not text.endswith((".", "?", "!"))
-                and not words[-1][:1].isupper() and len(words) >= 2):
-            yield text, "empty"
+        is_field = False
+        if words and len(words) <= 8:
+            found = re.search(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", text)
+            if found and dc.date_in_text(text):
+                label = text[:found.start()].strip(" :-–—\t")
+                if 1 <= len(label.split()) <= 4 and not re.search(r"\d", label):
+                    is_field = True
+                    yield label, "older_than"
+            elif ":" in text:
+                label, _, value = text.partition(":")
+                label = label.strip()
+                if 1 <= len(label.split()) <= 4 and not re.search(r"\d", label):
+                    is_field = True
+                    if not value.strip():
+                        yield label, "empty"
+            elif (previous_is_field and 2 <= len(words) <= 3 and not re.search(r"\d", text)
+                  and not text.endswith((".", "?", "!")) and not words[-1][:1].isupper()):
+                is_field = True
+                yield text, "empty"
+        previous_is_field = is_field
 
 
 def _option(check_type: str, parameters: dict, on: str) -> dict:
