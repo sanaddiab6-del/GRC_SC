@@ -31,7 +31,11 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from structlog import get_logger
+
 from . import scope_sources as ss
+
+logger = get_logger(__name__)
 
 CAPABILITY = "sico_ai_understand_organization"
 ASSESSMENT_TYPES = (
@@ -620,15 +624,18 @@ def generate_draft(selection, ctx: Context, kind: str, asset: dict | None = None
                    "scale": {"name": scale_name, "levels": scale_labels, "meaning": "lowest to highest business impact"},
                    "rubric": rubric(scale_labels)}
         schema = _schema(kind, scale_labels)
-        failure = None
-        for _attempt in range(2):  # one retry on a technical failure, never a guess
+        failure, details = None, []
+        for attempt in (1, 2):  # one retry on a technical failure, never a guess; no further retries
             try:
                 output = _call(selection, kind, payload, schema, ASSET_TOKENS)
                 break
             except (AiProviderError, TimeoutError, ValidationError) as exc:
                 failure = getattr(exc, "error_code", None) or type(exc).__name__
+                details.append({"attempt": attempt, **failure_detail(exc)})
+                logger.warning("understand_asset_review_failed", asset=asset["cite"], attempt=attempt,
+                               failure=failure, **failure_detail(exc, with_output=True))
         else:
-            return needs_review(ctx, asset, failure, scale_name)
+            return needs_review(ctx, asset, failure, scale_name, details)
         return gate_draft(kind, output, ctx, asset=asset, to_value=to_value, scale_name=scale_name, allowed=allowed)
     payload = {"task": TASKS[kind], "context": ctx.view}
     if kind == "scope":  # a smaller context: names and columns, the candidates and their keys (no samples)
@@ -665,10 +672,28 @@ def _owner(asset: dict) -> dict:
             "note": None if asset["owners"] else "Owner missing (computed from the record)."}
 
 
-def needs_review(ctx: Context, asset: dict, failure: str | None, scale_name: str) -> dict:
+def failure_detail(exc: BaseException, *, with_output: bool = False) -> dict:
+    """Why the output was refused: the schema rule and the place in the output (from the jsonschema
+    error the provider chains, or our own validation). with_output adds a short excerpt of the
+    offending part of the output (for the log only)."""
+    from jsonschema import ValidationError
+
+    cause = exc if isinstance(exc, ValidationError) else exc.__cause__
+    if not isinstance(cause, ValidationError):
+        return {"reason": _short(getattr(exc, "detail", None) or str(exc), 200)}
+    out = {"reason": _short(cause.message, 200), "path": "/".join(map(str, cause.absolute_path)) or "(root)",
+           "rule": cause.validator}
+    if with_output:
+        out["output_excerpt"] = _short(json.dumps(cause.instance, ensure_ascii=False, default=str), 300)
+    return out
+
+
+def needs_review(ctx: Context, asset: dict, failure: str | None, scale_name: str,
+                 details: list[dict] | None = None) -> dict:
     return {**_base("asset", ctx), "asset": asset["name"], "asset_id": asset["id"], "asset_cite": asset["cite"],
             "owner": _owner(asset), "scale": scale_name, "status": NEEDS_REVIEW,
             "reason": f"The AI review failed twice ({failure}); a person needs to rate this asset.",
+            "failure_details": details or [],
             "ratings": {name: {"level": NOT_RATED, "native_value": None, "reason": NEEDS_REVIEW} for name in CIA},
             "removed": []}
 

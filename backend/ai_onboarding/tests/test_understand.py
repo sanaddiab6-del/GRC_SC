@@ -475,3 +475,42 @@ class UnderstandTests(TestCase):
         # A name found only in an in-scope evidence record (its name or description) is accepted.
         self.assertIn("directory", ctx.scope_words)
         self.assertTrue({"credential", "report"} <= ctx.scope_words)  # "AWS IAM credential report (users and MFA)"
+
+    # -- asset review fix 5: a schema mismatch is explained, then "needs review" (no more retries)
+
+    def test_schema_mismatch_reason_is_recorded_and_the_asset_needs_review(self):
+        from jsonschema import ValidationError
+
+        from ai_onboarding.llm_errors import AiProviderExecutionError
+
+        ctx = self.ctx("IT")
+        vpn = self.asset(ctx, "VPN gateway (DUMMY)")
+        schema = ou._schema("asset", ["1", "2", "3", "4"])
+
+        class Mismatch:
+            calls = 0
+
+            def generate_structured(self, **kw):  # as llm_provider does: the jsonschema error is chained
+                Mismatch.calls += 1
+                bad = {"confidentiality": {"level": 4, "rationale": "VPN access for staff.", "source_key": vpn["cite"]}}
+                try:
+                    from jsonschema import Draft202012Validator
+
+                    Draft202012Validator(schema).validate(bad)
+                except ValidationError as exc:
+                    raise AiProviderExecutionError("local_ai_provider_schema_mismatch",
+                                                   "The AI response does not match the required output schema.") from exc
+
+        sel = SimpleNamespace(provider=Mismatch(), config=SimpleNamespace(model="m", timeout_seconds=60, max_output_tokens=1200))
+        with patch.object(ou.logger, "warning") as log:
+            draft = ou.generate_draft(sel, ctx, "asset", asset=vpn)
+        self.assertEqual(Mismatch.calls, 2)  # one retry, no further
+        self.assertEqual(draft["status"], ou.NEEDS_REVIEW)
+        self.assertEqual([d["attempt"] for d in draft["failure_details"]], [1, 2])
+        detail = draft["failure_details"][0]
+        self.assertTrue(detail["reason"] and detail["rule"] and detail["path"], detail)
+        self.assertNotIn("output_excerpt", detail)  # the model output stays in the log
+        self.assertEqual(log.call_count, 2)
+        logged = log.call_args.kwargs
+        self.assertEqual((logged["asset"], logged["failure"]), (vpn["cite"], "local_ai_provider_schema_mismatch"))
+        self.assertIn("output_excerpt", logged)
