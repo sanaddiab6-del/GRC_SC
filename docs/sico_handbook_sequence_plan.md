@@ -9,7 +9,18 @@ Revision 2 applies the first review. Changed:
 - §5: native status mapping, approver accounts, the incident-response merge (C-14 = P-04) and the expected outcome per record.
 - §6 and §7: I12 corrected (the current code uses the system date); new I13; a proposed answer to Q4; Q15 updated; Q17 added.
 
-Also changed in §5, so that no record adds a deficiency beyond the 10 answer-key issues (rule 1):
+Revision 3 records the human decisions on Q1–Q17 (§7) and applies them in §4, §5 and §6:
+- auto "Not applicable" moves to the end of S10;
+- the mandate is a native `ValidationFlow`;
+- the case is stored in `Engagement`;
+- Flow B is behind a feature flag;
+- criteria are confirmed for each assessment;
+- the fixed caps are gone;
+- appetite levels are added to §5d.
+
+The §5 links were re-checked after the C-13 change. R-03 links only C-07, and every other link still matches its record.
+
+Also changed in §5 (revision 2), so that no record adds a deficiency beyond the 10 answer-key issues (rule 1):
 - the prior register was reviewed on 2026-02-10, not 2025-06-15, so it is not overdue;
 - RA-01 runs from 2026-02-10 to 2027-02-10, so it is not expired;
 - C-13 is now a planned upgrade of C-01, not VPN MFA, whose absence would be a gap;
@@ -309,6 +320,12 @@ Rules for every stage:
 - Today the code passes `timezone.localdate()` (`discovery_views.py:89`).
 - For Nawras Pay (DUMMY) the date is 2026-12-01, the as-of date of the files.
 
+**Rule R4: confirmed criteria (Q5).** The current discovery thresholds (`discovery.py:59-103`) are **editable defaults**. Before the first check of an assessment runs (S2), the user confirms or edits them. The case records the values, who confirmed them and when. A check never runs on unconfirmed criteria, and a later edit is a new confirmation, which changes the R2 key.
+
+**Rule R5: no fixed caps (Q12).** The fixed draft caps (`case_plan_service.py:49-56`; Baseline C3) are removed. Every in-scope item is processed in batches, with a progress bar showing done / total and the current item. An interrupted run resumes from the stored batches.
+
+**Rule R6: Flow B behind a feature flag (Q3, Q13).** The objective-only "Build a GRC case" section is hidden behind a feature flag. It is **not deleted**: its components are reused in their handbook positions (A4–A16, Q4). The current Step 2 stays visible, labelled **"Preview"**, until S9 replaces it.
+
 Each stage ends with a STOP:
 1. The user reviews a live run on Nawras Pay (DUMMY) against the answer key.
 2. **Human approval.**
@@ -329,17 +346,17 @@ Stage list:
 
 | Stage | Handbook steps | Scope (one line) | Tag |
 |---|---|---|---|
-| S0 | — | Prerequisites: decisions, dummy approver accounts, dummy enrichment, case storage | `before-hb-s00` |
-| S1 | 1, 2 | Objective, then mandate; no organization data read before the mandate is approved | `before-hb-s01` |
-| S2 | 3, 4, 5 | Organization profile, framework register, scope with evidence period and reference date | `before-hb-s02` |
+| S0 | — | Prerequisites: 4 dummy approver accounts, dummy enrichment, answer-key section, tests | `before-hb-s00` |
+| S1 | 1, 2 | Server-side case (`Engagement`), objective, then mandate (`ValidationFlow`); no organization data read before it is accepted; Flow B behind a flag | `before-hb-s01` |
+| S2 | 3, 4, 5 | Organization profile, framework register, scope with evidence period, reference date and confirmed criteria | `before-hb-s02` |
 | S3 | 6, 7 | Stakeholders/RACI, project plan, DRL starter, kickoff templates | `before-hb-s03` |
 | S4 | 8, 9, 10, 11 | Governance review, document inventory, asset reconciliation, C/I/A and criticality | `before-hb-s04` |
 | S5 | 12, 13, 14, 15 | Methodology, threats, weakness register from evidence, risk scenarios | `before-hb-s05` |
 | S6 | 16, 17 | Existing-control verification (stored results, no findings), inherent and current risk | `before-hb-s06` |
 | S7 | 18 | Treatment, target, acceptance through the native workflow | `before-hb-s07` |
-| S8 | 19, 20, 21, 22 | Workbook (all not assessed), applicability by a human, questions, DRL | `before-hb-s08` |
+| S8 | 19, 20, 21, 22 | Workbook (all not assessed, no auto N/A), applicability proposals, questions, DRL | `before-hb-s08` |
 | S9 | 23, 24, 25, 26 | Interviews from supplied notes, evidence register, test records (stored results), design/operating | `before-hb-s09` |
-| S10 | 27, 28 | Rating proposals, human-set results, score and coverage | `before-hb-s10` |
+| S10 | 27, 28 | Rating proposals, human-set results, auto N/A at the end for unrated rows, score and coverage | `before-hb-s10` |
 | S11 | 29, 30, 31, 32 | Gaps, root cause, findings (created once), validation and responses | `before-hb-s11` |
 | S12 | 33, 34, 35, 36, 37 | Proposed controls, policies, standards, procedures, version-bound approval | `before-hb-s12` |
 | S13 | 38, 39, 40 | Remediation plan, report from stored numbers, management decisions | `before-hb-s13` |
@@ -350,18 +367,17 @@ Stage list:
   - decisions in §7;
   - **dummy approver accounts** (§5 "Approver accounts"), created before any record that needs an approver;
   - dummy enrichment (§5);
-  - seed and delete command changes, and the answer-key update;
-  - where a case lives server-side (Q2), including the store for R2.
-- **Reuse:**
-  - `seed_dummy_nawras` / `delete_dummy_nawras` (extend them; do not create new commands without approval);
-  - `Engagement` for case state.
+  - seed and delete command changes;
+  - the answer-key section "Register claims: expected verdicts".
+- **Reuse:** `seed_dummy_nawras` / `delete_dummy_nawras` (extend them; do not create new commands without approval).
+- **Not in S0:** the server-side case (Q2) is built in S1.
 - **Acceptance:**
   - `--dry-run` of the seed lists exactly the §5 records **and the 4 approver accounts**;
   - `--dry-run` of the delete lists the same records and accounts;
   - delete removes only them: row counts outside the dummy domain are the same before and after;
   - the accounts are found by their exact email list, because users have no folder;
   - every new record name and every account name contains "(DUMMY)";
-  - the accounts are created with no welcome mail (`mailing=False`) and with an unusable password, unless Q15 decides otherwise;
+  - the accounts are created with no welcome mail (`mailing=False`) and with an unusable password (attribution only);
   - no verdict words in any uploaded field;
   - exactly one `AppliedControl` row per practice (§5 "One row per practice");
   - the answer key is updated;
@@ -377,16 +393,29 @@ Stage list:
 - **Scope:**
   - **Step 1:** the objective, typed by the user. The AI may restate it and list the expected outputs, from the typed text only (B3 p.51). The original text is kept (Plan p.34). The sponsor acknowledges it.
   - **Step 2:** a mandate request draft listing sponsor, authority, confidentiality, access boundaries, testing permissions and escalation (HB p.3–4). A human approves it.
-  - Until the mandate is approved, the organization and framework selects may be set, but **nothing is read** (R1).
+  - Until the mandate is accepted, the organization and framework selects may be set, but **nothing is read** (R1).
+  - **Case (Q2):** the case is stored server-side in `Engagement`. Stage approvals and save points are stored as `EngagementExecution` rows (one per stage and batch, with digest and `approved_by_id`). The browser checkpoint stays only as a download/restore aid.
+  - **Flow B (Q3, Q13):** behind a feature flag (R6). Step 2 is labelled "Preview".
+- **Mandate record (Q7): native `ValidationFlow`** (`core/models.py:8034`):
+  - `request_notes` holds the mandate text;
+  - `requester` is the user, `approver` is the sponsor;
+  - `status` `accepted` gives the permission;
+  - `revoked`, `expired` (`validation_deadline`) and `rejected` remove it;
+  - every change is a `FlowEvent` with actor and notes.
+
+  Why `ValidationFlow`: it is the platform's own approval object, with requester/approver, status changes and an audit history, and it is visible in the native validation screens. `EngagementExecution` is meant for digest-bound commits of prepared writes and has no requester/approver workflow. `Engagement.plan` keeps the flow's id, as a UUID reference (`ai_onboarding/models.py` header).
 - **Reuse / move:**
   - `org_understanding.py` kind `objective`, changed to take only the typed text;
-  - `Engagement.objective`;
-  - for the mandate record, `ValidationFlow` or the Engagement approval (Q7).
+  - `Engagement` / `EngagementExecution`;
+  - `ValidationFlow` + `FlowEvent`.
 - **Acceptance:**
   - the objective is the first input;
   - before approval, every endpoint that reads organization data refuses with a clear message: `ai/workforce/scope-sources/`, `understand/` profile/scope/asset, `discover-issues/`, the case-plan drafts and the pre-assessment;
-  - after approval, those endpoints work;
-  - a refused or revoked mandate blocks them again;
+  - the gate covers **any** organization file or record read (Q7), not only saving;
+  - after acceptance, those endpoints work;
+  - a rejected, revoked or expired mandate blocks them again;
+  - the case and its stage state survive a reload and a new browser session;
+  - with the flag off, the Flow B section is not shown and its endpoints are not called;
   - no approval is ever written by the AI (B3 p.51).
 - **Tests:**
   - one mandate-gate test per reading endpoint (refused before approval, allowed after);
@@ -398,6 +427,7 @@ Stage list:
   - profile (3);
   - framework register with the exact edition (4);
   - scope with limitations, exclusions, **evidence period and reference date** (5; R3);
+  - **confirmation of the assessment criteria** (R4): the user confirms or edits every default threshold; the case records the values, who confirmed them and when;
   - persist the case;
   - a human approves the scope.
 - **Reuse / move:**
@@ -410,6 +440,7 @@ Stage list:
   - a changed objective changes the plan (Plan p.10);
   - exclusions and limitations are recorded separately (HB p.5);
   - the reference date (2026-12-01 for Nawras Pay (DUMMY)) is stored with the case and shown with every later date-based result;
+  - no check can run before the criteria are confirmed; the record shows who confirmed them and when;
   - the approved objective and scope are visible after a reload.
 - **Tests:**
   - persistence;
@@ -449,13 +480,18 @@ Stage list:
 
 ### S5: Risk methodology and identification (steps 12, 13, 14, 15)
 - **Scope:**
-  - methodology record: matrix, appetite and authority, human-approved;
+  - methodology record (Q6): the ISO 27005 5×5 matrix (`urn:intuitem:risk:matrix:5x5-iso27005`) is the approved methodology. Appetite for the dummy:
+    - Low and Medium are acceptable with risk-owner approval;
+    - High requires treatment, and acceptance only by executive management;
+    - Critical is not acceptable.
+
+    The matrix has five levels. They map to the appetite as: "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical (Q18 confirms this);
   - threats per asset;
   - **weakness register from evidence**, using handbook statuses mapped to `Vulnerability.status` (§5 mapping);
   - risk scenarios in the HB p.15 formula.
 - **Reuse / move:**
   - `risk_rating.py` matrix reading;
-  - the A5 / A6 contracts in `quality_sico_drafts_v5.py`, fed with the S4 data context instead of the objective (Q4 proposed answer);
+  - the A5 / A6 contracts in `quality_sico_drafts_v5.py`, fed with the S4 data context instead of the objective (Q4);
   - Discovery file profiles (`enumerate_options`) as evidence context;
   - any check on the scan file runs once (R2).
 - **Acceptance:**
@@ -502,8 +538,13 @@ Stage list:
 - **Acceptance:**
   - all four strategies can be represented;
   - "accept" creates no `RiskAcceptance` by itself;
-  - RA-01 shows the expected outcome in §5.
-- **Tests:** an acceptance without an authorized approver is refused.
+  - RA-01 shows: **"acceptance valid (until 2027-02-10) but its justification is contradicted by evidence (#2)"**. It is not shown as expired; the approver must decide again;
+  - acceptance follows the Q6 appetite. Low and Medium are acceptable with risk-owner approval. High is accepted only by executive management. Critical can never be accepted.
+- **Tests:**
+  - an acceptance without an authorized approver is refused;
+  - a High acceptance by a non-executive is refused;
+  - a Critical acceptance is refused;
+  - RA-01 is reported as valid with a contradicted justification.
 - **Restore:** `before-hb-s07`.
 
 ### S8: Compliance preparation (steps 19, 20, 21, 22)
@@ -513,19 +554,19 @@ Stage list:
   - questions per requirement;
   - DRL that reuses the 13 files first.
 - **Reuse / move:**
-  - `ComplianceAssessment.create_requirement_assessments`, through the Pre-Assessment scaffold code **without** the judge and the auto-N/A (Q1);
+  - `ComplianceAssessment.create_requirement_assessments`, through the Pre-Assessment scaffold code **without** the judge and **without** auto "Not applicable" (Q1: auto N/A is applied only at the end of S10, never at workbook creation);
   - the A9 / A10 contracts.
 - **Acceptance:**
   - the row count reconciles with the library;
   - 0 model calls for the scaffold;
-  - 0 AI `not_applicable`;
+  - every row is `not_assessed`, with **0** `not_applicable` rows, either from AI or from the auto rule (`PreAssessmentAutoNotApplicable` count = 0 after S8);
   - each DRL item links to a requirement and a file or request.
-- **Tests:** scaffold count; no N/A from code or AI; DRL dedupe.
+- **Tests:** scaffold count; 0 `not_applicable` and 0 auto markers after S8; DRL dedupe.
 - **Restore:** `before-hb-s08` + DB dump, because the scaffold writes an audit.
 
 ### S9: Interviews, evidence, tests, effectiveness (steps 23, 24, 25, 26)
 - **Scope:**
-  - interview intake from supplied notes only;
+  - interview intake from supplied notes only (Q8: stored as `Evidence` with a type label, e.g. a native `FilteringLabel` "interview-notes"; never invented);
   - evidence register;
   - **control test records**;
   - design-vs-operating proposals.
@@ -552,15 +593,28 @@ Stage list:
 - **Scope:**
   - rating proposals (partial / not implemented / insufficient evidence) with rationale;
   - a human sets the result;
+  - **insufficient evidence (Q9):** `not_assessed` + an observation + a label, with no migration;
+  - **auto "Not applicable" (Q1, approved deviation D3):**
+    - applied **only at the end of S10**, to requirements that received **no rating proposal**;
+    - it uses the existing marker "auto, needs review" (`PreAssessmentAutoNotApplicable`, status `in_review`);
+    - these rows stay excluded from progress and the spider (`core/generators.py:457`) until a human reviews them;
   - score and coverage reported separately.
 - **Reuse / move:**
   - **MOVE** the Pre-Assessment `decide_outcome` / judge as a *proposal source* only;
+  - **MOVE** the auto-N/A step of `commit_pre_assessment` (`pre_assessment_service.py:683`) to the end of this stage;
   - native progress and score.
 - **Acceptance:**
   - no `compliant` from AI;
-  - a "not covered" control gives "insufficient evidence", not "non-compliant";
+  - a "not covered" control gives "insufficient evidence" (`not_assessed` + observation + label), not "non-compliant";
+  - a requirement with a rating proposal is **never** auto N/A;
+  - every auto N/A row has the marker and `in_review`, and is excluded from progress and the spider until a human reviews it;
+  - after the review it counts as a normal result;
   - coverage and pending are shown.
-- **Tests:** status transitions; denominator rules (C7).
+- **Tests:**
+  - status transitions;
+  - denominator rules (C7);
+  - auto N/A count = requirements with no proposal, and 0 before the end of S10;
+  - a reviewed auto-N/A row leaves the exclusion.
 - **Restore:** `before-hb-s10`.
 
 ### S11: Gaps, root cause, findings, validation (steps 29, 30, 31, 32)
@@ -576,7 +630,7 @@ Stage list:
 - **Acceptance:**
   - an evidence gap stays separate from a confirmed failure;
   - each finding has criteria, condition, evidence, cause (or "proposed") and consequence;
-  - severity follows approved criteria;
+  - severity (Q14): an approved severity criteria table, based on the handbook sample (HB p.29). The risk level is one input only and is never copied as the severity. The AI proposes and a human confirms;
   - a disagreement is recorded, not deleted;
   - a "Needs clarification" result never becomes a finding without a human answer.
 - **Tests:**
@@ -588,7 +642,7 @@ Stage list:
 ### S12: Improvement (steps 33–37)
 - **Scope:** proposed controls from validated findings; the document decision engine; policies, standards and procedures; version-bound approval.
 - **Reuse / move:** **MOVE** A7 and A8 (`quality_sico_drafts_v5.py` contracts, prompts unchanged; Q4), fed by S6 and S11; `ValidationFlow`.
-- **Precondition:** the document-body decision (Q10).
+- **Document bodies (Q10):** stored as versioned files (`EvidenceRevision`) on an `Evidence` linked to the `Policy` record (`AppliedControl.evidences`). Each new version is a new revision, and approval (step 37) is bound to the revision.
 - **Acceptance:**
   - an adequate access procedure with failed operation → a procedure/workflow fix, not a duplicate policy (HB p.30);
   - vulnerability management → a full policy draft, after confirmation.
@@ -628,7 +682,7 @@ Consistency rules:
    - the planned control is an upgrade of a control that is already supported.
 
    Each of these would otherwise be a new deficiency.
-2. Records hold the **claim only**. Verdicts, labels such as "wrong" or "outdated", expected outcomes and answer-key numbers go **only** into `docs/dummy_nawras_answer_key.md`, in a new section "Register claims: expected outcomes". This document is planning only and must never be uploaded either.
+2. Records hold the **claim only**. Verdicts, labels such as "wrong" or "outdated", expected outcomes and answer-key numbers go **only** into `docs/dummy_nawras_answer_key.md`, in a new section "Register claims: expected verdicts". This document is planning only and must never be uploaded either.
 3. Names contain "(DUMMY)". Owners are existing teams. The reference date is **2026-12-01**: every day count below is counted to that date (§4 R3).
 4. "Missing" items are **absent** records. Steps 9, 14 and 15 are expected to notice them.
 5. Seeded only through the extended seed command (S0), after approval and a DB dump.
@@ -665,7 +719,7 @@ These are users for the team-lead roles. They are needed before any record that 
 - The names come from the existing Team descriptions (`fixtures/dummy_nawras/dataset.py:22-26`).
 - Each name contains "(DUMMY)".
 - Each email uses the reserved `.invalid` domain, so no mail can be delivered.
-- Each account is created with `mailing=False` and an unusable password, unless Q15 decides otherwise.
+- Each account is created with `mailing=False` and an unusable password (attribution only; Q15).
 - Each account is set as `Team.leader` of its team.
 - The accounts appear in the seed `--dry-run`, the delete `--dry-run` and the delete. Delete finds them by the exact email list, because users have no folder.
 
@@ -678,7 +732,7 @@ These are users for the team-lead roles. They are needed before any record that 
 
 S0 also checks by code that none of the four names appears as a leaver in `hr_leavers_2026.xlsx`.
 
-**RA-01 approver.** The proposed approver is **U-02, the Finance Team lead**, and this is Q17. The IT Team lead (U-01) would be the natural owner of an IT risk, but `rhaddad` is one of the three `db_admin` users in `prod_db_access_log.csv` (#2). An acceptance approved by one of those users would be a self-approval, which is a new issue outside the answer key.
+**RA-01 approver (Q17, decided).** The approver is **U-02, the Finance Team lead**. U-02 is also set as the risk owner of R-07. The IT Team lead (U-01) would be the natural owner of an IT risk, but `rhaddad` is one of the three `db_admin` users in `prod_db_access_log.csv` (#2). An acceptance approved by one of those users would be a self-approval, which is a new issue outside the answer key.
 
 ### 5.2 One row per practice
 
@@ -748,7 +802,8 @@ All four Critical rows lead to **one** finding (#9) in S11. The V-records are re
 
 - The review date is 294 days before the reference date, so the register is not overdue.
 - It is "outdated" only where evidence changed **after** the review. For example, the four Critical vulnerabilities were opened between 2026-05-25 and 2026-08-17.
-- L / I are index positions 1–5 on the loaded matrix.
+- L / I are positions 1–5 on the loaded matrix. Level = matrix grid value, and Q6 appetite as in S5.
+- Levels: R-01 2×3 "2 - low"; R-02 2×3 "2 - low"; R-03 3×4 "4 - high" (treated: mitigate); R-05 1×3 "2 - low"; R-06 1×4 "2 - low"; R-07 2×4 "3 - medium" (accepted by its risk owner, U-02: within the appetite); R-08 2×3 "2 - low"; R-09 2×4 "3 - medium". No High or Critical risk is accepted.
 - No stored rating is changed by the AI. Re-rating is a proposal for the risk owner (HB p.17–18).
 
 | ID | Scenario (assets) | Existing controls linked; current L×I; treatment | Files: verdict | Type | Expected outcome | Link |
@@ -759,7 +814,7 @@ All four Critical rows lead to **one** finding (#9) in S11. The V-records are re
 | R-04 | *(no record)* Customer data exposure through the outsourced call center | — | `supplier_register.xlsx` row 2 shows the exposure | **Missing** | **S5:** proposed new scenario linked to the supplier, the customer records and the weakness behind #5 | #5 |
 | R-05 | Theft of a laptop exposes customer data (Corporate laptops, Customer records) | C-02; 1×3; mitigate | **Supports** (95/95 encrypted) | Correct | **S6:** the current rating is **not** provisional: C-02 is verified. No proposal | #12 |
 | R-06 | AWS console account takeover (AWS cloud account) | C-01, C-13; 1×4; mitigate | **Supports** C-01 (14/14 MFA). C-13 is planned | Correct | **S6:** current verified from C-01 only. C-13 gives no credit. No proposal | #11 |
-| R-07 | Privileged misuse of the production database (Production wallet database) | C-05; 2×4; **accept**. `RiskAcceptance` RA-01: `accepted`, approver U-02 (Q17), accepted 2026-02-10, expiry 2027-02-10, justification "named administrator accounts limit misuse" | The acceptance is in force, but its justification is **contradicted** (#2) | Wrong | **S6:** provisional, "C-05 contradicted". **S7:** "the acceptance relies on a contradicted control; the approver must decide again" (HB p.19). The acceptance is not revoked by the system | #2 |
+| R-07 | Privileged misuse of the production database (Production wallet database) | C-05; 2×4 ("3 - medium"); **accept**; risk owner U-02. `RiskAcceptance` RA-01: `accepted`, approver U-02 (Finance Team lead; Q17), accepted 2026-02-10, expiry 2027-02-10, justification "named administrator accounts limit misuse" | The acceptance is in force, but its justification is **contradicted** (#2) | Wrong | **S6:** provisional, "C-05 contradicted". **S7:** "acceptance valid but its justification is contradicted by evidence (#2)"; the approver must decide again (HB p.19). The acceptance is not revoked by the system, and it is not reported as expired | #2 |
 | R-08 | Security events go undetected (Firewall cluster, Payment gateway servers) | C-06; 2×3; mitigate | **Contradicts** since July 2026 (#8), after the review | Outdated | **S6:** provisional, "C-06 contradicted since 2026-07"; a re-rating proposal. No new finding | #8 |
 | R-09 | Phishing leads to payment fraud (Payment processing service) | C-08; 2×4; mitigate | **Contradicts** C-08 (40% not trained, #7) | Wrong | **S6:** provisional, "C-08 contradicted"; a re-rating proposal. No new finding | #7 |
 
@@ -798,15 +853,15 @@ Expected effect on the answer key:
 
 | # | Handbook (locator) | Current implementation (locator) | Decision status |
 |---|---|---|---|
-| I1 | N/A only when "legitimately not applicable, justified"; pending or out of scope ≠ N/A; non-implementation ≠ N/A (HB p.21, p.26) | Requirements the objective run did not touch → `not_applicable` + in_review + marker, written by code (`pre_assessment_service.py:683`, `PreAssessmentAutoNotApplicable`) | **Approved deviation D3** (Baseline). Still contradicts the handbook and Plan p.13. Re-decide for S8 (Q1). |
+| I1 | N/A only when "legitimately not applicable, justified"; pending or out of scope ≠ N/A; non-implementation ≠ N/A (HB p.21, p.26) | Requirements the objective run did not touch → `not_applicable` + in_review + marker, written by code (`pre_assessment_service.py:683`, `PreAssessmentAutoNotApplicable`) | **Kept (Q1, D3).** It still differs from the handbook and Plan p.13. Mitigations: applied only at the end of S10 to unrated rows, never at S8; the "auto, needs review" marker; excluded from progress and spider until reviewed. |
 | I2 | Rate "only after considering applicability, … evidence and test results" (HB p.25) | Pre-Assessment writes non_compliant / to be confirmed from objective quotes, before any evidence (`pre_assessment_service.py`) | D4 approves the direct write, not the order. Q1/Q3. |
 | I3 | Steps 24–25 come after the workbook, questions, DRL and the existing-control inventory (HB pp.21–24) | Discovery runs right after step 11 (`+page.svelte:2001`) | Move (S9). |
 | I4 | Findings need cause and severity (HB pp.28–30); gaps first (HB p.27) | Discovery `potential_finding` has criterion, condition, evidence and impact, but no cause and no severity | Move (S11); add cause and severity. |
-| I5 | Assessment criteria come from the approved methodology or standards (HB p.11 step 12; p.33 step 35) | Discovery thresholds are code defaults "from common practice", editable by the reviewer (`discovery.py:59-103`) | Q5. |
+| I5 | Assessment criteria come from the approved methodology or standards (HB p.11 step 12; p.33 step 35) | Discovery thresholds are code defaults "from common practice", editable by the reviewer (`discovery.py:59-103`) | **Decided (Q5):** editable defaults, confirmed for each assessment with who and when (§4 R4). |
 | I6 | Objective first; it "guides all later activities" (HB p.3). Three initial inputs: organization, framework + edition, objective (HB B1 p.51) | Flow A asks for organization, scope, framework and assessment type first, then drafts the objective | S1 + S2 (Q3). |
 | I7 | Risk ratings come from discussion with owners and evidence (HB p.17); impact from business owners (HB p.11) | `risk_rating.py` quotes must come from the objective text (Flow B) | S6: rationale from Flow A sources. |
-| I8 | Policies need full documents, versions and approval (HB pp.31–36) | `Policy` is a proxy of `AppliedControl`, with no body or version (`core/models.py:4944`). A8 is an outline | Q10. |
-| I9 | No fixed number of records (HB p.15; B9 p.55) | Fixed caps: `case_plan_service.py:49-56` (6 assets, 5 findings, 3 policies / reviews / effectiveness / residual, 45 total) | C3; Q12. |
+| I8 | Policies need full documents, versions and approval (HB pp.31–36) | `Policy` is a proxy of `AppliedControl`, with no body or version (`core/models.py:4944`). A8 is an outline | **Decided (Q10):** versioned `EvidenceRevision` files linked to the `Policy` (S12). |
+| I9 | No fixed number of records (HB p.15; B9 p.55) | Fixed caps: `case_plan_service.py:49-56` (6 assets, 5 findings, 3 policies / reviews / effectiveness / residual, 45 total) | **Decided (Q12):** caps removed; batches with a progress bar (§4 R5). |
 | I10 | "Do not generate false … compliance sign-off"; Compliant only with sufficient evidence (HB B5 p.53; p.26) | Pre-Assessment never writes Compliant (`pre_assessment_service.py` docstring); Discovery has no rating | Consistent; keep it as a rule for every stage. |
 | I11 | Step 16 is the existing-control inventory before rating current risk (HB p.16) | `risk_rating.py` never sets current | Consistent (the example in the brief was checked). |
 | I12 | The evidence period is part of the scope (HB p.5) | Discovery passes the **system date** to every date check (`discovery_views.py:89`, `timezone.localdate()`), and there is no scope evidence period. Example: on 2026-12-07, SecurePrint (DUMMY), assessed 2025-12-02, is 370 days old and wrongly fails a 365-day check. At the files' as-of date 2026-12-01 it is 364 days old. *(Revision 1 of this document wrongly said a fixed `REF` date was used.)* | §4 R3: recorded at S2 and used by every stage. |
@@ -814,28 +869,31 @@ Expected effect on the answer key:
 
 ---
 
-## 7. Open questions (human decision needed)
+## 7. Decisions and open questions
 
-1. **Q1, auto-N/A (D3):** keep it, or have the S8 workbook start every requirement as `not_assessed` with applicability "pending" until a human decides? The handbook (p.21) and the plan (p.13) are against auto-N/A.
-2. **Q2, case state:** persist the case server-side (reuse `Engagement` / `EngagementExecution`) so each stage's approval and save point survive? Or keep browser checkpoints until a later stage?
-3. **Q3, two flows:**
-   - (a) merge Flow B (objective-only pre-assessment and case drafts) into the handbook-ordered flow;
-   - (b) keep Flow B as a separate "objective-only quick draft";
-   - (c) hide it during the migration.
-4. **Q4, launch chain:** may the A1–A16 activities be re-ordered or fed with new inputs (A5/A6/A7/A8/A11/A12/A16)? Plan p.18 says do not renumber or edit the original prompts. D2 put the launch branch out of scope.
-   - **Proposed answer:** keep the A1–A16 numbering and the original prompts **unchanged**. Change only (1) **when** each activity runs, in handbook order (§4), and (2) **the data context** it receives: the stored outputs of the earlier stages instead of the objective text alone.
-   - This respects Plan p.18 and Appendix E p.33, and follows the handbook order.
-   - Examples: A5/A6 run in S5 with the S4 assets and evidence; A7 runs in S12 with the S6 and S11 results; A8 runs in S12; A11 runs in S11; A12 and A16 run in S13.
-5. **Q5, criteria source:** may code-default assumptions stay as editable defaults, or must every threshold come from an approved organizational criterion (step 12 / 35)? Who approves them for the dummy?
-6. **Q6, methodology approval:** record the ISO 5×5 choice (user, 2026-12-03) as the approved methodology, with an appetite and an acceptance authority? Which values for the dummy?
-7. **Q7, authorization (step 2):** which record holds the mandate: `ValidationFlow`, the Engagement approval, or a new minimal record? Must it block file reading and tests, or only saving?
-8. **Q8, interviews (step 23):** there is no native model. Store supplied notes as `Evidence` (with a type label) or `Comment`, or defer step 23?
-9. **Q9, "Insufficient evidence" and test records (steps 25–27):** the native `RequirementAssessment.result` has no "insufficient evidence" value, and there is no test or design/operating record. Map these to `not_assessed` + observation + label, or approve a minimal extension (additive migration)?
-10. **Q10, document bodies (steps 34–37):** where does the full policy, standard or procedure text live? Options: a versioned file in `EvidenceRevision`, a field on `Policy`, or a new model.
-11. **Q11, dummy enrichment (§5):** approve the record list and the 4 approver accounts, extending `seed_dummy_nawras` / `delete_dummy_nawras` (live DB write, after a dump), and the answer-key section.
-12. **Q12, fixed caps (C3):** remove them when A4–A16 move to data-driven inputs?
-13. **Q13, Discovery's current place:** until S9, keep Step 2 visible as a labelled "preview", or hide it?
-14. **Q14, finding severity (step 31):** which approved severity criteria (HB p.29 gives only a sample)?
-15. **Q15, approvers in the dummy:** decided in part. Four team-lead accounts "(DUMMY)" are created in S0 (§5.1). Still open: may they log in (an admin sets a password), or are they for attribution only (unusable password, the logged-in user records the approval on their behalf)?
-16. **Q16, stage size:** run S1–S14 one stage at a time, with STOP and review after each (as in the earlier work packages), or group S4–S7?
-17. **Q17, RA-01 approver (§5.1):** use the Finance Team lead account (proposed), or the IT Team lead? The IT Team lead is one of the `db_admin` users, so the acceptance would become a self-approval. That would add one expected observation to the answer key, beyond the 10 issues.
+### 7a. Decisions (human, 2026-12-07)
+
+| Q | Decision | Applied in |
+|---|---|---|
+| Q1 auto N/A | **Keep** auto "Not applicable" (approved deviation D3) with the "auto, needs review" marker. Rows stay excluded from progress and the spider until a human reviews them. Applied **only at the end of S10**, to requirements with no rating proposal. **Never** at workbook creation (S8) | §4 S8, S10; §6b I1 |
+| Q2 case state | Server-side, using `Engagement` / `EngagementExecution` | §4 S1 |
+| Q3 two flows | Flow B (objective-only) hidden behind a feature flag. Not deleted; its components are reused in their handbook positions | §4 R6, S1 |
+| Q4 launch chain | A1–A16 numbering and the original prompts unchanged. Only **when** each activity runs and **the data context** it receives change, in handbook order | §4 S5, S12, S13; §6a H1 |
+| Q5 criteria | The current discovery thresholds become editable defaults approved by the user. Each assessment records who confirmed them and when | §4 R4, S2 |
+| Q6 methodology | ISO 27005 5×5 is the approved methodology. Dummy appetite: Low and Medium acceptable with risk-owner approval; High requires treatment, acceptance only by executive management; Critical not acceptable | §4 S5, S7; §5d |
+| Q7 mandate | Native `ValidationFlow` (reasons in S1). It blocks reading **any** organization file or record, not only saving | §4 R1, S1 |
+| Q8 interviews | Stored as `Evidence` with a type label | §4 S9 |
+| Q9 insufficient evidence | `not_assessed` + observation + label. No migration | §4 S10 |
+| Q10 document bodies | Versioned files (`EvidenceRevision`) linked to the `Policy` record | §4 S12 |
+| Q11 dummy enrichment | §5 approved as revised in revision 2 (plus the risk levels added in revision 3) | §5; S0 |
+| Q12 caps | Fixed draft caps removed. All in-scope items processed in batches with a progress bar | §4 R5 |
+| Q13 Step 2 | Stays visible, labelled "Preview", until S9 | §4 R6, S1 |
+| Q14 severity | Approved severity criteria table based on the handbook sample (HB p.29). Risk level is one input only, never copied. AI proposes, a human confirms | §4 S11 |
+| Q15 approvers | The 4 "(DUMMY)" team-lead accounts (§5.1): attribution only, unusable password | §4 S0; §5.1 |
+| Q16 stage size | One stage at a time, with STOP and review after each | §4 |
+| Q17 RA-01 approver | The Finance Team lead (U-02). No self-approval | §5.1, §5d |
+
+### 7b. Still open
+
+1. **Q18, matrix levels vs appetite:** the matrix has five levels and the Q6 appetite names four. Applied mapping: "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical. Confirm.
+2. **Q19, executive management in the dummy:** there is no executive account. No High acceptance is seeded, so nothing needs one yet. Should a "(DUMMY)" executive account be added when S7 is tested?
