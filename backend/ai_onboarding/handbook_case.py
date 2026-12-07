@@ -431,8 +431,9 @@ def submit_mandate(user, case_id, *, fields: dict, approver_id, valid_until: dat
     with transaction.atomic():
         if flow is not None and flow.status == "change_requested" and flow.approver_id == approver.pk:
             flow.request_notes = text
+            flow.validation_deadline = valid_until
             flow.status = ValidationFlow.Status.SUBMITTED
-            flow.save(update_fields=["request_notes", "status", "updated_at"])
+            flow.save(update_fields=["request_notes", "validation_deadline", "status", "updated_at"])
             event_notes = "Resubmitted after a change request." + (f" {notes.strip()}" if notes.strip() else "")
         else:
             if flow is not None:
@@ -442,8 +443,10 @@ def submit_mandate(user, case_id, *, fields: dict, approver_id, valid_until: dat
                     FlowEvent.objects.create(validation_flow=flow, event_type=flow.status, event_actor=user,
                                              event_notes="Replaced by a new mandate request.", folder=flow.folder)
                 hb["previous_mandates"] = [*hb.get("previous_mandates", []), current]
+            # validation_deadline = the end of the mandate period (plan S1: `expired` comes from it).
             flow = ValidationFlow.objects.create(folder=domain, requester=user, approver=approver,
-                                                 status=ValidationFlow.Status.SUBMITTED, request_notes=text)
+                                                 status=ValidationFlow.Status.SUBMITTED, request_notes=text,
+                                                 validation_deadline=valid_until)
             event_notes = "Mandate request submitted from the SICO case." + (f" {notes.strip()}" if notes.strip() else "")
         FlowEvent.objects.create(validation_flow=flow, event_type=flow.status, event_actor=user,
                                  event_notes=event_notes, folder=flow.folder)
@@ -512,12 +515,16 @@ def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
 
 
 def refresh_expiry(flow, mandate: dict) -> None:
-    """An accepted mandate past its period becomes `expired` (native status + FlowEvent, no actor)."""
+    """An accepted mandate past its period (validation_deadline) becomes `expired` (native status + FlowEvent,
+    no actor)."""
     from core.models import FlowEvent
 
     until = mandate.get("valid_until") if mandate else None
-    if flow.status != "accepted" or not until or timezone.localdate() <= date.fromisoformat(until):
+    ends = [date.fromisoformat(until)] if until else []
+    ends += [flow.validation_deadline] if flow.validation_deadline else []
+    if flow.status != "accepted" or not ends or timezone.localdate() <= min(ends):
         return
+    until = min(ends).isoformat()
     with transaction.atomic():
         flow.status = "expired"
         flow.save(update_fields=["status", "updated_at"])
@@ -545,6 +552,8 @@ def mandate_state(case: Engagement) -> dict:
         return {"in_force": False, "status": flow.status, "reason": "The mandate's approver was changed."}
     if flow.requester_id is None or str(flow.requester_id) != mandate["requester_id"]:
         return {"in_force": False, "status": flow.status, "reason": "The mandate's requester was changed."}
+    if flow.validation_deadline is None or flow.validation_deadline.isoformat() != mandate["valid_until"]:
+        return {"in_force": False, "status": flow.status, "reason": "The mandate period (validation deadline) was changed."}
     if flow.approver_id == flow.requester_id:
         return {"in_force": False, "status": flow.status, "reason": "A mandate approved by its requester is void."}
     if sha256(flow.request_notes or "") != mandate["sha256"]:

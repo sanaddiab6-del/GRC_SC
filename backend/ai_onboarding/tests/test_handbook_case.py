@@ -151,6 +151,7 @@ class HandbookCaseTests(TestCase):
         self.assertEqual(flow.status, "expired")
         expired = flow.events.get(event_type="expired")
         self.assertIsNone(expired.event_actor)
+        self.assertEqual(flow.validation_deadline, later - timedelta(days=1))  # the period end, native field
         case.refresh_from_db()
         self.assertEqual(len(case.plan["handbook"]["previous_mandates"]), 2)
 
@@ -194,6 +195,17 @@ class HandbookCaseTests(TestCase):
         self.assert_allowed()
         ValidationFlow.objects.filter(pk=flow_id).update(request_notes="Full access to everything.")
         self.assert_refused()
+
+    def test_an_extended_validation_deadline_does_not_extend_the_mandate(self):
+        from core.models import ValidationFlow
+
+        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
+        flow_id = self.accept(case)
+        self.assert_allowed()
+        flow = ValidationFlow.objects.get(pk=flow_id)
+        ValidationFlow.objects.filter(pk=flow_id).update(validation_deadline=flow.validation_deadline + timedelta(days=300))
+        self.assert_refused()
+        self.assertIn("validation deadline", hc.mandate_state(case)["reason"])
 
     def test_change_request_then_resubmission_keeps_one_native_flow_with_its_history(self):
         from core.models import ValidationFlow
