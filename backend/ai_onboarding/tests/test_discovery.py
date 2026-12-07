@@ -16,6 +16,7 @@ from ai_onboarding import discovery as dv
 from ai_onboarding import discovery_checks as dc
 from ai_onboarding.discovery_views import DiscoverView
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
+from ai_onboarding.tests.handbook_fixtures import grant_mandate
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
 from ai_onboarding.tests.test_risk_rating import iso_matrix
 
@@ -72,7 +73,7 @@ class DiscoveryTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         from core.models import Perimeter
-        from iam.models import Folder
+        from iam.models import Folder, User
 
         cls.c = _Context.build()
         iso_matrix()  # the seed needs the loaded ISO 27005 matrix (prior risk register)
@@ -80,6 +81,8 @@ class DiscoveryTests(TestCase):
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
         cls.it = Perimeter.objects.get(folder=cls.domain, name="IT (DUMMY)")
         cls.framework = load_iso27001()
+        # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
+        grant_mandate(cls.c.admin, cls.domain, cls.framework, User.objects.get(email=ds.SPONSOR[3]))
 
     @classmethod
     def tearDownClass(cls):

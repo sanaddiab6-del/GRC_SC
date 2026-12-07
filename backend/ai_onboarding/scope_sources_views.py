@@ -1,8 +1,9 @@
 """Read-only "Scope & sources" endpoint for the case page (no model call, no write).
 
-action "organizations": readable domains and their departments (perimeters);
+action "organizations": readable domains; their departments only under a mandate in force (rule R1);
 action "resolve":       records in scope (assets, suppliers, teams, files) with each file's read status;
 action "preview":       the first source units of one file in scope, with their locators.
+resolve and preview are refused (403) until the case mandate is accepted (rule R1, handbook step 2).
 File content is untrusted data: returned as plain strings, never interpreted.
 """
 from __future__ import annotations
@@ -12,6 +13,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import scope_sources as ss
+from .handbook_case import domains_in_force, mandate_gate
+
+
+def mandated_organizations(user) -> list[dict]:
+    """Readable organizations; departments only where the user's case has a mandate in force (R1)."""
+    from iam.models import Folder
+
+    ids = [str(pk) for pk in Folder.objects.filter(content_type=Folder.ContentType.DOMAIN).values_list("pk", flat=True)]
+    return ss.organizations(user, departments_for=domains_in_force(user, ids))
 
 
 class ScopeSourcesInput(serializers.Serializer):
@@ -46,7 +56,10 @@ class ScopeSourcesView(APIView):
         form.is_valid(raise_exception=True)
         values = form.validated_data
         if values["action"] == "organizations":
-            return Response({"organizations": ss.organizations(request.user)})
+            return Response({"organizations": mandated_organizations(request.user)})
+        refused = mandate_gate(request.user, values["domain_id"])  # rule R1, before any read
+        if refused is not None:
+            return refused
         try:
             scope = ss.resolve_scope(request.user, str(values["domain_id"]),
                                      str(values["perimeter_id"]) if values.get("perimeter_id") else None)

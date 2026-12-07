@@ -54,19 +54,25 @@ def _readable_ids(user, model) -> set[str]:
     return set(map(str, RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), user, model)[0]))
 
 
-def organizations(user) -> list[dict]:
-    """Readable domains with their readable department perimeters."""
+def organizations(user, departments_for=None) -> list[dict]:
+    """Readable domains with their readable department perimeters. With departments_for (a set of domain
+    ids), departments are read only for those domains (rule R1: the others have no mandate in force)."""
     from core.models import Perimeter
     from iam.models import Folder
 
-    folders, perimeters = _readable_ids(user, Folder), _readable_ids(user, Perimeter)
+    folders, perimeters = _readable_ids(user, Folder), None
     rows = []
     for domain in Folder.objects.filter(content_type=Folder.ContentType.DOMAIN).order_by("name"):
         if str(domain.pk) not in folders:
             continue
+        allowed = departments_for is None or str(domain.pk) in departments_for
+        if allowed and perimeters is None:
+            perimeters = _readable_ids(user, Perimeter)
         depts = [{"id": str(p.pk), "name": p.name, "department": department_name(p.name)}
-                 for p in Perimeter.objects.filter(folder=domain).order_by("name") if str(p.pk) in perimeters]
-        rows.append({"id": str(domain.pk), "name": domain.name, "departments": depts})
+                 for p in Perimeter.objects.filter(folder=domain).order_by("name")
+                 if str(p.pk) in perimeters] if allowed else []
+        rows.append({"id": str(domain.pk), "name": domain.name, "departments": depts,
+                     **({} if departments_for is None else {"mandate_in_force": allowed})})
     return rows
 
 

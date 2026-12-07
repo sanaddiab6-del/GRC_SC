@@ -10,7 +10,12 @@ from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT / "fixtures" / "dummy_nawras" / "files"
-MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py")
+MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py",
+           # S1: the case, objective and mandate, and the endpoints that now call the R1 gate
+           "handbook_case.py", "handbook_case_views.py", "scope_sources_views.py", "understand_views.py")
+# Modules that read file contents: no fixture column name may appear as a literal. The S1 modules read no
+# file; their literals are platform field names (status, title, notes ...), checked for company names only.
+FILE_READING = ("discovery_checks.py", "discovery.py", "discovery_views.py")
 READERS = {".csv": ss.read_csv, ".xlsx": ss.read_xlsx, ".docx": ss.read_docx}
 
 
@@ -32,7 +37,8 @@ class DiscoveryIsGenericTests(SimpleTestCase):
         self.assertIn("restore_test", columns)  # the collection works
         self.assertGreater(len(columns), 40)
         files = {f[0] for f in ds.FILES} | {f[1] for f in ds.FILES} | {Path(f[0]).stem for f in ds.FILES}
-        words = {"nawras", "dummy", ds.DOMAIN.casefold()}
+        words = {"nawras", "dummy", ds.DOMAIN.casefold(), ds.APPROVER_EMAIL_DOMAIN}
+        words |= {part for person in (*ds.APPROVERS, ds.SPONSOR) for part in (person[1], person[2].split(" (")[0])}
         present = [m for m in MODULES if (ROOT / m).exists()]
         self.assertIn("discovery_checks.py", present)
         for module in present:
@@ -40,6 +46,8 @@ class DiscoveryIsGenericTests(SimpleTestCase):
             folded = source.casefold()
             for name in files | words:
                 self.assertNotIn(name.casefold(), folded, f"{module} names {name!r}")
+            if module not in FILE_READING:
+                continue
             literals = set(re.findall(r"\"([^\"\n]*)\"|'([^'\n]*)'", source))
             literals = {a or b for a, b in literals}
             found = sorted(columns & literals)

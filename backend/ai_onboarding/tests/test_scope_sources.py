@@ -14,6 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding import scope_sources as ss
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
+from ai_onboarding.tests.handbook_fixtures import grant_mandate
 from ai_onboarding.scope_sources_views import ScopeSourcesView
 from ai_onboarding.tests.test_native_capability_check import _Context
 from ai_onboarding.tests.test_risk_rating import iso_matrix
@@ -31,12 +32,14 @@ EXPECTED_ROWS = {  # data rows (header excluded) or pages, as in the files
 class ScopeSourcesTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        from iam.models import Folder
+        from iam.models import Folder, User
 
         cls.c = _Context.build()
         iso_matrix()  # the seed needs the loaded ISO 27005 matrix (prior risk register)
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
+        # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
+        grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
 
     @classmethod
     def tearDownClass(cls):
@@ -214,7 +217,7 @@ class ScopeSourcesTests(TestCase):
         names = [o["name"] for o in self.post(user=stranger, action="organizations").data["organizations"]]
         self.assertNotIn(ds.DOMAIN, names)
         refused = self.post(user=stranger, action="resolve", domain_id=str(self.domain.pk))
-        self.assertEqual(refused.status_code, 404)
+        self.assertEqual(refused.status_code, 403)  # no case and no mandate: refused before any read (R1)
         admin_orgs = {o["name"]: o for o in self.post(action="organizations").data["organizations"]}
         self.assertEqual(sorted(d["department"] for d in admin_orgs[ds.DOMAIN]["departments"]),
                          ["Customer Service", "Finance", "HR", "IT"])

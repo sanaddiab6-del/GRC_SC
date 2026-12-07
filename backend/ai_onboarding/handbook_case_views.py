@@ -1,0 +1,140 @@
+"""Handbook steps 1-2 endpoint: the case, its objective and its mandate (see handbook_case.py).
+
+action "get":               the user's current case (or none), the Step 1 choices and the mandates this user
+                            must decide. Organization NAMES only: no organization record or file is read.
+action "start":             a new case from the three initial inputs.
+action "draft_objective":   AI draft of the objective and expected outputs from the typed inputs only.
+action "approve_objective": a person approves the objective (as drafted or edited).
+action "draft_mandate":     AI draft of the mandate request text (never an approval).
+action "submit_mandate":    the native ValidationFlow request (requester = user, approver = sponsor).
+action "decide":            the approver accepts / rejects / requests changes / revokes; the requester may drop.
+"""
+from __future__ import annotations
+
+from jsonschema import ValidationError as JsonSchemaError
+from rest_framework import permissions, serializers, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from . import handbook_case as hc
+from . import org_understanding as ou
+from .llm_errors import AiProviderError
+
+TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
+ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide"]
+
+
+class HandbookCaseInput(serializers.Serializer):
+    action = serializers.ChoiceField(choices=ACTIONS)
+    case_id = serializers.UUIDField(required=False, allow_null=True)
+    flow_id = serializers.UUIDField(required=False, allow_null=True)
+    domain_id = serializers.UUIDField(required=False, allow_null=True)
+    framework_id = serializers.UUIDField(required=False, allow_null=True)
+    assessment_type = serializers.ChoiceField(choices=[*TYPE_LABELS, "custom"], required=False,
+                                              default="compliance_gap")
+    custom_type = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+    objective_text = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+    text = serializers.CharField(required=False, allow_blank=True, max_length=2000, default="")
+    expected_outputs = serializers.ListField(child=serializers.CharField(max_length=200, allow_blank=True),
+                                             required=False, max_length=12, default=list)
+    approver_id = serializers.UUIDField(required=False, allow_null=True)
+    sponsor_role = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+    fields = serializers.DictField(child=serializers.CharField(allow_blank=True, max_length=800), required=False,
+                                   default=dict)
+    valid_until = serializers.DateField(required=False, allow_null=True)
+    decision = serializers.ChoiceField(choices=["accept", "reject", "request_change", "revoke", "drop"],
+                                       required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+
+    def validate(self, attrs):
+        action = attrs["action"]
+        need = {"start": ["domain_id", "framework_id"], "draft_objective": ["case_id"],
+                "approve_objective": ["case_id"], "draft_mandate": ["case_id"],
+                "submit_mandate": ["case_id", "approver_id", "valid_until"], "decide": ["flow_id", "decision"]}
+        missing = [name for name in need.get(action, []) if not attrs.get(name)]
+        if missing:
+            raise serializers.ValidationError({name: "This field is required." for name in missing})
+        if action == "start" and attrs["assessment_type"] == "custom" and len(attrs["custom_type"].strip()) < 3:
+            raise serializers.ValidationError({"custom_type": "Write the assessment type."})
+        return attrs
+
+
+def readable_editions(user) -> list[dict]:
+    from core.models import Framework
+    from iam.models import Folder, RoleAssignment
+
+    ids = set(map(str, RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), user, Framework)[0]))
+    return [{**hc.framework_edition(f), "edition": hc.edition_text(hc.framework_edition(f))}
+            for f in Framework.objects.select_related("library").order_by("name") if str(f.pk) in ids]
+
+
+def readable_organizations(user) -> list[dict]:
+    """Domain names only (needed to choose one); departments are organization records (read after R1)."""
+    from iam.models import Folder, RoleAssignment
+
+    ids = set(map(str, RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), user, Folder)[0]))
+    return [{"id": str(d.pk), "name": d.name}
+            for d in Folder.objects.filter(content_type=Folder.ContentType.DOMAIN).order_by("name") if str(d.pk) in ids]
+
+
+class HandbookCaseView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    http_method_names = ["post", "options"]
+
+    def post(self, request, format=None):
+        form = HandbookCaseInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        values = form.validated_data
+        user, action = request.user, values["action"]
+        try:
+            if action == "get":
+                case = (hc._owned_case(user, values["case_id"]) if values.get("case_id") else hc.current_case(user))
+                return Response({
+                    "case": hc.case_view(user, case) if case else None,
+                    "flow_b_enabled": hc.flow_b_enabled(),
+                    "organizations": readable_organizations(user),
+                    "frameworks": readable_editions(user),
+                    "assessment_types": [{"id": k, "name": v} for k, v in ou.ASSESSMENT_TYPES]
+                    + [{"id": "custom", "name": "Write your own…"}],
+                    "approvers": hc.approver_choices(user),
+                    "mandate_fields": [{"name": n, "label": l, "help": h} for n, l, h in hc.MANDATE_FIELDS],
+                    "approvals": hc.approvals_for(user),
+                    "organization_records_read": False})
+            if action == "start":
+                label = (values["custom_type"].strip() if values["assessment_type"] == "custom"
+                         else TYPE_LABELS[values["assessment_type"]])
+                case = hc.start_case(user, domain_id=values["domain_id"], framework_id=values["framework_id"],
+                                     assessment_type=values["assessment_type"], assessment_type_label=label,
+                                     objective_text=values["objective_text"])
+                return Response({"case": hc.case_view(user, case)}, status=status.HTTP_201_CREATED)
+            if action == "approve_objective":
+                hc.approve_objective(user, values["case_id"], text=values["text"],
+                                     expected_outputs=values["expected_outputs"])
+                return Response({"case": hc.case_view(user, hc._owned_case(user, values["case_id"]))})
+            if action == "submit_mandate":
+                hc.submit_mandate(user, values["case_id"], fields=values["fields"], approver_id=values["approver_id"],
+                                  valid_until=values["valid_until"], notes=values["notes"])
+                return Response({"case": hc.case_view(user, hc._owned_case(user, values["case_id"]))})
+            if action == "decide":
+                mandate = hc.decide_mandate(user, values["flow_id"], decision=values["decision"],
+                                            notes=values["notes"])
+                return Response({"mandate": mandate, "approvals": hc.approvals_for(user)})
+            from .pre_assessment_views import provider_selection
+
+            if action == "draft_objective":
+                draft = hc.draft_objective(user, values["case_id"], provider_selection())
+            else:
+                draft = hc.draft_mandate(user, values["case_id"], provider_selection(),
+                                         approver_id=values.get("approver_id"), sponsor_role=values["sponsor_role"])
+            return Response({"draft": draft, "case": hc.case_view(user, hc._owned_case(user, values["case_id"])),
+                             "organization_records_read": False})
+        except hc.CaseError as exc:
+            return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
+        except (AiProviderError, TimeoutError) as exc:
+            return Response({"detail": "The AI model did not answer; try again or write the text yourself.",
+                             "failure_reason": getattr(exc, "error_code", "provider_timeout") or "provider_failure"},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except JsonSchemaError:
+            return Response({"detail": "The AI answer did not match the draft format; try again or write the text "
+                                       "yourself.", "failure_reason": "invalid_schema"},
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY)

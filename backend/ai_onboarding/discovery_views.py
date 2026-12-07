@@ -5,6 +5,7 @@ action "files":       the in-scope files with their profile size;
 action "plan":        check plans for one file = one model call, validated by code;
 action "run":         the code runs the (re-validated) plans with the reviewer's assumptions and
                       returns the checks and the finding / observation drafts. No model call.
+Every action but "assumptions" is refused (403) until the case mandate is accepted (rule R1).
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from rest_framework.views import APIView
 
 from . import discovery as dv
 from . import scope_sources as ss
+from .handbook_case import mandate_gate
 from .llm_errors import AiProviderError
 
 
@@ -59,6 +61,9 @@ class DiscoverView(APIView):
         assumptions = dv.resolve_assumptions(values["assumptions"])
         if values["action"] == "assumptions":
             return Response({"assumptions": list(assumptions.values()), "business_records_written": False})
+        refused = mandate_gate(request.user, values["domain_id"])  # rule R1, before any read or model call
+        if refused is not None:
+            return refused
         from .pre_assessment_views import provider_selection, readable_framework
 
         framework = readable_framework(request.user, values["framework_id"])

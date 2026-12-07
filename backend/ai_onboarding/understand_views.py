@@ -1,6 +1,7 @@
 """Step 1 endpoint: "Understand the organization" (drafts only; no write).
 
-action "inputs":  readable organizations with their departments, loaded frameworks, assessment types;
+action "inputs":  readable organizations (departments only under a mandate in force), frameworks, types;
+Every other action is refused (403) until the case mandate is accepted (rule R1, handbook step 2).
 action "context": the deterministic context the model would receive (size and contents);
 action "draft":   one draft (objective / profile / scope / asset) = at most one model call.
 """
@@ -17,7 +18,9 @@ from rest_framework.views import APIView
 
 from . import org_understanding as ou
 from . import scope_sources as ss
+from .handbook_case import mandate_gate
 from .llm_errors import AiProviderError
+from .scope_sources_views import mandated_organizations
 
 TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 
@@ -70,10 +73,13 @@ class UnderstandView(APIView):
         form.is_valid(raise_exception=True)
         values = form.validated_data
         if values["action"] == "inputs":
-            return Response({"organizations": ss.organizations(request.user),
+            return Response({"organizations": mandated_organizations(request.user),
                              "frameworks": readable_frameworks(request.user),
                              "assessment_types": [{"id": k, "name": v} for k, v in ou.ASSESSMENT_TYPES]
                              + [{"id": "custom", "name": "Write your own…"}]})
+        refused = mandate_gate(request.user, values["domain_id"])  # rule R1, before any read or model call
+        if refused is not None:
+            return refused
         from .pre_assessment_views import readable_framework
 
         framework = readable_framework(request.user, values["framework_id"])
@@ -96,7 +102,7 @@ class UnderstandView(APIView):
         if values["action"] == "context":
             return Response({"context": ctx.view, "context_chars": size, "approx_tokens": size // 4,
                              "departments": [{"id": d["id"], "department": d["department"]} for d in next(
-                                 (o["departments"] for o in ss.organizations(request.user)
+                                 (o["departments"] for o in mandated_organizations(request.user)
                                   if o["id"] == str(values["domain_id"])), [])] if not values.get("perimeter_id") else [],
                              "assets": [{"cite": a["cite"], "name": a["name"]} for a in ctx.assets],
                              "citable_sources": len(ctx.citable), "business_records_written": False})

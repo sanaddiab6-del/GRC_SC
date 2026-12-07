@@ -367,3 +367,9 @@ urlpatterns += [
     # Not workforce/discover/: that older route (sico-ai page, above) is matched first.
     path('workforce/discover-issues/', DiscoverView.as_view(), name='sico-discover'),
 ]
+
+# Handbook steps 1-2: the server-side case, its objective and its mandate (native ValidationFlow).
+from .handbook_case_views import HandbookCaseView
+urlpatterns += [
+    path('workforce/handbook-case/', HandbookCaseView.as_view(), name='sico-handbook-case'),
+]

@@ -13,6 +13,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding import org_understanding as ou
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
+from ai_onboarding.tests.handbook_fixtures import grant_mandate
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
 from ai_onboarding.tests.test_risk_rating import iso_matrix
 from ai_onboarding.understand_views import UnderstandView
@@ -38,12 +39,14 @@ def selection(output):
 class UnderstandTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        from iam.models import Folder
+        from iam.models import Folder, User
 
         cls.c = _Context.build()
         iso_matrix()  # the seed needs the loaded ISO 27005 matrix (prior risk register)
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
+        # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
+        grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
 
     @classmethod
     def tearDownClass(cls):
