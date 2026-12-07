@@ -190,7 +190,7 @@ def main() -> None:
                       author="Nawras Pay (DUMMY)").build(story)
     key.append("| 4 | Policy outdated and never approved: last review 2021-03-14 (next review 2022-03-14 passed), "
                "`Approved by` and `Approval date` empty; section 7 says yearly review | information_security_policy.pdf "
-               "(page 1, line 6: "Last review 2021-03-14", lines 8-9: "Approved by" / "Approval date" with no value; line 28: yearly review (as read by the platform reader, pypdf 7.2)); "
+               '(page 1, line 6: "Last review 2021-03-14", lines 8-9: "Approved by" / "Approval date" with no value; line 28: yearly review (as read by the platform reader, pypdf 7.2)); '
                "document_register.docx (table 1, row 2: Published, no approver) | ISO 27001:2022 A.5.1 Policies for information security, clause 5.2 | IT |")
 
     # 5. Supplier register (xlsx): call center without security clauses and NDA.
