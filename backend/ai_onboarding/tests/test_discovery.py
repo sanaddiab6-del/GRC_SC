@@ -17,6 +17,7 @@ from ai_onboarding import discovery_checks as dc
 from ai_onboarding.discovery_views import DiscoverView
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
+from ai_onboarding.tests.test_risk_rating import iso_matrix
 
 MEDIA = tempfile.mkdtemp(prefix="discover-media-")
 REF = date(2026, 12, 6)
@@ -74,6 +75,7 @@ class DiscoveryTests(TestCase):
         from iam.models import Folder
 
         cls.c = _Context.build()
+        iso_matrix()  # the seed needs the loaded ISO 27005 matrix (prior risk register)
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
         cls.it = Perimeter.objects.get(folder=cls.domain, name="IT (DUMMY)")

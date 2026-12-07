@@ -16,6 +16,7 @@ from ai_onboarding import scope_sources as ss
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 from ai_onboarding.scope_sources_views import ScopeSourcesView
 from ai_onboarding.tests.test_native_capability_check import _Context
+from ai_onboarding.tests.test_risk_rating import iso_matrix
 
 MEDIA = tempfile.mkdtemp(prefix="dummy-nawras-media-")
 EXPECTED_ROWS = {  # data rows (header excluded) or pages, as in the files
@@ -33,6 +34,7 @@ class ScopeSourcesTests(TestCase):
         from iam.models import Folder
 
         cls.c = _Context.build()
+        iso_matrix()  # the seed needs the loaded ISO 27005 matrix (prior risk register)
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
 

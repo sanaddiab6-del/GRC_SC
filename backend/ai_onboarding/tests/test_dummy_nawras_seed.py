@@ -1,12 +1,19 @@
 """seed_dummy_nawras / delete_dummy_nawras on the PostgreSQL test database (files in a temp dir)."""
 import io
+import os
 import tempfile
 
+from django.core import mail
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
+from ai_onboarding.tests.test_risk_rating import iso_matrix
+
+BASE = ("Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, Evidence (with file) 13")
+CLAIMS = ("User (approver) 4, Team leader 4, AppliedControl 13, Policy 3, AppliedControl (procedure) 5, "
+          "Vulnerability 5, RiskAssessment 1, RiskScenario 8, RiskAcceptance 1")
 
 
 class DummyNawrasSeedTests(TestCase):
@@ -19,29 +26,54 @@ class DummyNawrasSeedTests(TestCase):
         call_command(name, *args, stdout=out)
         return out.getvalue()
 
-    def test_seed_is_idempotent_and_delete_removes_only_the_dummy_domain(self):
-        from core.models import Asset, Evidence, EvidenceRevision, FilteringLabel, Perimeter, Team
-        from iam.models import Folder, RoleAssignment, UserGroup
+    def test_seed_refuses_without_the_iso_matrix_and_writes_nothing(self):
+        from iam.models import Folder, User
+
+        users = User.objects.count()
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            for args in (("--dry-run",), ()):
+                with self.assertRaises(SystemExit) as refused:
+                    self.run_cmd("seed_dummy_nawras", *args)
+                self.assertIn(ds.RISK_MATRIX_URN, str(refused.exception))
+            self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
+            self.assertEqual(User.objects.count(), users)
+            self.assertEqual([f for _, _, fs in os.walk(media) for f in fs], [])
+
+    def test_seed_is_idempotent_and_delete_removes_only_the_dummy_records(self):
+        from core.models import (Actor, AppliedControl, Asset, Evidence, EvidenceRevision, FilteringLabel, Perimeter,
+                                 Policy, RiskAcceptance, RiskAssessment, RiskScenario, Team, Vulnerability)
+        from iam.models import Folder, RoleAssignment, User, UserGroup
         from tprm.models import Entity
 
+        matrix = iso_matrix()
         with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
             before = grc_state()
-            outside = (RoleAssignment.objects.count(), UserGroup.objects.count(), Folder.objects.count())
+            outside = (RoleAssignment.objects.count(), UserGroup.objects.count(), Folder.objects.count(),
+                       User.objects.count(), Actor.objects.count())
             dry = self.run_cmd("seed_dummy_nawras", "--dry-run")
-            self.assertIn("Would create: Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, "
-                          "Evidence (with file) 13, Extra department label 1", dry)
+            self.assertIn(f"Would create: {BASE}, Extra department label 1, {CLAIMS}", dry)
+            listed = [line for line in dry.splitlines() if line.startswith("  + ")]
+            self.assertEqual(len(listed), 4 + 4 + 13 + 8 + 5 + 1 + 8 + 1)  # every new claim record, by name
+            for _id, first, last, email, _dept in ds.APPROVERS:
+                self.assertIn(f"  + User (approver): {first} {last} <{email}>", dry)
+            self.assertIn("  + AppliedControl (procedure): P-04 Incident response procedure (DUMMY) [in_progress]", dry)
             self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
+            self.assertEqual(User.objects.count(), outside[3])
+
             self.run_cmd("seed_dummy_nawras")
             again = self.run_cmd("seed_dummy_nawras")
-            # Second run: nothing new, everything already present (idempotent).
-            self.assertEqual(again.splitlines()[0].strip(), "Created:")
-            self.assertIn("Already present: Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, "
-                          "Evidence (with file) 13", again)
+            self.assertEqual(again.splitlines()[0].strip(), "Created:")  # second run: nothing new
+            self.assertIn(f"Already present: {BASE}, {CLAIMS}", again)
+            self.assertEqual(len(mail.outbox), 0)  # approver accounts: no welcome mail
+
             domain = Folder.objects.get(name=ds.DOMAIN)
             counts = {m.__name__: m.objects.filter(folder=domain).count()
-                      for m in (Perimeter, FilteringLabel, Team, Entity, Asset, Evidence, EvidenceRevision)}
+                      for m in (Perimeter, FilteringLabel, Team, Entity, Asset, Evidence, EvidenceRevision,
+                                AppliedControl, Vulnerability, RiskAssessment, RiskScenario, RiskAcceptance)}
             self.assertEqual(counts, {"Perimeter": 4, "FilteringLabel": 4, "Team": 4, "Entity": 3, "Asset": 20,
-                                      "Evidence": 13, "EvidenceRevision": 13})
+                                      "Evidence": 13, "EvidenceRevision": 13, "AppliedControl": 21,
+                                      "Vulnerability": 5, "RiskAssessment": 1, "RiskScenario": 8,
+                                      "RiskAcceptance": 1})
             assets = Asset.objects.filter(folder=domain)
             self.assertEqual(sum(1 for a in assets if not a.owner.exists()), 5)
             self.assertTrue(all("DUMMY" in a.name for a in assets))
@@ -49,12 +81,67 @@ class DummyNawrasSeedTests(TestCase):
                 expected = 2 if evidence.name.startswith("Supplier register") else 1  # + Customer Service
                 self.assertEqual(evidence.filtering_labels.count(), expected)
                 self.assertTrue(evidence.last_revision.attachment)
+
+            # Approver accounts: DUMMY names, unusable password, team leaders; created before RA-01.
+            users = {u.email: u for u in User.objects.filter(email__in=[a[3] for a in ds.APPROVERS])}
+            self.assertEqual(len(users), 4)
+            for _id, _first, last, email, dept in ds.APPROVERS:
+                user = users[email]
+                self.assertIn("(DUMMY)", user.last_name)
+                self.assertFalse(user.has_usable_password())
+                self.assertEqual(Team.objects.get(folder=domain, name=ds.TEAMS[dept][0]).leader, user)
+            acceptance = RiskAcceptance.objects.get(folder=domain)
+            self.assertEqual(acceptance.approver.email, ds.APPROVERS[1][3])  # U-02, Finance Team lead
+            self.assertLess(acceptance.approver.date_joined, acceptance.created_at)
+            self.assertEqual((acceptance.state, str(acceptance.expiry_date)), ("accepted", "2027-02-10"))
+            self.assertEqual([s.ref_id for s in acceptance.risk_scenarios.all()], ["R-07"])
+
+            # One AppliedControl row per practice; incident response is P-04 only.
+            controls = AppliedControl.objects.filter(folder=domain)
+            self.assertEqual(len({c.ref_id for c in controls}), controls.count())
+            self.assertEqual(len({c.name.casefold() for c in controls}), controls.count())
+            self.assertEqual([c.ref_id for c in controls if "incident" in c.name.casefold()], ["P-04"])
+            self.assertEqual(controls.get(ref_id="P-04").status, "in_progress")
+            self.assertEqual(controls.get(ref_id="C-13").status, "to_do")
+            self.assertEqual(sorted(p.ref_id for p in Policy.objects.filter(folder=domain)), ["P-01", "P-06", "P-08"])
+
+            # Prior register on the ISO matrix; levels as the plan states; no High/Critical accepted.
+            register = RiskAssessment.objects.get(folder=domain)
+            self.assertEqual(register.risk_matrix, matrix)
+            grid = matrix.json_definition["grid"]
+            levels = {s.ref_id: s.current_level for s in RiskScenario.objects.filter(risk_assessment=register)}
+            self.assertEqual(levels, {"R-01": 1, "R-02": 1, "R-03": 3, "R-05": 1, "R-06": 1, "R-07": 2,
+                                      "R-08": 1, "R-09": 2})
+            for scenario in RiskScenario.objects.filter(risk_assessment=register, treatment="accept"):
+                self.assertLessEqual(grid[scenario.current_proba][scenario.current_impact], 2)  # Low/Medium only
+            r06 = RiskScenario.objects.get(risk_assessment=register, ref_id="R-06")
+            self.assertEqual([c.ref_id for c in r06.existing_applied_controls.all()], ["C-01"])
+            self.assertEqual([c.ref_id for c in r06.applied_controls.all()], ["C-13"])
+
             self.assertEqual((RoleAssignment.objects.count(), UserGroup.objects.count()), outside[:2])
-            self.assertIn("DRY RUN", self.run_cmd("delete_dummy_nawras", "--dry-run"))
+            dry_delete = self.run_cmd("delete_dummy_nawras", "--dry-run")
+            self.assertIn("DRY RUN", dry_delete)
+            self.assertIn("AppliedControl 21, Vulnerability 5, RiskAssessment 1, RiskScenario 8, RiskAcceptance 1",
+                          dry_delete)
+            self.assertIn("Approver accounts: " + ", ".join(sorted(users)), dry_delete)
             self.assertTrue(Folder.objects.filter(pk=domain.pk).exists())
+            self.assertEqual(User.objects.count(), outside[3] + 4)
             self.run_cmd("delete_dummy_nawras")
             self.assertFalse(Folder.objects.filter(pk=domain.pk).exists())
             self.assertEqual(grc_state(), before)
-            self.assertEqual(Folder.objects.count(), outside[2])
-            import os
+            self.assertEqual((Folder.objects.count(), User.objects.count(), Actor.objects.count()), outside[2:])
+            self.assertFalse(User.objects.filter(email__in=list(users)).exists())
             self.assertEqual([f for _, _, fs in os.walk(media) for f in fs], [])
+
+    def test_seed_refuses_to_take_over_a_real_account_with_the_same_email(self):
+        from iam.models import Folder, User
+
+        iso_matrix()
+        User.objects.create_user(email=ds.APPROVERS[0][3], first_name="Real", last_name="Person")
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            with self.assertRaises(SystemExit) as refused:
+                self.run_cmd("seed_dummy_nawras")
+            self.assertIn("not a DUMMY account", str(refused.exception))
+            self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
+            with self.assertRaises(SystemExit):
+                self.run_cmd("delete_dummy_nawras", "--dry-run")
