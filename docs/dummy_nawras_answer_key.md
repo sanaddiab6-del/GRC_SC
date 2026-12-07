@@ -53,6 +53,14 @@ The register claims are what the company says about itself, added by `seed_dummy
 
 U-02 approves RA-01, which is not a self-approval: U-01 is `rhaddad`, one of the `db_admin` users (#2).
 
+**Executive sponsor account** (S1, handbook step 2; same safety rules, leads no team, no group):
+
+| ID | Name | Email | Role |
+|---|---|---|---|
+| U-05 | Nadia Azzam (DUMMY) | nadia.azzam@nawras-pay-dummy.invalid | Executive sponsor |
+
+U-05 approves the assessment mandate (native validation flow) only. It makes no register claim and adds no issue. The name appears in no fixture file.
+
 ### Existing controls (AppliedControl)
 
 | ID | Claim (status) | Expected verdict | Expected outcome | Issue |

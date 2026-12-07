@@ -733,6 +733,8 @@ These are users for the team-lead roles. They are needed before any record that 
 
 S0 also checks by code that none of the four names appears as a leaver in `hr_leavers_2026.xlsx`.
 
+**U-05, executive sponsor (added in S1).** `Nadia / Azzam (DUMMY)`, `nadia.azzam@nawras-pay-dummy.invalid`. Same rules as U-01..U-04 (`.invalid`, `mailing=False`, unusable password, no group); leads no team. It is the approver of the S1 mandate. It is in the seed and delete `--dry-run`, `--claims-only` and the fingerprint test. A temporary demo password is set by hand only (never stored in the repo or settings) and removed after the demo.
+
 **RA-01 approver (Q17, decided).** The approver is **U-02, the Finance Team lead**. U-02 is also set as the risk owner of R-07. The IT Team lead (U-01) would be the natural owner of an IT risk, but `rhaddad` is one of the three `db_admin` users in `prod_db_access_log.csv` (#2). An acceptance approved by one of those users would be a self-approval, which is a new issue outside the answer key.
 
 ### 5.2 One row per practice
@@ -901,6 +903,14 @@ Expected effect on the answer key:
 | Q18 matrix levels vs appetite | **Confirmed.** "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical | §4 S5, S7; §5d |
 | Q19 executive account | **Deferred.** No "(DUMMY)" executive account for now. A test-DB test that refuses a High risk acceptance without executive approval is **mandatory in S7** | §4 S7 |
 
-### 7c. Still open
+### 7c. Implementation notes and open points after S1 (2026-12-07)
 
-None at the end of S0.
+| Item | What S1 did | Open? |
+|---|---|---|
+| Mandate period | The period end is the flow's `validation_deadline` (and is in the request text). Past it, the flow becomes `expired` with a `FlowEvent` whose actor is empty (system). An edited deadline voids the mandate; it never extends it | No |
+| Who may approve | Any active, non-third-party user other than the requester. The platform's own approver filter (`approve_riskacceptance` permission) is not used, because U-05 has no group | Confirm |
+| In force | `accepted`; approver and requester unchanged and different; request text digest unchanged; the acceptance `FlowEvent` is by the approver; inside the period. Checked by the backend on every read | No |
+| Native screens | The flow is a native `ValidationFlow` in the DUMMY domain. U-05 has no role, so U-05 decides on the case page, not in the native Validation flows list | Confirm |
+| Notifications | The case endpoint writes the flow and its events directly; no e-mail is sent (the `.invalid` accounts could not receive one) | No |
+| Q19 and U-05 | Q19 (executive approval of a High risk acceptance) stays an S7 decision. Whether U-05 is that executive is not decided by S1 | **Open (S7)** |
+| R1 outside the case page | `/sico-ai` (older page) and `quick-start` use `onboarding/*`, `workforce/discover/`, `workforce/new-case-plan/` and `workforce/engagements/`. They are not part of the handbook case and are **not** gated by S1 | **Open** |
