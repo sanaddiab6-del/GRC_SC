@@ -373,3 +373,30 @@ from .handbook_case_views import HandbookCaseView
 urlpatterns += [
     path('workforce/handbook-case/', HandbookCaseView.as_view(), name='sico-handbook-case'),
 ]
+
+
+# Flow B, the objective-only "Build a GRC case" section (every workforce/assistant/ route and the
+# case-drafts save routes): refused unless settings.SICO_FLOW_B_ENABLED (handbook rule R6). The
+# routes stay registered; the wrapper answers 403 before the view runs.
+FLOW_B_PREFIXES = ('workforce/assistant/', 'workforce/case-drafts/')
+
+
+def _flow_b_only(view):
+    import functools
+
+    from django.http import JsonResponse
+
+    from .handbook_case import flow_b_enabled
+
+    @functools.wraps(view)  # keeps csrf_exempt and the view class
+    def wrapped(request, *args, **kwargs):
+        if not flow_b_enabled():
+            return JsonResponse({'detail': 'This objective-only flow (Flow B) is turned off. Use the handbook '
+                                           'steps: objective, then mandate.', 'flow_b_disabled': True}, status=403)
+        return view(request, *args, **kwargs)
+    return wrapped
+
+
+for _pattern in urlpatterns:
+    if str(_pattern.pattern).startswith(FLOW_B_PREFIXES):
+        _pattern.callback = _flow_b_only(_pattern.callback)

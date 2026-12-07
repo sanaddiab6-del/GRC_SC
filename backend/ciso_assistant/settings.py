@@ -531,6 +531,9 @@ SICO_ENGAGEMENT_COMMITS_ENABLED = os.environ.get("SICO_ENGAGEMENT_COMMITS_ENABLE
 SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST = tuple(
     s.strip() for s in os.environ.get("SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST", "").split(",") if s.strip()
 )
+# SICO AI "Flow B" (the objective-only "Build a GRC case" section): off unless the environment turns it
+# on. Off, its endpoints answer 403 and the page hides the section (handbook rule R6).
+SICO_FLOW_B_ENABLED = os.environ.get("SICO_FLOW_B_ENABLED", "False") == "True"
 
 if "POSTGRES_NAME" in os.environ:
     DATABASES = {
