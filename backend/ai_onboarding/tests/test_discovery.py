@@ -597,6 +597,41 @@ class DiscoveryTests(TestCase):
                                  "check_type": "missing_field", "parameters": {"fields": ["Owner"]}}])
         self.assertEqual([d["kind"] for d in owner["drafts"]], ["potential_finding"])  # an owner is not an identifier
 
+    def test_old_approval_date_is_a_question_and_old_review_date_stays_a_finding(self):
+        """Follow-up 1: stale_date on an APPROVAL date with no review-date column asks whether the items were
+        reviewed since; stale_date on a review/test/assessment date stays a potential finding."""
+        sources = self.sources()
+        approval = self.run_plans([{"file": self.fid(sources, "document_register.docx"), "requirement_ref": "A.5.1",
+                                    "check_type": "stale_date", "assumption": "policy_review_max_age_days",
+                                    "parameters": {"date_column": "Approval date", "mode": "each"}}])
+        self.assertEqual([d["kind"] for d in approval["drafts"]], ["needs_clarification"])
+        question = approval["drafts"][0]["question"]
+        self.assertTrue(question.startswith("6 of 8 documents in document_register.docx were last approved more than "
+                                            "365 days ago"), question)
+        self.assertTrue(question.endswith("were they reviewed since?"))
+        self.assertEqual((approval["counts"]["findings"], approval["counts"]["clarifications"]), (0, 1))
+        review = self.run_plans([{"file": self.fid(sources, "log_review_register.csv"), "requirement_ref": "A.8.15",
+                                  "check_type": "stale_date", "assumption": "log_review_max_age_days",
+                                  "parameters": {"date_column": "review_date"}}])
+        self.assertEqual([d["kind"] for d in review["drafts"]], ["potential_finding"])
+        # an approval date next to a separate review date: the review date answers the question, so an old
+        # approval stays a finding; a test or assessment date is never an approval-only date
+        both = dc.SourceFile(file_id="F1", name="register.csv", columns=["Item", "Approval date", "Last review date"],
+                             rows=[{"locator": {"row": 2}, "values": {"Item": "A", "Approval date": "2020-01-01",
+                                                                      "Last review date": "2020-02-01"}, "text": "A"}])
+        self.assertFalse(dv.is_approval_only_date(both, "Approval date"))
+        for column in ("Approval date", "Test date", "Assessment date"):
+            only = dc.SourceFile(file_id="F1", name="register.csv", columns=["Item", column],
+                                 rows=[{"locator": {"row": 2}, "values": {"Item": "A", column: "2020-01-01"}, "text": "A"}])
+            self.assertEqual(dv.is_approval_only_date(only, column), column == "Approval date", column)
+        plan = {"file": "F1", "check_type": "stale_date", "parameters": {"date_column": "Approval date", "mode": "each"}}
+        result = {"counts": {"rows": 1, "older_than_limit": 1, "undated": 0}}
+        self.assertIsNone(dv.clarification_question(plan, result, {"F1": both}))
+        only_undated = {"counts": {"rows": 2, "older_than_limit": 0, "undated": 2}}  # no approval at all: a finding
+        self.assertIsNone(dv.clarification_question(plan, only_undated, {"F1": dc.SourceFile(
+            file_id="F1", name="register.csv", columns=["Approval date"],
+            rows=[{"locator": {"row": 2}, "values": {"Approval date": "2020-01-01"}, "text": ""}])}))
+
     def test_run_revalidates_plans_and_the_it_scope_cannot_use_the_supplier_register(self):
         supplier = self.fid(self.sources(), "supplier_register.xlsx")
         plan = {"file": supplier, "requirement_ref": "A.5.20", "check_type": "value_in", "assumption": None,

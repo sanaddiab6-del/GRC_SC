@@ -170,3 +170,9 @@ supplier A.5.20 (+A.5.19, A.5.22); assets without owner A.5.9; training A.6.3; l
 
 Known limit: a stale_date check on an approval-date column (allowed by the rule) flags documents approved
 more than a year ago; the dataset treats those as fine.
+
+Follow-up (2026-12-07): stale_date on an APPROVAL date with no separate review/test/assessment date column
+in the same file is now "Needs clarification" ("N of M documents ... were last approved more than X days
+ago — were they reviewed since?"), not a finding. stale_date on review, test or assessment dates stays a
+finding; rows with no approval date at all stay a finding. Test:
+test_old_approval_date_is_a_question_and_old_review_date_stays_a_finding.

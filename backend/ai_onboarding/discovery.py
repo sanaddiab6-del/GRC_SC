@@ -908,12 +908,36 @@ def demonstrates(plan: dict, files: dict, refs: dict) -> tuple[bool, str]:
     return True, f"{kind} in {source.name}, a file about the subject of {plan['requirement_ref']}"
 
 
-def clarification_question(plan: dict, result: dict, files: dict) -> str | None:
+# A date of an activity that is repeated to keep a control current (a review, a test, an assessment): an
+# approval date alone does not say whether the item was reviewed since.
+RECURRING_WORDS = tuple(w for w in REVIEW_WORDS if w != "approv")
+
+
+def is_approval_only_date(source: dc.SourceFile, column: str) -> bool:
+    """An approval date with no separate review/test/assessment date column in the same file."""
+    if not _name_has(column, ("approv",)) or _name_has(column, RECURRING_WORDS):
+        return False
+    return not any(c != column and _name_has(c, RECURRING_WORDS) and dc.column_kind(source, c) == "dates"
+                   for c in source.columns)
+
+
+def clarification_question(plan: dict, result: dict, files: dict, assumption: dict | None = None) -> str | None:
     """A failed check that shows a population mismatch, not a deficiency of a defined control, becomes a
     question for the reviewer: items of one list not found in another, or accounts used from several
-    machines / service-like accounts. A defined control (leavers must be disabled: found with an active
-    status; one person per account) stays a finding."""
+    machines / service-like accounts; or an old APPROVAL date with no review date (the item may have been
+    reviewed since). A defined control (leavers must be disabled: found with an active status; one person
+    per account; a review/test/assessment date too old) stays a finding."""
     p = plan["parameters"]
+    if plan["check_type"] == "stale_date" and is_approval_only_date(files[plan["file"]], p["date_column"]):
+        counts, source = result["counts"], files[plan["file"]]
+        old, rows, undated = counts.get("older_than_limit", 0), counts.get("rows", 0), counts.get("undated", 0)
+        if not old:
+            return None  # only rows without an approval date: a missing approval stays a finding
+        noun = "documents" if _name_has(_plain(f"{source.name} {source.description}"), DOCUMENT_WORDS) else "items"
+        limit = f" {assumption['value']} {assumption['unit']}" if assumption else " the assumed number of days"
+        no_date = f" ({undated} have no {p['date_column']})" if undated else ""
+        return (f"{old} of {rows} {noun} in {source.name} were last approved more than{limit} ago{no_date} — "
+                f"were they reviewed since?")
     if plan["check_type"] == "cross_file_match" and p.get("mode") == "not_found":
         return (f"{result['condition']} Is this expected (for example service, external or cloud-only accounts), "
                 f"or should each of them have a record in {files[p['other_file']].name}?")
@@ -935,12 +959,14 @@ def make_draft(plan: dict, result: dict, assumption: dict | None, files: dict, r
     names = [files[plan["file"]].name] + ([files[plan["parameters"]["other_file"]].name]
                                           if plan["parameters"].get("other_file") else [])
     requirement = {"ref_id": plan["requirement_ref"], "name": plan["requirement_name"]}
-    if result["outcome"] == dc.FAIL and (question := clarification_question(plan, result, files)):
+    if result["outcome"] == dc.FAIL and (question := clarification_question(plan, result, files, assumption)):
         return {"kind": "needs_clarification", "check_id": plan["id"], "requirement": requirement,
                 "question": question, "condition": result["condition"],
                 "evidence": {"files": names, "units": result["failing_units"][:EVIDENCE_IN_DRAFT],
                              "total": result["failing_units_total"]},
-                "note": "A question for the reviewer, not a finding: the lists may differ for good reasons."}
+                "note": ("A question for the reviewer, not a finding: an approval date alone does not show whether "
+                         "a review took place." if plan["check_type"] == "stale_date" else
+                         "A question for the reviewer, not a finding: the lists may differ for good reasons.")}
     if result["outcome"] == dc.FAIL:
         return {"kind": "potential_finding", "finding_status": "Identified", "check_id": plan["id"], "requirement": requirement,
                 "headline": f"{plan['requirement_ref']} {plan['requirement_name']} may not be met",
