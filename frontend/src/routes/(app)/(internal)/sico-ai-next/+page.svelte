@@ -7,6 +7,10 @@
         applyFrameworkBatch, validateCheckpoint, scopeKey,
         type ReviewCheckpoint, type ReviewScope
     } from '$lib/utils/sicoFrameworkReviewV3';
+    import {
+        SCOPE_SOURCES_KEY, SCOPE_SOURCES_SCHEMA, SCOPE_CLEAR_MESSAGE, emptyScopeSources, hasScopeResults,
+        parseScopeSources, type ScopeSourcesState
+    } from '$lib/utils/sicoScopeSourcesCheckpoint';
 
     let { form }: { form: ActionData | null } = $props();
     let instruction = $state('');
@@ -96,6 +100,11 @@
     let dsTotal = $state(0);
     let dsError = $state('');
     let dsOpenUnit = $state('');
+    // The section is kept in this browser tab after every change and restored on load (no model call);
+    // it is cleared only by "Start new assessment" or a confirmed change of organization/scope/framework.
+    let ssReady = $state(false);
+    let ssNotice = $state('');
+    let ssCommitted = { domain: '', perimeter: '', framework: '' };  // the selections the results belong to
     let saveScope = $state<Record<string, any> | null>(null);
     let saveDomainId = $state('');
     let saveRiskAssessmentId = $state('');
@@ -429,7 +438,23 @@
             }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
-    onMount(() => { void loadScopeOrganizations(); void loadUnderstandInputs(); });
+    onMount(() => {
+        try {
+            const restored = parseScopeSources(JSON.parse(sessionStorage.getItem(SCOPE_SOURCES_KEY) ?? 'null'));
+            if (restored) {
+                applyScopeSources(restored);
+                ssNotice = 'Restored from this browser tab. No model was called.';
+            }
+        } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
+        ssReady = true;
+        void loadScopeOrganizations(); void loadUnderstandInputs();
+    });
+    $effect(() => {
+        if (!ssReady) return;
+        const snapshot = JSON.stringify(scopeSourcesState());  // reads every field: runs after every change
+        try { sessionStorage.setItem(SCOPE_SOURCES_KEY, snapshot); }
+        catch { ssNotice = 'Browser storage is unavailable or full; download a checkpoint before leaving this page.'; }
+    });
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     function safeRejections(source: unknown): Record<string, unknown> {
         const out: Record<string, unknown> = {};
@@ -446,9 +471,10 @@
     function qualityScopeKey() {
         return JSON.stringify([organization.trim(), frameworkSearch.trim(), instruction.trim()]);
     }
-    function checkpointPayload() {
+    function checkpointPayload(withScopeSources = false) {
         return {
             schema: 'sico-authenticated-quality-drafts-v7',
+            ...(withScopeSources ? { scope_sources: scopeSourcesState() } : {}),
             scope: { organization: organization.trim(), framework: frameworkSearch.trim(), objective: instruction.trim() },
             source: authorizedFrameworkSource,
             items: qualityDrafts,
@@ -474,7 +500,7 @@
         } catch { localCheckpointInfo = 'Browser storage is unavailable; download a checkpoint before leaving.'; }
     }
     function downloadQualityCheckpoint() {
-        const url = URL.createObjectURL(new Blob([JSON.stringify(checkpointPayload(), null, 2)], { type: 'application/json' }));
+        const url = URL.createObjectURL(new Blob([JSON.stringify(checkpointPayload(true), null, 2)], { type: 'application/json' }));
         try { const link = document.createElement('a'); link.href=url; link.download='SICO-AI-quality-case-checkpoint.json'; link.click(); }
         finally { URL.revokeObjectURL(url); }
     }
@@ -487,6 +513,15 @@
             const parsed = JSON.parse(await file.text());
             let items: Record<string, any>[];
             if (parsed?.schema === 'sico-authenticated-quality-drafts-v7' && Array.isArray(parsed?.items)) {
+                if (parsed.scope_sources !== undefined && !restoreScopeSourcesFrom(parsed.scope_sources)) {
+                    draftedCaseError = ssError || 'Restore cancelled: the current results were kept.';
+                    return;
+                }
+                if (!parsed.items.length && parsed.scope_sources !== undefined) {
+                    draftedCaseNotice = 'Scope & sources restored from the checkpoint. It had no case drafts.';
+                    draftedCaseError = '';
+                    return;
+                }
                 if (parsed?.scope?.organization !== organization.trim() ||
                     parsed?.scope?.framework !== frameworkSearch.trim() ||
                     parsed?.scope?.objective !== instruction.trim()) {
@@ -1125,6 +1160,92 @@
     function scopeDepartments(): Record<string, any>[] {
         return ssOrgs.find((o) => o.id === ssDomainId)?.departments ?? [];
     }
+    // ---- Section checkpoint (browser only, no model call) ---------------------------------------
+    function scopeSourcesState(): ScopeSourcesState {
+        return {
+            schema: SCOPE_SOURCES_SCHEMA, domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId,
+            assessment_type: unType, custom_type: unCustomType, purpose: unPurpose,
+            scope_result: ssResult, scope_preview: ssPreview,
+            understand_drafts: unDrafts, understand_progress: unProgress, understand_step: unStep, understand_total: unTotal,
+            assumptions: dsAssumptions, assumption_edits: dsEdits, plans: dsPlans, planned: dsPlanned,
+            discovery_result: dsResult, discovery_progress: dsProgress, discovery_step: dsStep, discovery_total: dsTotal,
+            busy: unBusy || dsBusy
+        };
+    }
+    function applyScopeSources(st: ScopeSourcesState) {
+        ssDomainId = st.domain_id; ssPerimeterId = st.perimeter_id; unFrameworkId = st.framework_id;
+        unType = st.assessment_type; unCustomType = st.custom_type; unPurpose = st.purpose;
+        ssResult = st.scope_result; ssPreview = st.scope_preview;
+        unDrafts = st.understand_drafts; unStep = st.understand_step; unTotal = st.understand_total;
+        dsAssumptions = st.assumptions; dsEdits = st.assumption_edits; dsPlans = st.plans; dsPlanned = st.planned;
+        dsResult = st.discovery_result; dsStep = st.discovery_step; dsTotal = st.discovery_total;
+        // A run that was going on when the page was left did not finish: say so, keep what was drafted.
+        const stopped = 'Stopped: the page was left during this run. What was drafted is shown; run it again to finish.';
+        unProgress = st.busy && st.understand_total && st.understand_step < st.understand_total ? stopped : st.understand_progress;
+        dsProgress = st.busy && st.discovery_total && st.discovery_step < st.discovery_total ? stopped : st.discovery_progress;
+        unError = ''; dsError = ''; ssError = ''; dsOpenUnit = '';
+        ssCommitted = { domain: ssDomainId, perimeter: ssPerimeterId, framework: unFrameworkId };
+    }
+    function scopeHasResults(): boolean {
+        return hasScopeResults({ understand_drafts: unDrafts, plans: dsPlans, planned: dsPlanned, discovery_result: dsResult });
+    }
+    function clearScopeResults() {
+        ssPreview = null; unDrafts = []; unProgress = ''; unStep = 0; unTotal = 0; unError = '';
+        dsPlans = []; dsPlanned = []; dsResult = null; dsProgress = ''; dsStep = 0; dsTotal = 0; dsError = ''; dsOpenUnit = '';
+        ssNotice = '';
+    }
+    // A change of organization, scope or framework clears the results of the old selection: asked first.
+    // bind:value has already set the new value when this runs; cancelling puts the old one back.
+    function changeScopeSelection(field: 'domain' | 'perimeter' | 'framework', event: Event) {
+        const select = event.currentTarget as HTMLSelectElement;
+        const before = ssCommitted[field];
+        if (select.value === before) return;
+        if (scopeHasResults() && !confirm(SCOPE_CLEAR_MESSAGE)) {
+            select.value = before;
+            if (field === 'domain') ssDomainId = before; else if (field === 'perimeter') ssPerimeterId = before; else unFrameworkId = before;
+            return;
+        }
+        clearScopeResults();
+        if (field === 'domain') ssPerimeterId = '';
+        ssCommitted = { domain: ssDomainId, perimeter: ssPerimeterId, framework: unFrameworkId };
+        if (field !== 'framework') resolveScopeSources();
+    }
+    function startNewAssessment() {
+        if (unBusy || dsBusy || ssBusy || !confirm(SCOPE_CLEAR_MESSAGE)) return;
+        applyScopeSources(emptyScopeSources());
+        try { sessionStorage.removeItem(SCOPE_SOURCES_KEY); } catch { /* nothing kept */ }
+        ssNotice = '';
+    }
+    function restoreScopeSourcesFrom(raw: unknown): boolean {
+        const restored = parseScopeSources(raw);
+        if (!restored) { ssError = 'The Scope & sources part of this checkpoint is not valid; nothing was restored.'; return false; }
+        if (scopeHasResults() && !confirm(SCOPE_CLEAR_MESSAGE)) return false;
+        applyScopeSources(restored);
+        ssNotice = 'Scope & sources restored from the checkpoint file. No model was called.';
+        if (ssDomainId) resolveFilesQuietly();
+        return true;
+    }
+    // The file list of a restored scope is read again (code, no model) only when the file had none.
+    function resolveFilesQuietly() {
+        if (ssResult) return;
+        void scopeSourcesRun(async () => {
+            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId });
+        });
+    }
+    async function importScopeCheckpoint(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        if (!file || unBusy || dsBusy) return;
+        ssError = '';
+        try {
+            if (file.size > 6 * 1024 * 1024) throw new Error('Checkpoint file is too large.');
+            const parsed = JSON.parse(await file.text());
+            if (parsed?.schema !== 'sico-authenticated-quality-drafts-v7' || parsed?.scope_sources === undefined)
+                throw new Error('This checkpoint has no Scope & sources part. Select a checkpoint downloaded from this page.');
+            restoreScopeSourcesFrom(parsed.scope_sources);
+        } catch (error) { ssError = error instanceof Error ? error.message : 'Checkpoint could not be loaded.'; }
+        finally { input.value = ''; }
+    }
     function resolveScopeSources() {
         ssResult = null; ssPreview = null;
         dsResult = null; dsPlans = []; dsPlanned = []; dsProgress = '';  // checks of another scope are not shown
@@ -1748,15 +1869,23 @@
         <section class="report ss-section" aria-label="Scope and sources">
             <h2>Scope &amp; sources</h2>
             <p class="report-intro">Read-only. Choose an organization and a scope to see the records and files SICO will read. Files are read by code, not by AI; their content is treated as data, and nothing written inside a file is followed.</p>
+            <div class="framework-actions ss-actions">
+                <button type="button" disabled={unBusy || dsBusy || ssBusy} onclick={startNewAssessment}>Start new assessment</button>
+                <button type="button" onclick={downloadQualityCheckpoint}>Download checkpoint</button>
+                <label class="checkpoint-upload">Restore from a JSON checkpoint
+                    <input type="file" accept=".json,application/json" disabled={unBusy || dsBusy} onchange={(event) => { void importScopeCheckpoint(event); }} />
+                </label>
+            </div>
+            {#if ssNotice}<p class="footnote" role="status">{ssNotice}</p>{/if}
             <div class="cs-scope">
                 <label>Organization
-                    <select bind:value={ssDomainId} disabled={ssBusy} onchange={() => { ssPerimeterId = ''; resolveScopeSources(); }}>
+                    <select bind:value={ssDomainId} disabled={ssBusy || unBusy || dsBusy} onchange={(event) => changeScopeSelection('domain', event)}>
                         <option value="">Choose an organization…</option>
                         {#each ssOrgs as org (org.id)}<option value={org.id}>{org.name}</option>{/each}
                     </select>
                 </label>
                 <label>Scope
-                    <select bind:value={ssPerimeterId} disabled={ssBusy || !ssDomainId} onchange={resolveScopeSources}>
+                    <select bind:value={ssPerimeterId} disabled={ssBusy || unBusy || dsBusy || !ssDomainId} onchange={(event) => changeScopeSelection('perimeter', event)}>
                         <option value="">Whole organization</option>
                         {#each scopeDepartments() as dept (dept.id)}<option value={dept.id}>{dept.department}</option>{/each}
                     </select>
@@ -1764,7 +1893,7 @@
             </div>
             <div class="cs-scope">
                 <label>Framework
-                    <select bind:value={unFrameworkId} disabled={unBusy}>
+                    <select bind:value={unFrameworkId} disabled={unBusy || dsBusy} onchange={(event) => changeScopeSelection('framework', event)}>
                         <option value="">Choose a loaded framework…</option>
                         {#each unFrameworks as fw (fw.id)}<option value={fw.id}>{fw.name}</option>{/each}
                     </select>
