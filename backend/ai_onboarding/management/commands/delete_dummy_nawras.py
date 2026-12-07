@@ -4,6 +4,11 @@
 the DUMMY description written by seed_dummy_nawras; nothing outside it is touched.
 The approver accounts (users have no folder) are found by their exact DUMMY emails from the dataset
 and must carry the DUMMY marker; they are deleted after the domain.
+
+--claims-only removes ONLY the register claims and approver accounts added by S0 (found by the exact
+ref_ids and names of the dataset), resets to empty the team leaders that are approver accounts, and
+leaves the base seed (domain, departments, teams, suppliers, assets, files) untouched. It refuses when
+the prior risk register holds risk scenarios the dataset does not know (they would go with it).
 """
 from __future__ import annotations
 
@@ -18,6 +23,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true", help="List what would be deleted; delete nothing.")
+        parser.add_argument("--claims-only", action="store_true",
+                            help="Remove only the S0 register claims and approver accounts; keep the base seed.")
 
     def handle(self, *args, **options):
         from core.models import (AppliedControl, Asset, Evidence, EvidenceRevision, FilteringLabel, Perimeter,
@@ -30,6 +37,8 @@ class Command(BaseCommand):
             if "DUMMY" not in (user.observation or "") + (user.last_name or ""):
                 raise SystemExit(f"Refused: the account {user.email} is not marked DUMMY.")
         domain = Folder.objects.filter(name=ds.DOMAIN, content_type=Folder.ContentType.DOMAIN).first()
+        if options["claims_only"]:
+            return self.claims_only(domain, users, options["dry_run"])
         if domain is None and not users:
             self.stdout.write("Nothing to delete: the DUMMY domain does not exist.")
             return
@@ -65,3 +74,66 @@ class Command(BaseCommand):
             for user in users:
                 user.delete()  # after the domain: its actor, email address and team links go with it
         self.stdout.write("Deleted the DUMMY domain and its records.")
+
+    def claims_only(self, domain, users, dry: bool):
+        from core.models import (AppliedControl, HistoricalMetric, RiskAcceptance, RiskAssessment, Team,
+                                 Vulnerability)
+
+        if domain is not None and "DUMMY" not in (domain.description or ""):
+            raise SystemExit("Refused: the domain description does not mark it as DUMMY.")
+        def in_domain(model, **kw):
+            return model.objects.filter(folder=domain, **kw) if domain else model.objects.none()
+        refs = [c[0] for c in ds.CONTROLS] + [d[0] for d in ds.DOCUMENTS]
+        controls = list(in_domain(AppliedControl, ref_id__in=refs).order_by("ref_id"))
+        vulnerabilities = list(in_domain(Vulnerability, ref_id__in=[v[0] for v in ds.VULNERABILITIES])
+                               .order_by("name"))
+        acceptances = list(in_domain(RiskAcceptance, name__in=[a[1] for a in ds.RISK_ACCEPTANCES]))
+        registers = list(in_domain(RiskAssessment, name=ds.RISK_REGISTER[1]))
+        known = {r[0] for r in ds.RISKS}
+        scenarios = [s for r in registers for s in r.risk_scenarios.order_by("ref_id")]
+        unknown = [s.name for s in scenarios if s.ref_id not in known]
+        if unknown:
+            raise SystemExit(f"Refused: the risk register also holds scenarios not added by the seed: {unknown}")
+        # The platform keeps a daily metric snapshot of each risk assessment (generic object id, no FK):
+        # the S0 register's snapshots go with it.
+        register_ids = [r.pk for r in registers]
+        metrics = HistoricalMetric.objects.filter(model="RiskAssessment", object_id__in=register_ids)
+        teams = list(Team.objects.filter(leader__in=users).order_by("name")) if users else []
+        if any(t.folder_id != getattr(domain, "pk", None) for t in teams):
+            raise SystemExit("Refused: an approver account leads a team outside the DUMMY domain.")
+
+        lines = ([f"AppliedControl: {c.ref_id} {c.name} [{c.category}]" for c in controls]
+                 + [f"Vulnerability: {v.name}" for v in vulnerabilities]
+                 + [f"RiskAssessment: {r.name}" for r in registers]
+                 + [f"RiskScenario: {s.ref_id} {s.name}" for s in scenarios]
+                 + [f"RiskAcceptance: {a.name}" for a in acceptances]
+                 + [f"HistoricalMetric: {r.name} ({metrics.filter(object_id=r.pk).count()} daily snapshot(s))"
+                    for r in registers]
+                 + [f"Team leader -> None: {t.name} (was {t.leader.email})" for t in teams]
+                 + [f"User: {u.email}" for u in users])
+        verb = "Would remove" if dry else "Removing"
+        for line in lines:
+            self.stdout.write(f"  - {line}")
+        self.stdout.write(f"{verb} (claims only): AppliedControl {len(controls)}, Vulnerability {len(vulnerabilities)}, "
+                          f"RiskAssessment {len(registers)}, RiskScenario {len(scenarios)}, "
+                          f"RiskAcceptance {len(acceptances)}, Team leader reset {len(teams)}, User {len(users)}")
+        self.stdout.write("Base seed kept: domain, perimeters, labels, teams, suppliers, assets, files.")
+        if dry:
+            self.stdout.write("DRY RUN: nothing deleted.")
+            return
+        with transaction.atomic():
+            for acceptance in acceptances:
+                acceptance.delete()
+            for register in registers:
+                register.delete()  # its risk scenarios (all known, checked above) go with it
+            for vulnerability in vulnerabilities:
+                vulnerability.delete()
+            for control in controls:
+                control.delete()
+            for team in teams:
+                team.leader = None
+                team.save(update_fields=["leader"])
+            for user in users:
+                user.delete()  # its actor and email address go with it
+            HistoricalMetric.objects.filter(model="RiskAssessment", object_id__in=register_ids).delete()  # last
+        self.stdout.write("Removed the S0 register claims and approver accounts.")

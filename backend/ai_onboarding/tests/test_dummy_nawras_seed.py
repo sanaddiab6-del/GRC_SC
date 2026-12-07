@@ -11,6 +11,20 @@ from ai_onboarding.fixtures.dummy_nawras import dataset as ds
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
 from ai_onboarding.tests.test_risk_rating import iso_matrix
 
+def full_fingerprint() -> dict:
+    """Every row and every field of every table of the core, iam, tprm and account apps (auto-created M2M
+    tables included). Audit and session tables are not included."""
+    from django.apps import apps
+
+    state = {}
+    for model in apps.get_models(include_auto_created=True):
+        if model._meta.app_label not in {"core", "iam", "tprm", "account"} or model._meta.proxy:
+            continue
+        rows = sorted(tuple(sorted((k, str(v)) for k, v in row.items())) for row in model._base_manager.values())
+        state[model._meta.db_table] = rows
+    return state
+
+
 BASE = ("Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, Evidence (with file) 13")
 CLAIMS = ("User (approver) 4, Team leader 4, AppliedControl 13, Policy 3, AppliedControl (procedure) 5, "
           "Vulnerability 5, RiskAssessment 1, RiskScenario 8, RiskAcceptance 1")
@@ -132,6 +146,56 @@ class DummyNawrasSeedTests(TestCase):
             self.assertEqual((Folder.objects.count(), User.objects.count(), Actor.objects.count()), outside[2:])
             self.assertFalse(User.objects.filter(email__in=list(users)).exists())
             self.assertEqual([f for _, _, fs in os.walk(media) for f in fs], [])
+
+    def test_claims_only_delete_restores_the_exact_pre_s0_state(self):
+        """Base seed -> fingerprint -> S0 claims -> delete --claims-only -> the same fingerprint, every row and
+        every field (updated_at included) of every core / iam / tprm / account table and their M2M tables."""
+        from unittest.mock import patch
+
+        from ai_onboarding.management.commands.seed_dummy_nawras import Command as Seed
+        from core.models import Team
+        from iam.models import Folder, User
+
+        iso_matrix()
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            with patch.object(Seed, "seed_claims", lambda *args, **kwargs: None):
+                self.run_cmd("seed_dummy_nawras")  # the base seed only (the state before S0)
+            pre_s0 = full_fingerprint()
+            domain = Folder.objects.get(name=ds.DOMAIN)
+            self.assertEqual(list(Team.objects.filter(folder=domain).values_list("leader", flat=True)), [None] * 4)
+
+            self.run_cmd("seed_dummy_nawras")  # S0: claims + approver accounts on top of the base
+            self.assertNotEqual(full_fingerprint(), pre_s0)
+            dry = self.run_cmd("delete_dummy_nawras", "--claims-only", "--dry-run")
+            self.assertIn("Would remove (claims only): AppliedControl 21, Vulnerability 5, RiskAssessment 1, "
+                          "RiskScenario 8, RiskAcceptance 1, Team leader reset 4, User 4", dry)
+            listed = [line for line in dry.splitlines() if line.startswith("  - ")]
+            self.assertEqual(len(listed), 21 + 5 + 1 + 8 + 1 + 1 + 4 + 4)  # + the register's metric history
+            for word in ("Asset:", "Evidence", "Entity:", "Perimeter:", "FilteringLabel:"):
+                self.assertFalse([line for line in listed if word in line], word)  # nothing from the base seed
+            self.assertEqual(len([line for line in listed if line.startswith("  - Team leader -> None:")]), 4)
+            self.assertIn("DRY RUN: nothing deleted.", dry)
+            self.assertEqual(User.objects.filter(email__in=[a[3] for a in ds.APPROVERS]).count(), 4)
+
+            self.run_cmd("delete_dummy_nawras", "--claims-only")
+            after = full_fingerprint()
+            self.assertEqual(after.keys(), pre_s0.keys())
+            for table in pre_s0:
+                self.assertEqual(after[table], pre_s0[table], table)
+            self.assertEqual(sum(1 for _, _, fs in os.walk(media) for _ in fs), 13)  # the base files stay
+
+    def test_claims_only_refuses_when_the_register_has_scenarios_not_from_the_seed(self):
+        from core.models import RiskAssessment, RiskScenario
+
+        iso_matrix()
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            self.run_cmd("seed_dummy_nawras")
+            register = RiskAssessment.objects.get(name=ds.RISK_REGISTER[1])
+            RiskScenario.objects.create(risk_assessment=register, name="Added later by a person (DUMMY)", ref_id="X-01")
+            with self.assertRaises(SystemExit) as refused:
+                self.run_cmd("delete_dummy_nawras", "--claims-only")
+            self.assertIn("not added by the seed", str(refused.exception))
+            self.assertEqual(RiskScenario.objects.filter(risk_assessment=register).count(), 9)
 
     def test_seed_refuses_to_take_over_a_real_account_with_the_same_email(self):
         from iam.models import Folder, User
