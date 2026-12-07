@@ -13,12 +13,14 @@ from ai_onboarding.tests.test_risk_rating import iso_matrix
 
 def full_fingerprint() -> dict:
     """Every row and every field of every table of the core, iam, tprm and account apps (auto-created M2M
-    tables included). Audit and session tables are not included."""
+    tables included). Audit and session tables, and unmanaged models (no table), are not included."""
     from django.apps import apps
 
     state = {}
     for model in apps.get_models(include_auto_created=True):
         if model._meta.app_label not in {"core", "iam", "tprm", "account"} or model._meta.proxy:
+            continue
+        if not model._meta.managed:  # no table of its own (e.g. a settings view): registered only when imported
             continue
         rows = sorted(tuple(sorted((k, str(v)) for k, v in row.items())) for row in model._base_manager.values())
         state[model._meta.db_table] = rows
