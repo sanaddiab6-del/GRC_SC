@@ -105,6 +105,32 @@
     let ssReady = $state(false);
     let ssNotice = $state('');
     let ssCommitted = { domain: '', perimeter: '', framework: '' };  // the selections the results belong to
+    // Handbook steps 1-2 (server-side case): objective, then mandate (native validation flow). Until the
+    // mandate is in force the backend refuses every organization read (rule R1); the page also hides them.
+    let hbChoices = $state<Record<string, any>>({});
+    let hbCase = $state<Record<string, any> | null>(null);
+    let flowBEnabled = $state(false);
+    let hbBusy = $state(false);
+    let hbError = $state('');
+    let hbNotice = $state('');
+    let hbDomainId = $state('');
+    let hbFrameworkId = $state('');
+    let hbType = $state('compliance_gap');
+    let hbCustomType = $state('');
+    let hbObjectiveText = $state('');
+    let hbObjective = $state('');
+    let hbOutputs = $state('');
+    let hbApproverId = $state('');
+    let hbSponsorRole = $state('');
+    let hbFields = $state<Record<string, string>>({});
+    let hbValidUntil = $state('');
+    let hbNotes = $state('');
+    let hbDecisionNotes = $state<Record<string, string>>({});
+    let hbRemoved = $state<Record<string, any>[]>([]);
+    const mandateInForce = $derived(Boolean(hbCase?.mandate_in_force));
+    let resolveHandbookLoaded: () => void = () => {};
+    const handbookLoaded = new Promise<void>((resolve) => { resolveHandbookLoaded = resolve; });
+    const MANDATE_REOPEN = ['rejected', 'revoked', 'expired', 'dropped', 'change_requested'];
     let saveScope = $state<Record<string, any> | null>(null);
     let saveDomainId = $state('');
     let saveRiskAssessmentId = $state('');
@@ -434,7 +460,10 @@
             // The save panel: same scope again, then its plan and record links from SICO (no model call).
             const panel = cp.save_panel;
             if (authorizedFrameworkSource && panel && UUID_RE.test(String(panel.domain_id ?? ''))) {
-                void restoreCaseSave(String(panel.domain_id), String(panel.risk_assessment_id ?? ''), String(panel.audit_id ?? ''));
+                // Flow B endpoint: called only when the flag is on (handbook rule R6).
+                void handbookLoaded.then(() => {
+                    if (flowBEnabled) void restoreCaseSave(String(panel.domain_id), String(panel.risk_assessment_id ?? ''), String(panel.audit_id ?? ''));
+                });
             }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
@@ -447,7 +476,7 @@
             }
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
         ssReady = true;
-        void loadScopeOrganizations(); void loadUnderstandInputs();
+        void loadHandbookCase(); void loadScopeOrganizations(); void loadUnderstandInputs();
     });
     $effect(() => {
         if (!ssReady) return;
@@ -1132,7 +1161,7 @@
         }
         if (parsed.type !== 'success') {
             const body = parsed.type === 'failure' ? (parsed.data as Record<string, any>) : null;
-            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? body?.understand_error ?? body?.discover_error ?? 'The requested operation could not finish.'));
+            const failure = new Error(String(body?.case_draft_error ?? body?.source_error ?? body?.framework_batch_error ?? body?.control_error ?? body?.ai_sixteen_error ?? body?.lifecycle_error ?? body?.workflow_error ?? body?.pre_assessment_error ?? body?.case_save_error ?? body?.scope_sources_error ?? body?.understand_error ?? body?.discover_error ?? body?.handbook_error ?? 'The requested operation could not finish.'));
             // Allowlisted rejection codes only (quality_draft_one); unused by other actions.
             if (body?.rejection) Object.assign(failure, { rejection: body.rejection });
             throw failure;
@@ -1259,6 +1288,128 @@
             ssPreview = await scopeSourcesCall({ action: 'preview', domain_id: ssDomainId, perimeter_id: ssPerimeterId,
                 evidence_id: evidenceId });
         });
+    }
+    // ---- Handbook steps 1-2: case, objective, mandate ------------------------------------------
+    async function handbookCall(payload: Record<string, unknown>) {
+        const response = await sicoPostAction('handbook_case', { payload: JSON.stringify(payload) });
+        return ((response.data as Record<string, any>)?.handbook_case ?? {}) as Record<string, any>;
+    }
+    async function handbookRun(task: () => Promise<void>) {
+        if (hbBusy) return;
+        hbBusy = true; hbError = ''; hbNotice = '';
+        try { await task(); } catch (error) {
+            hbError = error instanceof Error ? error.message : 'The case could not be updated.';
+        } finally { hbBusy = false; }
+    }
+    function applyHandbookCase(c: Record<string, any> | null) {
+        const wasInForce = mandateInForce;
+        hbCase = c;
+        if (!c) return;
+        if (!c.objective && c.objective_draft && !hbObjective) {
+            hbObjective = c.objective_draft.objective ?? '';
+            hbOutputs = (c.objective_draft.expected_outputs ?? []).join('\n');
+        }
+        if (c.mandate_draft && !Object.values(hbFields).some((v) => v)) hbFields = { ...(c.mandate_draft.fields ?? {}) };
+        if (c.mandate?.approver_id && !hbApproverId) hbApproverId = c.mandate.approver_id;
+        if (c.mandate?.fields && !Object.values(hbFields).some((v) => v)) hbFields = { ...c.mandate.fields };
+        if (c.mandate_in_force) {
+            // Scope & sources reads the case's organization and framework only.
+            const org = c.inputs.organization.id, fw = c.inputs.framework.id;
+            if (ssDomainId !== org || unFrameworkId !== fw) {
+                clearScopeResults(); ssResult = null; ssDomainId = org; ssPerimeterId = ''; unFrameworkId = fw;
+                ssCommitted = { domain: org, perimeter: '', framework: fw };
+            }
+            unType = c.inputs.assessment_type.id;
+            unCustomType = c.inputs.assessment_type.id === 'custom' ? c.inputs.assessment_type.label : '';
+            if (!wasInForce) void loadScopeOrganizations();  // departments are listed only under the mandate
+        }
+    }
+    async function loadHandbookCase() {
+        try {
+            await handbookRun(async () => {
+                const data = await handbookCall({ action: 'get' });
+                hbChoices = data;
+                flowBEnabled = Boolean(data.flow_b_enabled);
+                applyHandbookCase(data.case ?? null);
+            });
+        } finally { resolveHandbookLoaded(); }
+    }
+    function startHandbookCase() {
+        void handbookRun(async () => {
+            const data = await handbookCall({ action: 'start', domain_id: hbDomainId, framework_id: hbFrameworkId,
+                assessment_type: hbType, custom_type: hbCustomType.trim(), objective_text: hbObjectiveText.trim() });
+            hbObjective = ''; hbOutputs = ''; hbFields = {}; hbApproverId = ''; hbRemoved = [];
+            applyHandbookCase(data.case);
+            hbNotice = 'Case started and saved in SICO. Nothing about the organization was read.';
+        });
+    }
+    function startNewHandbookCase() {
+        if (hbBusy || !confirm('Start a new case? The current case stays saved in SICO; the page switches to a new one, which needs its own objective and mandate.')) return;
+        hbCase = null; hbObjective = ''; hbOutputs = ''; hbFields = {}; hbApproverId = ''; hbSponsorRole = '';
+        hbValidUntil = ''; hbNotes = ''; hbRemoved = []; hbNotice = '';
+    }
+    function draftHandbookObjective() {
+        void handbookRun(async () => {
+            const data = await handbookCall({ action: 'draft_objective', case_id: hbCase?.id });
+            hbObjective = data.draft?.objective ?? '';
+            hbOutputs = (data.draft?.expected_outputs ?? []).join('\n');
+            hbRemoved = data.draft?.removed ?? [];
+            applyHandbookCase(data.case);
+            hbNotice = 'AI draft from your text only. Edit it, then approve it: a draft is not an approval.';
+        });
+    }
+    function approveHandbookObjective() {
+        void handbookRun(async () => {
+            const outputs = hbOutputs.split('\n').map((x) => x.trim()).filter(Boolean);
+            const data = await handbookCall({ action: 'approve_objective', case_id: hbCase?.id, text: hbObjective.trim(),
+                expected_outputs: outputs });
+            hbRemoved = [];
+            applyHandbookCase(data.case);
+            hbNotice = 'Objective approved by you and saved in SICO.';
+        });
+    }
+    function draftHandbookMandate() {
+        void handbookRun(async () => {
+            const data = await handbookCall({ action: 'draft_mandate', case_id: hbCase?.id, approver_id: hbApproverId,
+                sponsor_role: hbSponsorRole.trim() });
+            hbFields = { ...(data.draft?.fields ?? {}) };
+            hbRemoved = data.draft?.removed ?? [];
+            applyHandbookCase(data.case);
+            hbNotice = 'AI draft of the request. Complete and check every field; only the approver can accept it.';
+        });
+    }
+    function submitHandbookMandate() {
+        void handbookRun(async () => {
+            const data = await handbookCall({ action: 'submit_mandate', case_id: hbCase?.id, approver_id: hbApproverId,
+                fields: hbFields, valid_until: hbValidUntil, notes: hbNotes.trim() });
+            hbRemoved = []; hbNotes = '';
+            applyHandbookCase(data.case);
+            hbNotice = `Mandate request ${data.case?.mandate?.ref_id ?? ''} submitted. The approver decides it when signed in to SICO.`;
+        });
+    }
+    function decideHandbookMandate(flowId: string, decision: string) {
+        if (decision === 'revoke' && !confirm('Revoke this mandate? Reading the organization\'s records stops at once.')) return;
+        void handbookRun(async () => {
+            const data = await handbookCall({ action: 'decide', flow_id: flowId, decision, notes: (hbDecisionNotes[flowId] ?? '').trim() });
+            hbChoices = { ...hbChoices, approvals: data.approvals ?? [] };
+            hbDecisionNotes = { ...hbDecisionNotes, [flowId]: '' };
+            if (hbCase?.mandate?.flow_id === flowId) await loadHandbookCaseQuietly();
+            hbNotice = `Mandate ${data.mandate?.ref_id ?? ''}: ${data.mandate?.status ?? decision}.`;
+        });
+    }
+    async function loadHandbookCaseQuietly() {
+        const data = await handbookCall({ action: 'get', case_id: hbCase?.id });
+        hbChoices = data;
+        applyHandbookCase(data.case ?? null);
+    }
+    function mandateFormOpen(): boolean {
+        return Boolean(hbCase?.objective) && (!hbCase?.mandate || MANDATE_REOPEN.includes(hbCase.mandate.status));
+    }
+    function mandateFieldsComplete(): boolean {
+        return (hbChoices.mandate_fields ?? []).every((f: Record<string, any>) => (hbFields[f.name] ?? '').trim().length >= 10);
+    }
+    function personDate(iso: string | undefined): string {
+        return iso ? iso.slice(0, 16).replace('T', ' ') : '';
     }
     // ---- Step 1: Understand the organization (drafts only) -----------------------------------
     async function loadUnderstandInputs() {
@@ -1866,8 +2017,136 @@
             <span class="scope-pill">Uses your GRC permissions</span>
         </header>
 
+        <section class="report ss-section hb-section" aria-label="Objective and mandate">
+            <h2>Step 1 · Objective <span class="footnote">handbook step 1 · saved in SICO</span></h2>
+            {#if hbError}<p class="message error" role="alert">{hbError}</p>{/if}
+            {#if hbNotice}<p class="footnote" role="status">{hbNotice}</p>{/if}
+            {#if !hbCase}
+                <p class="report-intro">Start with the three initial inputs. Until the mandate (Step 2) is accepted, SICO reads nothing about the organization: only its name is used. Your text says why the assessment is done; it is never used as evidence.</p>
+                <div class="cs-scope">
+                    <label>Organization
+                        <select bind:value={hbDomainId} disabled={hbBusy}>
+                            <option value="">Choose an organization…</option>
+                            {#each hbChoices.organizations ?? [] as org (org.id)}<option value={org.id}>{org.name}</option>{/each}
+                        </select>
+                    </label>
+                    <label>Framework and edition
+                        <select bind:value={hbFrameworkId} disabled={hbBusy}>
+                            <option value="">Choose a loaded framework…</option>
+                            {#each hbChoices.frameworks ?? [] as fw (fw.id)}<option value={fw.id}>{fw.name}{fw.edition ? ` — ${fw.edition}` : ''}</option>{/each}
+                        </select>
+                    </label>
+                    <label>Assessment type
+                        <select bind:value={hbType} disabled={hbBusy}>
+                            {#each hbChoices.assessment_types ?? [] as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+                        </select>
+                    </label>
+                </div>
+                {#if hbType === 'custom'}
+                    <label class="ss-purpose">Your assessment type<input type="text" bind:value={hbCustomType} maxlength="120" disabled={hbBusy} /></label>
+                {/if}
+                <label class="ss-purpose">Objective: why the assessment is done and what management needs to decide (kept exactly as typed)
+                    <textarea bind:value={hbObjectiveText} rows="3" maxlength="2000" disabled={hbBusy}></textarea>
+                </label>
+                <button type="button" class="pa-result-open cs-action" disabled={hbBusy || !hbDomainId || !hbFrameworkId || hbObjectiveText.trim().length < 20 || (hbType === 'custom' && hbCustomType.trim().length < 3)} onclick={startHandbookCase}>
+                    {hbBusy ? 'Saving…' : 'Start the case'}
+                </button>
+            {:else}
+                <dl class="hb-inputs">
+                    <dt>Organization</dt><dd>{hbCase.inputs.organization.name}</dd>
+                    <dt>Framework</dt><dd>{hbCase.inputs.framework.name}{hbCase.inputs.framework.ref_id ? ` — ${hbCase.inputs.framework.ref_id}` : ''}{hbCase.inputs.framework.library_version != null ? ` · library version ${hbCase.inputs.framework.library_version}` : ''}{hbCase.inputs.framework.publication_date ? ` · published ${hbCase.inputs.framework.publication_date}` : ''}</dd>
+                    <dt>Assessment type</dt><dd>{hbCase.inputs.assessment_type.label}</dd>
+                    <dt>Your text (kept as typed)</dt><dd>{hbCase.inputs.objective_text}</dd>
+                </dl>
+                {#if hbCase.objective}
+                    <div class="hb-approved">
+                        <strong>Approved objective</strong>
+                        <p>{hbCase.objective.text}</p>
+                        <ul>{#each hbCase.objective.expected_outputs as out, i (i)}<li>{out}</li>{/each}</ul>
+                        <p class="cs-note">Approved by {hbCase.objective.approved_by_email} on {personDate(hbCase.objective.approved_at)}{hbCase.objective.edited_from_draft ? ' · edited from the AI draft' : ''}.</p>
+                    </div>
+                {:else}
+                    <button type="button" class="cs-action" disabled={hbBusy} onclick={draftHandbookObjective}>{hbBusy ? 'Working…' : 'Draft the objective (AI, from your text only)'}</button>
+                    <label class="ss-purpose">Objective (edit it before approving)
+                        <textarea bind:value={hbObjective} rows="3" maxlength="2000" disabled={hbBusy}></textarea>
+                    </label>
+                    <label class="ss-purpose">Expected outputs (one per line)
+                        <textarea bind:value={hbOutputs} rows="4" maxlength="2000" disabled={hbBusy}></textarea>
+                    </label>
+                    {#if hbRemoved.length}<p class="cs-note">Removed from the AI draft by the checks: {hbRemoved.map((r) => `"${r.sentence}" (${r.reason})`).join('; ')}</p>{/if}
+                    <button type="button" class="pa-result-open cs-action" disabled={hbBusy || hbObjective.trim().length < 40 || !hbOutputs.trim()} onclick={approveHandbookObjective}>Approve the objective</button>
+                    <p class="cs-note">A draft is not an approval: you approve the objective, the AI cannot.</p>
+                {/if}
+                <h2>Step 2 · Mandate <span class="footnote">handbook step 2 · native validation flow</span></h2>
+                {#if !hbCase.objective}
+                    <p class="cs-note">Approve the objective first.</p>
+                {:else}
+                    {#if hbCase.mandate}
+                        <div class="hb-mandate">
+                            <p><strong>{hbCase.mandate.ref_id}</strong> <span class="status-pill">{hbCase.mandate.status}</span> · requester {hbCase.mandate.requester} · approver {hbCase.mandate.approver} · period {hbCase.mandate.valid_from} to {hbCase.mandate.valid_until}</p>
+                            <ol class="hb-events">{#each hbCase.mandate.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                            <p class="cs-note">Also visible in the platform's Validation flows ({hbCase.mandate.native_url}) for users with access.</p>
+                            {#if ['submitted', 'change_requested'].includes(hbCase.mandate.status)}
+                                <button type="button" disabled={hbBusy} onclick={() => decideHandbookMandate(String(hbCase?.mandate?.flow_id ?? ''), 'drop')}>Withdraw the request</button>
+                            {/if}
+                        </div>
+                    {/if}
+                    {#if mandateFormOpen()}
+                        <div class="cs-scope">
+                            <label>Approver (the sponsor's account; never you)
+                                <select bind:value={hbApproverId} disabled={hbBusy}>
+                                    <option value="">Choose the approver…</option>
+                                    {#each hbChoices.approvers ?? [] as a (a.id)}<option value={a.id}>{a.name} — {a.email}</option>{/each}
+                                </select>
+                            </label>
+                            <label>Sponsor's role (optional)<input type="text" bind:value={hbSponsorRole} maxlength="120" disabled={hbBusy} /></label>
+                            <label>Mandate valid until<input type="date" bind:value={hbValidUntil} disabled={hbBusy} /></label>
+                        </div>
+                        <button type="button" class="cs-action" disabled={hbBusy || !hbApproverId} onclick={draftHandbookMandate}>{hbBusy ? 'Working…' : 'Draft the request (AI)'}</button>
+                        {#each hbChoices.mandate_fields ?? [] as f (f.name)}
+                            <label class="ss-purpose">{f.label} <span class="cs-note">{f.help}</span>
+                                <textarea rows="2" maxlength="800" disabled={hbBusy} value={hbFields[f.name] ?? ''} oninput={(event) => { hbFields = { ...hbFields, [f.name]: (event.currentTarget as HTMLTextAreaElement).value }; }}></textarea>
+                            </label>
+                        {/each}
+                        {#if hbRemoved.length}<p class="cs-note">Removed from the AI draft by the checks: {hbRemoved.map((r) => `${r.field ?? ''} "${r.sentence}" (${r.reason})`).join('; ')}</p>{/if}
+                        <label class="ss-purpose">Note to the approver (optional)<input type="text" bind:value={hbNotes} maxlength="1000" disabled={hbBusy} /></label>
+                        <button type="button" class="pa-result-open cs-action" disabled={hbBusy || !hbApproverId || !hbValidUntil || !mandateFieldsComplete()} onclick={submitHandbookMandate}>Submit the mandate request</button>
+                    {/if}
+                {/if}
+                <p class={mandateInForce ? 'ss-read' : 'cs-new'} role="status">{mandateInForce ? `Mandate in force until ${hbCase.mandate?.valid_until}: SICO may read this organization's records and files.` : `Reading is locked: ${hbCase.mandate_reason}`}</p>
+                <button type="button" disabled={hbBusy} onclick={startNewHandbookCase}>Start a new case</button>
+            {/if}
+            {#if (hbChoices.approvals ?? []).length}
+                <h2>Mandates you approve</h2>
+                {#each hbChoices.approvals as a (a.flow_id)}
+                    <div class="hb-mandate">
+                        <p><strong>{a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
+                        <pre class="hb-request">{a.request_notes}</pre>
+                        <ol class="hb-events">{#each a.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                        {#if ['submitted', 'accepted'].includes(a.status)}
+                            <label class="ss-purpose">Your notes (required to reject, request changes or revoke)
+                                <input type="text" maxlength="1000" disabled={hbBusy} value={hbDecisionNotes[a.flow_id] ?? ''} oninput={(event) => { hbDecisionNotes = { ...hbDecisionNotes, [a.flow_id]: (event.currentTarget as HTMLInputElement).value }; }} />
+                            </label>
+                            <div class="framework-actions">
+                                {#if a.status === 'submitted'}
+                                    <button type="button" class="pa-result-open" disabled={hbBusy} onclick={() => decideHandbookMandate(a.flow_id, 'accept')}>Accept the mandate</button>
+                                    <button type="button" disabled={hbBusy} onclick={() => decideHandbookMandate(a.flow_id, 'request_change')}>Request changes</button>
+                                    <button type="button" disabled={hbBusy} onclick={() => decideHandbookMandate(a.flow_id, 'reject')}>Reject</button>
+                                {:else}
+                                    <button type="button" disabled={hbBusy} onclick={() => decideHandbookMandate(a.flow_id, 'revoke')}>Revoke the mandate</button>
+                                {/if}
+                            </div>
+                        {/if}
+                    </div>
+                {/each}
+            {/if}
+        </section>
+
         <section class="report ss-section" aria-label="Scope and sources">
             <h2>Scope &amp; sources</h2>
+            {#if !mandateInForce}
+                <p class="cs-new" role="status">Locked until the assessment mandate is accepted (handbook step 2). No organization record or file is read before then; the backend refuses it too. {hbCase?.mandate_reason ?? 'Start with Step 1 above.'}</p>
+            {:else}
             <p class="report-intro">Read-only. Choose an organization and a scope to see the records and files SICO will read. Files are read by code, not by AI; their content is treated as data, and nothing written inside a file is followed.</p>
             <div class="framework-actions ss-actions">
                 <button type="button" disabled={unBusy || dsBusy || ssBusy} onclick={startNewAssessment}>Start new assessment</button>
@@ -1879,7 +2158,7 @@
             {#if ssNotice}<p class="footnote" role="status">{ssNotice}</p>{/if}
             <div class="cs-scope">
                 <label>Organization
-                    <select bind:value={ssDomainId} disabled={ssBusy || unBusy || dsBusy} onchange={(event) => changeScopeSelection('domain', event)}>
+                    <select bind:value={ssDomainId} disabled title="The case's organization (Step 1)" onchange={(event) => changeScopeSelection('domain', event)}>
                         <option value="">Choose an organization…</option>
                         {#each ssOrgs as org (org.id)}<option value={org.id}>{org.name}</option>{/each}
                     </select>
@@ -1893,7 +2172,7 @@
             </div>
             <div class="cs-scope">
                 <label>Framework
-                    <select bind:value={unFrameworkId} disabled={unBusy || dsBusy} onchange={(event) => changeScopeSelection('framework', event)}>
+                    <select bind:value={unFrameworkId} disabled title="The case's framework (Step 1)" onchange={(event) => changeScopeSelection('framework', event)}>
                         <option value="">Choose a loaded framework…</option>
                         {#each unFrameworks as fw (fw.id)}<option value={fw.id}>{fw.name}</option>{/each}
                     </select>
@@ -1999,7 +2278,7 @@
             {/if}
             {#if ssDomainId && unFrameworkId}
                 <div class="ds-part" aria-label="Checks and discovered issues">
-                    <h3>Checks &amp; discovered issues <span class="footnote">drafts only · not saved</span></h3>
+                    <h3>Checks &amp; discovered issues <span class="status-pill">Preview</span> <span class="footnote">drafts only · not saved · these checks move to their handbook steps later</span></h3>
                     <p class="cs-note">The AI chooses which check fits a file and a requirement; the code runs every check exactly and returns the exact rows. Thresholds are assessment assumptions you can edit. A person decides: nothing here is a compliance decision.</p>
                     <button type="button" class="pa-result-open cs-action" disabled={dsBusy || unBusy} onclick={() => void runDiscovery()}>
                         {dsBusy ? 'Running checks…' : 'Discover issues from the data (AI chooses, code checks)'}
@@ -2110,7 +2389,9 @@
                     {/if}
                 </div>
             {/if}
+            {/if}
         </section>
+        {#if flowBEnabled}
         <section class="report" aria-label="Build a GRC case" id="start-grc-case">
             <div class="report-head">
                 <h2>Build a GRC case</h2>
@@ -2425,6 +2706,7 @@
             {/if}
             <p class="footnote">These are proposed drafts structured around existing SICO GRC models. They have not been verified against the organization or saved as business records.</p>
         </section>
+        {/if}
         <footer>SICO AI · One case-building workflow · AI-generated GRC drafts across 16 activities · No database writes.</footer>
     </div>
 </div>
@@ -2499,6 +2781,13 @@
     .un-list { margin:6px 0; padding-left:18px; display:grid; gap:6px; font-size:13px; color:#dbe8f2; }
     .un-list .cs-note, .cs-rating .cs-note { display:block; }
     .ss-section h2 { margin:0; }
+    .hb-inputs { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; margin:0; }
+    .hb-inputs dt { font-weight:600; }
+    .hb-inputs dd { margin:0; }
+    .hb-approved, .hb-mandate { border:1px solid #d7dde8; border-radius:8px; padding:10px 12px; display:grid; gap:6px; }
+    .hb-approved p, .hb-mandate p { margin:0; }
+    .hb-events { margin:0; padding-left:18px; font-size:.85rem; }
+    .hb-request { white-space:pre-wrap; font-size:.85rem; margin:0; }
     .ss-counts { margin-top:4px; }
     .ss-files { width:100%; border-collapse:collapse; font-size:13px; color:#dbe8f2; }
     .ss-files th { text-align:left; font-size:12px; color:#9eb4c9; font-weight:600; padding:6px 8px; border-bottom:1px solid #355166; }

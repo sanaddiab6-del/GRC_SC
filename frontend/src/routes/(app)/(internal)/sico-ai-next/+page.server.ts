@@ -813,6 +813,47 @@ export const actions = {
             return fail(502, { scope_sources_error: 'SICO could not read the scope.' });
         }
     },
+    // Handbook steps 1-2: the server-side case, its objective and its mandate (native validation flow).
+    // The backend decides everything (who may approve, R1); this action only passes allowlisted fields.
+    handbook_case: async (event) => {
+        if (!hasAiOnboardingSession(event)) return fail(401, { handbook_error: 'Sign in again.' });
+        const form = await event.request.formData();
+        let raw: Record<string, unknown>;
+        try {
+            const text = String(form.get('payload') ?? '{}');
+            if (text.length > 20000) throw new Error('too long');
+            raw = JSON.parse(text);
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid');
+        } catch {
+            return fail(400, { handbook_error: 'Invalid request.' });
+        }
+        const action = String(raw.action ?? '');
+        if (!HANDBOOK_ACTIONS.includes(action)) return fail(400, { handbook_error: 'Unknown request.' });
+        const payload: Record<string, unknown> = { action };
+        for (const key of ['case_id', 'flow_id', 'domain_id', 'framework_id', 'approver_id']) {
+            const value = String(raw[key] ?? '');
+            if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
+        }
+        const texts: [string, number][] = [['assessment_type', 40], ['custom_type', 120], ['objective_text', 2000],
+            ['text', 2000], ['sponsor_role', 120], ['decision', 20], ['notes', 1000]];
+        for (const [key, max] of texts) if (raw[key] !== undefined) payload[key] = String(raw[key] ?? '').slice(0, max);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.valid_until ?? ''))) payload.valid_until = String(raw.valid_until);
+        if (Array.isArray(raw.expected_outputs)) {
+            payload.expected_outputs = raw.expected_outputs.slice(0, 12).map((x) => String(x ?? '').slice(0, 200));
+        }
+        if (raw.fields && typeof raw.fields === 'object' && !Array.isArray(raw.fields)) {
+            const fields = raw.fields as Record<string, unknown>;
+            payload.fields = Object.fromEntries(HANDBOOK_MANDATE_FIELDS.map((k) => [k, String(fields[k] ?? '').slice(0, 800)]));
+        }
+        try {
+            const response = await fetchAiOnboardingBackend(event, '/ai/workforce/handbook-case/', payload);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) return fail(response.status, { handbook_error: caseSaveMessage(data) });
+            return { handbook_case: data };
+        } catch {
+            return fail(502, { handbook_error: 'SICO could not reach the case service. Nothing was changed.' });
+        }
+    },
     // Review & save to SICO (2026-12-03): plan / preview / save one stage of the accepted case
     // drafts through the backend adapter and the engagement prepare -> approve -> commit path.
     case_save_scope: async (event) => {
@@ -1024,6 +1065,8 @@ function planWeaknesses(raw: unknown): { sentence: string; subject_words: string
 const PRE_ASSESSMENT_MAX_FACTS = 13;
 
 const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HANDBOOK_ACTIONS = ['get', 'start', 'draft_objective', 'approve_objective', 'draft_mandate', 'submit_mandate', 'decide'];
+const HANDBOOK_MANDATE_FIELDS = ['sponsor', 'authority', 'confidentiality', 'access_boundaries', 'testing_permissions', 'escalation'];
 
 function preAssessmentMessage(data: Record<string, any>): string {
     const reason = typeof data?.failure_reason === 'string' ? ` (${data.failure_reason.slice(0, 80)})` : '';
