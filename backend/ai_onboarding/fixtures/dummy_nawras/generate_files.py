@@ -326,6 +326,11 @@ def main() -> None:
     write_csv("laptop_encryption_report.csv", ["device", "user", "department", "os", "encryption_method", "encryption_status",
                                                "compliance", "last_check_in"], rows)
 
+    # The hand-written "Register claims" section (expected verdicts of the seeded claims) lives ONLY in
+    # the answer key: keep it when the generated part is rewritten.
+    previous = KEY.read_text(encoding="utf-8") if KEY.exists() else ""
+    marker = chr(10) + "## Register claims"
+    kept = previous[previous.find(marker):] if marker in previous else ""
     KEY.write_text("""# Nawras Pay (DUMMY): answer key
 
 Fictional test organization for the SICO data-driven input. **Do not upload this file to the platform.**
@@ -351,7 +356,7 @@ Row numbers count the header as row 1 (CSV, XLSX and DOCX tables); PDF locators 
 - 20 assets (5 without owner: the same 5 as in the inventory file), each labelled with its department.
 - Suppliers (entities): Nile Contact Center (DUMMY), Amazon Web Services (DUMMY record), PayEase Payroll Services (DUMMY).
 - Teams per department (owners of assets and files).
-""", encoding="utf-8")
+""" + kept, encoding="utf-8")
     print(f"Wrote {len(list(OUT.iterdir()))} files to {OUT} and the answer key to {KEY}")
 
 

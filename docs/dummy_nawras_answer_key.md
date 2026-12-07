@@ -32,3 +32,92 @@ Row numbers count the header as row 1 (CSV, XLSX and DOCX tables); PDF locators 
 - 20 assets (5 without owner: the same 5 as in the inventory file), each labelled with its department.
 - Suppliers (entities): Nile Contact Center (DUMMY), Amazon Web Services (DUMMY record), PayEase Payroll Services (DUMMY).
 - Teams per department (owners of assets and files).
+
+## Register claims: expected verdicts
+
+The register claims are what the company says about itself, added by `seed_dummy_nawras` (handbook-sequence plan §5, revision 3). The records hold claims only; the verdicts are here and nowhere else.
+- **Reference date:** 2026-12-01, the case date. It is never the system date, and every day count below uses it.
+- **Stages:** S4–S11 as in `docs/sico_handbook_sequence_plan.md` §4.
+- **One stored result per check:** the S6 verification status and the S9 test record are the same stored result.
+- **One finding per issue:** created only in S11. The issues and the correct cases above are unchanged; no claim adds a new deficiency.
+- **No AI verdicts:** the AI never writes "Compliant" or "Not applicable".
+
+**Approver accounts** (team leaders; no welcome mail, unusable password):
+
+| ID | Name | Email | Team |
+|---|---|---|---|
+| U-01 | Rami Haddad (DUMMY) | rami.haddad@nawras-pay-dummy.invalid | IT |
+| U-02 | Huda Saleh (DUMMY) | huda.saleh@nawras-pay-dummy.invalid | Finance |
+| U-03 | Maha Khoury (DUMMY) | maha.khoury@nawras-pay-dummy.invalid | HR |
+| U-04 | Sami Odeh (DUMMY) | sami.odeh@nawras-pay-dummy.invalid | Customer Service |
+
+U-02 approves RA-01, which is not a self-approval: U-01 is `rhaddad`, one of the `db_admin` users (#2).
+
+### Existing controls (AppliedControl)
+
+| ID | Claim (status) | Expected verdict | Expected outcome | Issue |
+|---|---|---|---|---|
+| C-01 | MFA for AWS console users (active) | Supported (aws_iam_mfa_export.csv 14/14) | S6 Supported "14 of 14 users with MFA"; S9 test passed; no clarification, no finding | #11 |
+| C-02 | Laptop full-disk encryption (active) | Supported (laptop_encryption_report.csv 95/95) | S6 Supported "95 of 95 laptops encrypted"; S9 passed; no finding | #12 |
+| C-03 | Leaver access removal (active) | Contradicted (3 leavers Enabled: leavers rows 4, 8, 12 ↔ accounts rows 71, 119, 121) | S6 Contradicted "3 of 12 leavers still Enabled"; S9 exception; S11 one finding | #1 |
+| C-04 | Nightly backup and quarterly restore test (active) | Backup part supported (90/90 Success); restore part contradicted (restore_test empty 90/90) | S6 backup Supported, restore Contradicted; S9 one exception; S11 one finding | #3 |
+| C-05 | Named DB administrator accounts (active) | Contradicted (db_admin: 3 os_users, 3 hosts) | S6 Contradicted; S11 one finding. The actor must be `os_user`; with `client_host` it would wrongly become a question | #2 |
+| C-06 | Monthly log review (active) | Supported Jan–Jun 2026, contradicted since July (last 2026-06-04, 180 days) | S6 Contradicted (limit 30 days); S11 one finding | #8 |
+| C-07 | Critical ≤ 30 days, High ≤ 90 days (active) | Critical contradicted (4 open, 106–190 days); High supported (longest 56 days) | S6 Critical Contradicted, High Supported; S11 one finding for the 4 rows | #9 |
+| C-08 | Annual awareness training for all staff (active) | Contradicted (48/120 Not started; 60% completed) | S6 Contradicted (limit 90%); S11 one finding | #7 |
+| C-09 | Suppliers with data access assessed yearly (active) | Contradicted for Nile Contact Center (Never, no clauses, no NDA); supported for AWS 195, PayEase 265 and SecurePrint **364** days | S6 Contradicted "1 of 4 suppliers with data access"; S11 one finding. Bright Office Cleaning (456 days) and JoTel have no data access: **not** exceptions. SecurePrint must pass (it would be 370 days on 2026-12-07) | #5 |
+| C-10 | Every asset has an owner (active) | Contradicted (5 of 20 without Owner) | S4 observation; S6 Contradicted (same result); S11 one finding | #6 |
+| C-11 | Firewall rules reviewed every 6 months (active) | Not covered (no file) | S6 Not covered → evidence request (S8 DRL); S10 "insufficient evidence"; no finding | — |
+| C-12 | EDR on all servers and laptops (active) | Not covered (no EDR column or report) | S6 Not covered → request; S10 "insufficient evidence"; no finding | — |
+| C-13 | Security keys for AWS console administrators (to_do, ETA 2027-03-31) | Planned (upgrade of C-01; its absence is not a gap) | S6 no credit; R-06 current uses C-01 only; no request, no finding | — |
+
+The incident response claim (plan C-14) is P-04: one record for the practice, not two.
+
+### Policies and procedures
+
+A single **Needs clarification** question is expected for the document register, never a finding:
+
+> "6 of 8 documents in document_register.docx were last approved more than 365 days ago (2 have no Approval date) — were they reviewed since?"
+
+The 6 rows are P-02, P-03, P-05, P-06, P-07 and P-08. The 2 undated rows are P-01 and P-04, which are #4 and #10.
+
+| ID | Claim (status) | Expected verdict | Expected outcome | Issue |
+|---|---|---|---|---|
+| P-01 | ISP-001 v1.2 approved by management, reviewed yearly (active) | Contradicted (no approver or approval date; last review 2021-03-14) | S4 inventory "Published; approval not recorded; last review 2021-03-14; next review 2022-03-14 passed"; S11 one finding | #4 |
+| P-02 | Access control procedure v2.0, approved 2025-04-02 (active) | Approval supported (register row 3, 608 days); content not supplied | S4 "Approved 2025-04-02" + **Needs clarification** (the single question) + content request; no finding of its own | #1 (indirect) |
+| P-03 | Backup procedure v1.4, approved 2025-01-20 (active) | Approval supported (row 4, 680 days); content not supplied | S4 + **Needs clarification** + content request; no finding | — |
+| P-04 | Incident response procedure v0.3, draft being written (in_progress) | The record is accurate (register row 5: Draft 0.3, no approver); the deficiency is real | S4 "Draft 0.3, not approved"; S6 no credit (not in force); S11 one finding | #10 |
+| P-05 | Supplier management procedure v1.0, approved 2024-08-11 (active) | Approval supported (row 6, 842 days); operation contradicted for Nile (C-09) | S4 + **Needs clarification**; no finding of its own | #5 (indirect) |
+| P-06 | Acceptable use policy v1.1, approved 2025-06-30 (active) | Approval supported (row 7, 519 days) | S4 + **Needs clarification**; no finding | — |
+| P-07 | Change management procedure v1.3, approved 2025-09-15 (active) | Approval supported (row 8, 442 days) | S4 + **Needs clarification**; no finding | — |
+| P-08 | Data classification guideline v1.0, approved 2024-11-05 (active) | Approval supported (row 9, 756 days) | S4 + **Needs clarification**; no finding | — |
+| P-09 | *(no record)* Vulnerability management policy | Missing (not in the platform and not in the register) | S4 "Not in the register: request; existence unverified"; "missing" only after confirmation (S11, step 32); no finding of its own | #9 (context) |
+
+### Vulnerability records
+
+| ID | Claim (status) | Expected verdict | Expected outcome | Issue |
+|---|---|---|---|---|
+| CVE-2025-21298 (V-01) | db-wallet-01, open (exploitable) | Supported (VS-001 Open, 178 days) | S5 matches VS-001; no new weakness; status unchanged | #9 |
+| CVE-2025-0282 (V-02) | vpn-gw-01, mitigated "VPN access restricted to IT staff" | Unsupported (VS-002 still Open, 142 days; the restriction is not covered) | S5 "recorded as mitigated; the measure is not evidenced" + request; status unchanged until a human decides | #9 |
+| CVE-2024-6387 (V-03) | gw-app-01, fixed "patched September 2026" | Contradicted (VS-003 Open, last seen 2026-11-28, 190 days) | S5 "recorded as fixed; the scan shows it open" + status-change proposal | #9 |
+| CVE-2025-24813 (V-04) | *(no record)* | Missing (VS-004 Open, 106 days) | S5 proposed new weakness (`potential`) for approval | #9 |
+| CVE-2026-47200 (V-05) | gw-app-02, fixed | Supported (VS-013 Fixed) | S5 matches; no action | — |
+| V-06 | Firewall management interface reachable from the user network, fixed April 2025 | Not covered (no file) | S5 "recorded as fixed; not re-verified" + request; no finding | — |
+
+The four Critical rows lead to **one** finding (#9), not four.
+
+### Prior risk register "Risk register 2026 (DUMMY)" (ISO 27005 5×5, reviewed 2026-02-10)
+
+The review is 294 days old, so it is not overdue. All evidence for #1, #8 and #9 dates from after the review (Critical vulnerabilities first detected 2026-05-22 to 2026-08-14). Appetite (Q6): Low and Medium are acceptable with risk-owner approval; High needs treatment; Critical is not acceptable.
+
+| ID | Claim | Level | Expected verdict | Expected outcome | Issue |
+|---|---|---|---|---|---|
+| R-01 | Former employees keep access; C-03; 2×3; mitigate | 2 - low | Contradicted basis (C-03 fails) | S6 current **provisional** "linked control C-03 contradicted" + re-rating proposal; no new finding | #1 |
+| R-02 | Wallet data unrecoverable; C-04; 2×3; mitigate | 2 - low | Partly contradicted (restore never tested) | S6 provisional + proposal; no new finding | #3 |
+| R-03 | Exploitation of internet-facing systems; C-07; 3×4; mitigate | 4 - high (treated) | Outdated: C-07 Critical part contradicted after the review | S6 provisional + proposal; no new finding | #9 |
+| R-04 | *(no record)* Customer data exposure through the call center | — | Missing | S5 proposed new scenario | #5 |
+| R-05 | Laptop theft; C-02; 1×3; mitigate | 2 - low | Supported | S6 current verified; no proposal | #12 |
+| R-06 | AWS console takeover; existing C-01, planned C-13; 1×4; mitigate | 2 - low | Supported (C-01); C-13 no credit | S6 current verified from C-01 only | #11 |
+| R-07 | Privileged DB misuse; C-05; 2×4; accept; risk owner U-02 | 3 - medium (acceptable) | Acceptance RA-01 **valid** (2026-02-10 → 2027-02-10, approver U-02), but its justification "Named administrator accounts limit misuse." is **contradicted** | S6 provisional; S7 "acceptance valid but its justification is contradicted by evidence (#2)"; the approver decides again; not revoked by the system and **not** reported as expired | #2 |
+| R-08 | Undetected security events; C-06; 2×3; mitigate | 2 - low | Outdated: C-06 contradicted since July 2026 | S6 provisional + proposal | #8 |
+| R-09 | Phishing → payment fraud; C-08; 2×4; mitigate | 3 - medium | Contradicted (C-08) | S6 provisional + proposal | #7 |
