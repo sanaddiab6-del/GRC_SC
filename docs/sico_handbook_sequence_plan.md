@@ -801,7 +801,7 @@ All four Critical rows lead to **one** finding (#9) in S11. The V-records are re
 ### 5d. Prior risk register (`RiskAssessment` "Risk register 2026 (DUMMY)", status `done`, the loaded ISO 5×5 matrix, description "Reviewed 2026-02-10"; handbook steps 15, 17, 18)
 
 - The review date is 294 days before the reference date, so the register is not overdue.
-- It is "outdated" only where evidence changed **after** the review. For example, the four Critical vulnerabilities were opened between 2026-05-25 and 2026-08-17.
+- It is "outdated" only where evidence changed **after** the review. For example, the four Critical vulnerabilities were first detected between 2026-05-22 and 2026-08-14 (scan `first_detected`).
 - L / I are positions 1–5 on the loaded matrix. Level = matrix grid value, and Q6 appetite as in S5.
 - Levels: R-01 2×3 "2 - low"; R-02 2×3 "2 - low"; R-03 3×4 "4 - high" (treated: mitigate); R-05 1×3 "2 - low"; R-06 1×4 "2 - low"; R-07 2×4 "3 - medium" (accepted by its risk owner, U-02: within the appetite); R-08 2×3 "2 - low"; R-09 2×4 "3 - medium". No High or Critical risk is accepted.
 - No stored rating is changed by the AI. Re-rating is a proposal for the risk owner (HB p.17–18).
