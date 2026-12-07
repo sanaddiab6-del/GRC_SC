@@ -110,6 +110,17 @@ APPROVERS = [
 ]
 APPROVER_OBSERVATION = "DUMMY approver account of Nawras Pay (DUMMY). Fictional person; no login."
 
+# The executive sponsor (handbook step 2): the account that approves the assessment mandate. Same safety
+# rules as the approvers: .invalid email, no mailing, unusable password, DUMMY marker. Leads no team.
+SPONSOR = ("U-05", "Nadia", "Azzam (DUMMY)", "nadia.azzam@" + APPROVER_EMAIL_DOMAIN, "Executive sponsor")
+SPONSOR_OBSERVATION = ("DUMMY executive sponsor account of Nawras Pay (DUMMY). Fictional person; no password is "
+                       "stored (a temporary demo password may be set by hand and removed after the demo).")
+
+
+def dummy_user_emails() -> list[str]:
+    """Every DUMMY account the seed creates: the four approvers and the sponsor."""
+    return [a[3] for a in APPROVERS] + [SPONSOR[3]]
+
 # Existing controls: (ref_id, name, category, status, owner department, eta or None, claim).
 CONTROLS = [
     ("C-01", "MFA for AWS console users (DUMMY)", "technical", "active", "IT", None,

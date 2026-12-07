@@ -26,7 +26,7 @@ def full_fingerprint() -> dict:
 
 
 BASE = ("Domain 1, Perimeter 4, FilteringLabel 4, Team 4, Entity 3, Asset 20, Evidence (with file) 13")
-CLAIMS = ("User (approver) 4, Team leader 4, AppliedControl 13, Policy 3, AppliedControl (procedure) 5, "
+CLAIMS = ("User (approver) 4, Team leader 4, User (sponsor) 1, AppliedControl 13, Policy 3, AppliedControl (procedure) 5, "
           "Vulnerability 5, RiskAssessment 1, RiskScenario 8, RiskAcceptance 1")
 
 
@@ -67,9 +67,11 @@ class DummyNawrasSeedTests(TestCase):
             dry = self.run_cmd("seed_dummy_nawras", "--dry-run")
             self.assertIn(f"Would create: {BASE}, Extra department label 1, {CLAIMS}", dry)
             listed = [line for line in dry.splitlines() if line.startswith("  + ")]
-            self.assertEqual(len(listed), 4 + 4 + 13 + 8 + 5 + 1 + 8 + 1)  # every new claim record, by name
+            self.assertEqual(len(listed), 4 + 4 + 1 + 13 + 8 + 5 + 1 + 8 + 1)  # every new claim record, by name
             for _id, first, last, email, _dept in ds.APPROVERS:
                 self.assertIn(f"  + User (approver): {first} {last} <{email}>", dry)
+            _sid, first, last, email, role = ds.SPONSOR
+            self.assertIn(f"  + User (sponsor): {first} {last} <{email}> [{role}]", dry)
             self.assertIn("  + AppliedControl (procedure): P-04 Incident response procedure (DUMMY) [in_progress]", dry)
             self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
             self.assertEqual(User.objects.count(), outside[3])
@@ -78,7 +80,7 @@ class DummyNawrasSeedTests(TestCase):
             again = self.run_cmd("seed_dummy_nawras")
             self.assertEqual(again.splitlines()[0].strip(), "Created:")  # second run: nothing new
             self.assertIn(f"Already present: {BASE}, {CLAIMS}", again)
-            self.assertEqual(len(mail.outbox), 0)  # approver accounts: no welcome mail
+            self.assertEqual(len(mail.outbox), 0)  # approver and sponsor accounts: no welcome mail
 
             domain = Folder.objects.get(name=ds.DOMAIN)
             counts = {m.__name__: m.objects.filter(folder=domain).count()
@@ -104,6 +106,15 @@ class DummyNawrasSeedTests(TestCase):
                 self.assertIn("(DUMMY)", user.last_name)
                 self.assertFalse(user.has_usable_password())
                 self.assertEqual(Team.objects.get(folder=domain, name=ds.TEAMS[dept][0]).leader, user)
+            # The executive sponsor: same safety rules, no team, no group, no role.
+            sponsor = User.objects.get(email=ds.SPONSOR[3])
+            self.assertTrue(sponsor.email.endswith(".invalid"))
+            self.assertIn("(DUMMY)", sponsor.last_name)
+            self.assertIn("DUMMY", sponsor.observation)
+            self.assertFalse(sponsor.has_usable_password())
+            self.assertFalse(sponsor.user_groups.exists())
+            self.assertFalse(Team.objects.filter(leader=sponsor).exists())
+            users[sponsor.email] = sponsor
             acceptance = RiskAcceptance.objects.get(folder=domain)
             self.assertEqual(acceptance.approver.email, ds.APPROVERS[1][3])  # U-02, Finance Team lead
             self.assertLess(acceptance.approver.date_joined, acceptance.created_at)
@@ -137,9 +148,9 @@ class DummyNawrasSeedTests(TestCase):
             self.assertIn("DRY RUN", dry_delete)
             self.assertIn("AppliedControl 21, Vulnerability 5, RiskAssessment 1, RiskScenario 8, RiskAcceptance 1",
                           dry_delete)
-            self.assertIn("Approver accounts: " + ", ".join(sorted(users)), dry_delete)
+            self.assertIn("DUMMY accounts (approvers, sponsor): " + ", ".join(sorted(users)), dry_delete)
             self.assertTrue(Folder.objects.filter(pk=domain.pk).exists())
-            self.assertEqual(User.objects.count(), outside[3] + 4)
+            self.assertEqual(User.objects.count(), outside[3] + 5)
             self.run_cmd("delete_dummy_nawras")
             self.assertFalse(Folder.objects.filter(pk=domain.pk).exists())
             self.assertEqual(grc_state(), before)
@@ -164,18 +175,18 @@ class DummyNawrasSeedTests(TestCase):
             domain = Folder.objects.get(name=ds.DOMAIN)
             self.assertEqual(list(Team.objects.filter(folder=domain).values_list("leader", flat=True)), [None] * 4)
 
-            self.run_cmd("seed_dummy_nawras")  # S0: claims + approver accounts on top of the base
+            self.run_cmd("seed_dummy_nawras")  # S0/S1: claims + approver and sponsor accounts on top of the base
             self.assertNotEqual(full_fingerprint(), pre_s0)
             dry = self.run_cmd("delete_dummy_nawras", "--claims-only", "--dry-run")
             self.assertIn("Would remove (claims only): AppliedControl 21, Vulnerability 5, RiskAssessment 1, "
-                          "RiskScenario 8, RiskAcceptance 1, Team leader reset 4, User 4", dry)
+                          "RiskScenario 8, RiskAcceptance 1, Team leader reset 4, User 5", dry)
             listed = [line for line in dry.splitlines() if line.startswith("  - ")]
-            self.assertEqual(len(listed), 21 + 5 + 1 + 8 + 1 + 1 + 4 + 4)  # + the register's metric history
+            self.assertEqual(len(listed), 21 + 5 + 1 + 8 + 1 + 1 + 4 + 5)  # + the register's metric history
             for word in ("Asset:", "Evidence", "Entity:", "Perimeter:", "FilteringLabel:"):
                 self.assertFalse([line for line in listed if word in line], word)  # nothing from the base seed
             self.assertEqual(len([line for line in listed if line.startswith("  - Team leader -> None:")]), 4)
             self.assertIn("DRY RUN: nothing deleted.", dry)
-            self.assertEqual(User.objects.filter(email__in=[a[3] for a in ds.APPROVERS]).count(), 4)
+            self.assertEqual(User.objects.filter(email__in=ds.dummy_user_emails()).count(), 5)
 
             self.run_cmd("delete_dummy_nawras", "--claims-only")
             after = full_fingerprint()
@@ -209,3 +220,40 @@ class DummyNawrasSeedTests(TestCase):
             self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
             with self.assertRaises(SystemExit):
                 self.run_cmd("delete_dummy_nawras", "--dry-run")
+
+    def test_seed_refuses_to_take_over_a_real_account_with_the_sponsor_email(self):
+        from iam.models import Folder, User
+
+        iso_matrix()
+        User.objects.create_user(email=ds.SPONSOR[3], first_name="Real", last_name="Person")
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            with self.assertRaises(SystemExit) as refused:
+                self.run_cmd("seed_dummy_nawras", "--dry-run")
+            self.assertIn("not a DUMMY account", str(refused.exception))
+            self.assertFalse(Folder.objects.filter(name=ds.DOMAIN).exists())
+
+    def test_delete_refuses_while_a_dummy_account_holds_a_mandate(self):
+        """A mandate (ValidationFlow) approved by the sponsor keeps the account: --claims-only refuses; the full
+        delete removes the domain's flows with the domain."""
+        from core.models import FlowEvent, ValidationFlow
+        from iam.models import Folder, User
+
+        iso_matrix()
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            self.run_cmd("seed_dummy_nawras")
+            domain = Folder.objects.get(name=ds.DOMAIN)
+            sponsor = User.objects.get(email=ds.SPONSOR[3])
+            requester = User.objects.create_user(email="requester@example.invalid")
+            flow = ValidationFlow.objects.create(folder=domain, requester=requester, approver=sponsor,
+                                                 request_notes="Mandate (DUMMY test)")
+            FlowEvent.objects.create(validation_flow=flow, event_type="submitted", event_actor=requester,
+                                     folder=domain)
+            for args in (("--claims-only", "--dry-run"), ("--claims-only",)):
+                with self.assertRaises(SystemExit) as refused:
+                    self.run_cmd("delete_dummy_nawras", *args)
+                self.assertIn(flow.ref_id, str(refused.exception))
+            self.assertTrue(User.objects.filter(pk=sponsor.pk).exists())
+            self.run_cmd("delete_dummy_nawras")  # the flow is inside the domain: it goes with it
+            self.assertFalse(ValidationFlow.objects.filter(pk=flow.pk).exists())
+            self.assertFalse(User.objects.filter(email__in=ds.dummy_user_emails()).exists())
+            self.assertTrue(User.objects.filter(pk=requester.pk).exists())

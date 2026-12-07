@@ -2,10 +2,12 @@
 
 --dry-run lists what would be deleted. The domain is found by its exact name and must carry
 the DUMMY description written by seed_dummy_nawras; nothing outside it is touched.
-The approver accounts (users have no folder) are found by their exact DUMMY emails from the dataset
-and must carry the DUMMY marker; they are deleted after the domain.
+The approver and sponsor accounts (users have no folder) are found by their exact DUMMY emails from
+the dataset and must carry the DUMMY marker; they are deleted after the domain. Deletion is refused
+while a DUMMY account is requester or approver of a validation flow (an assessment mandate) that
+would survive: outside the domain, or anywhere with --claims-only.
 
---claims-only removes ONLY the register claims and approver accounts added by S0 (found by the exact
+--claims-only removes ONLY the register claims and approver/sponsor accounts added by S0/S1 (found by the exact
 ref_ids and names of the dataset), resets to empty the team leaders that are approver accounts, and
 leaves the base seed (domain, departments, teams, suppliers, assets, files) untouched. It refuses when
 the prior risk register holds risk scenarios the dataset does not know (they would go with it).
@@ -32,11 +34,12 @@ class Command(BaseCommand):
         from iam.models import Folder, User
         from tprm.models import Entity
 
-        users = list(User.objects.filter(email__in=[a[3] for a in ds.APPROVERS]).order_by("email"))
+        users = list(User.objects.filter(email__in=ds.dummy_user_emails()).order_by("email"))
         for user in users:
             if "DUMMY" not in (user.observation or "") + (user.last_name or ""):
                 raise SystemExit(f"Refused: the account {user.email} is not marked DUMMY.")
         domain = Folder.objects.filter(name=ds.DOMAIN, content_type=Folder.ContentType.DOMAIN).first()
+        self.refuse_live_mandates(users, None if options["claims_only"] else domain)
         if options["claims_only"]:
             return self.claims_only(domain, users, options["dry_run"])
         if domain is None and not users:
@@ -44,7 +47,7 @@ class Command(BaseCommand):
             return
         if domain is None:
             self.stdout.write("The DUMMY domain does not exist.")
-            self.stdout.write("Approver accounts: " + ", ".join(u.email for u in users))
+            self.stdout.write("DUMMY accounts (approvers, sponsor): " + ", ".join(u.email for u in users))
             if options["dry_run"]:
                 self.stdout.write("DRY RUN: nothing deleted.")
                 return
@@ -63,7 +66,7 @@ class Command(BaseCommand):
         files = [r.attachment.name for r in EvidenceRevision.objects.filter(folder=domain) if r.attachment]
         self.stdout.write(f"Domain {domain.pk} '{domain.name}': " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         self.stdout.write(f"Uploaded files: {len(files)}")
-        self.stdout.write("Approver accounts: " + (", ".join(u.email for u in users) or "none"))
+        self.stdout.write("DUMMY accounts (approvers, sponsor): " + (", ".join(u.email for u in users) or "none"))
         if options["dry_run"]:
             self.stdout.write("DRY RUN: nothing deleted.")
             return
@@ -74,6 +77,25 @@ class Command(BaseCommand):
             for user in users:
                 user.delete()  # after the domain: its actor, email address and team links go with it
         self.stdout.write("Deleted the DUMMY domain and its records.")
+
+    @staticmethod
+    def refuse_live_mandates(users, domain):
+        """A DUMMY account that is requester or approver of a validation flow that would survive the delete
+        (outside `domain`; anywhere when domain is None) is not deleted: its mandate history would lose who
+        asked or approved."""
+        from django.db.models import Q
+
+        from core.models import ValidationFlow
+
+        if not users:
+            return
+        flows = ValidationFlow.objects.filter(Q(requester__in=users) | Q(approver__in=users))
+        if domain is not None:
+            flows = flows.exclude(folder=domain)
+        refs = sorted(f.ref_id or str(f.pk) for f in flows)
+        if refs:
+            raise SystemExit("Refused: DUMMY accounts are requester or approver of validation flows (mandates) "
+                             f"that would remain: {refs}. Remove or keep those cases first.")
 
     def claims_only(self, domain, users, dry: bool):
         from core.models import (AppliedControl, HistoricalMetric, RiskAcceptance, RiskAssessment, Team,
@@ -136,4 +158,4 @@ class Command(BaseCommand):
             for user in users:
                 user.delete()  # its actor and email address go with it
             HistoricalMetric.objects.filter(model="RiskAssessment", object_id__in=register_ids).delete()  # last
-        self.stdout.write("Removed the S0 register claims and approver accounts.")
+        self.stdout.write("Removed the S0 register claims and the DUMMY approver and sponsor accounts.")

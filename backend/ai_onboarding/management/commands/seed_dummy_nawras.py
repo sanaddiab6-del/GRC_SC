@@ -13,7 +13,9 @@ perimeter field in this platform, so each carries its department's native label
 Register claims (what the company says about itself): existing applied controls, policies and
 procedures, vulnerability records, a prior risk register on the loaded ISO 27005 5x5 matrix and one
 risk acceptance. Four team-lead approver accounts are created FIRST (no welcome mail, unusable
-password) and set as team leaders. Users have no folder: they are found by their exact DUMMY email.
+password) and set as team leaders. One executive sponsor account (the approver of the assessment
+mandate, handbook step 2) is created the same way and leads no team. Users have no folder: they are
+found by their exact DUMMY email.
 --dry-run lists every record it would create.
 """
 from __future__ import annotations
@@ -47,8 +49,8 @@ class Command(BaseCommand):
         # Checked before anything is written (uploaded files included).
         if self.risk_matrix() is None:
             raise SystemExit(f"Missing prerequisite: the risk matrix {ds.RISK_MATRIX_URN} is not loaded.")
-        for approver in ds.APPROVERS:
-            self.approver_user(approver[3])  # refuses a non-DUMMY account with a DUMMY email
+        for email in ds.dummy_user_emails():
+            self.approver_user(email)  # refuses a non-DUMMY account with a DUMMY email
         self.items: list[str] = []
         if self.dry:
             self.plan()
@@ -122,6 +124,8 @@ class Command(BaseCommand):
             team = Team.objects.filter(folder=domain, name=ds.TEAMS[dept][0]).first() if domain else None
             led = team is not None and user is not None and team.leader_id == user.pk
             self.count("Team leader", not led, f"{ds.TEAMS[dept][0]} <- {first} {last}")
+        _sid, first, last, email, role = ds.SPONSOR
+        self.count("User (sponsor)", self.approver_user(email) is None, f"{first} {last} <{email}> [{role}]")
         for ref, name, _cat, status, *_ in ds.CONTROLS:
             self.count("AppliedControl", not exists(AppliedControl, ref_id=ref), f"{ref} {name} [{status}]")
         for ref, name, category, status, *_ in ds.DOCUMENTS:
@@ -234,6 +238,12 @@ class Command(BaseCommand):
                 team.save(update_fields=["leader"])
             elif team.leader_id != user.pk:
                 raise SystemExit(f"Refused: {team.name} already has another leader.")
+        _sid, first, last, email, role = ds.SPONSOR
+        sponsor = self.approver_user(email)
+        self.count("User (sponsor)", sponsor is None, f"{first} {last} <{email}> [{role}]")
+        if sponsor is None:  # same safety rules as the approvers: no mail, unusable password, no group
+            User.objects._create_user(email=email, password=None, mailing=False, initial_group=None,
+                                      first_name=first, last_name=last, observation=ds.SPONSOR_OBSERVATION)
         user_actors = {uid: Actor.objects.get(user=user) for uid, user in users.items()}
 
         def owner(code):
