@@ -387,7 +387,8 @@ Stage list:
   - the accounts are created before RA-01 (RA-01's approver is not null);
   - a fixture-consistency test that checks the §5 claims against the 13 files by code;
   - no two seeded `AppliedControl` rows share a practice key.
-- **Restore:** `before-hb-s00` + DB dump (the live seed is a DB write).
+- **Restore:** `before-hb-s00` + DB dump `C:\Users\Eqra\sico-backups\before-hb-s00.dump` (the live seed is a DB write).
+- **Rollback of S0 alone:** `delete_dummy_nawras --claims-only` (dry-run first). It removes only the S0 claims, the register's metric history and the 4 accounts, and resets the 4 team leaders to empty. A test proves that the state afterwards equals the pre-S0 state exactly.
 
 ### S1: Objective and mandate (steps 1, 2)
 - **Scope:**
@@ -542,7 +543,7 @@ Stage list:
   - acceptance follows the Q6 appetite. Low and Medium are acceptable with risk-owner approval. High is accepted only by executive management. Critical can never be accepted.
 - **Tests:**
   - an acceptance without an authorized approver is refused;
-  - a High acceptance by a non-executive is refused;
+  - **mandatory (Q19):** a High risk acceptance without executive approval is refused (test DB; the dummy has no executive account yet);
   - a Critical acceptance is refused;
   - RA-01 is reported as valid with a contradicted justification.
 - **Restore:** `before-hb-s07`.
@@ -893,7 +894,13 @@ Expected effect on the answer key:
 | Q16 stage size | One stage at a time, with STOP and review after each | §4 |
 | Q17 RA-01 approver | The Finance Team lead (U-02). No self-approval | §5.1, §5d |
 
-### 7b. Still open
+### 7b. Decisions after the S0 review (human, 2026-12-07)
 
-1. **Q18, matrix levels vs appetite:** the matrix has five levels and the Q6 appetite names four. Applied mapping: "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical. Confirm.
-2. **Q19, executive management in the dummy:** there is no executive account. No High acceptance is seeded, so nothing needs one yet. Should a "(DUMMY)" executive account be added when S7 is tested?
+| Q | Decision | Applied in |
+|---|---|---|
+| Q18 matrix levels vs appetite | **Confirmed.** "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical | §4 S5, S7; §5d |
+| Q19 executive account | **Deferred.** No "(DUMMY)" executive account for now. A test-DB test that refuses a High risk acceptance without executive approval is **mandatory in S7** | §4 S7 |
+
+### 7c. Still open
+
+None at the end of S0.
