@@ -1,6 +1,20 @@
 # SICO handbook sequence plan: steps 1–45 against the current build
 
-Status: **planning document, for review before any implementation.** Read-only work. No code, settings, DB records, containers or volumes were changed to write it. Branch `feature/sico-grc-45`, HEAD `dded463` (2026-12-07).
+Status: **planning document, for review before any implementation.** Read-only work. No code, settings, DB records, containers or volumes were changed to write it. Branch `feature/sico-grc-45` (2026-12-07).
+
+Revision 2 applies the first review. Changed:
+- §3: step 3 depends on step 2; new flags D0 and D12.
+- §4: stages re-cut so S1 = steps 1–2; numbering is now S0–S14.
+- §4: new rules for a single stored check run and a fixed reference date.
+- §5: native status mapping, approver accounts, the incident-response merge (C-14 = P-04) and the expected outcome per record.
+- §6 and §7: I12 corrected (the current code uses the system date); new I13; a proposed answer to Q4; Q15 updated; Q17 added.
+
+Also changed in §5, so that no record adds a deficiency beyond the 10 answer-key issues (rule 1):
+- the prior register was reviewed on 2026-02-10, not 2025-06-15, so it is not overdue;
+- RA-01 runs from 2026-02-10 to 2027-02-10, so it is not expired;
+- C-13 is now a planned upgrade of C-01, not VPN MFA, whose absence would be a gap;
+- V-06 is recorded as `fixed`, not as an open weakness;
+- the C-09 claim no longer says "before the contract", which no file can show.
 
 **Do not upload this file to the platform.** Section 5 contains expected answers for the dummy organization.
 
@@ -211,8 +225,8 @@ Each step's inputs are taken from the step text and HB B4 (p.53). A **⚠** mark
 | Step | Needs outputs of | Current flow | Flag |
 |---|---|---|---|
 | 1 | — (the management conversation) | Flow A drafts the objective *after* scope (5) and framework (4) are picked | ⚠ D1: order inverted (why must guide what; HB p.3, p.5) |
-| 2 | 1 | — | — |
-| 3 | 1 (+ existing records) | Understand profile | — |
+| 2 | 1 | No mandate step | — (missing) |
+| 3 | 1, **2** (permission to request records: "Do not assume that being a GRC officer grants unrestricted access", HB p.3–4) + existing records | Scope & sources reads the organization's files and the Understand profile drafts from them, with no mandate | ⚠ D0: organization files are read before any authorization exists |
 | 4 | 3 (sector, jurisdiction) | Framework picked as an initial input | Allowed: HB B1 (p.51) names framework + edition as one of the three initial inputs |
 | 5 | 1, 3, 4 | Perimeter chosen first; scope draft after | ⚠ D1 (same as step 1) |
 | 6 | 3, 5 | — | — |
@@ -225,7 +239,7 @@ Each step's inputs are taken from the step text and HB B4 (p.53). A **⚠** mark
 | 13 | 10, 11, (12) | Flow B A5 from the objective only | ⚠ D4: does not use the Flow A assets / CIA |
 | 14 | 10, 13, evidence | Flow B A5; Flow A turns scan rows into findings | ⚠ D4 / D2 |
 | 15 | 10–14 | Flow B A6 from the objective only | ⚠ D4 |
-| 16 | 9, 10, 15 + control evidence | Not present | — (missing) |
+| 16 | 9, 10, 15 + control evidence | Not present | — (missing). When added, it must reuse the stored check results and not run the checks a second time (⚠ D12) |
 | 17 (current) | 12, 15, **16 verified** | `risk_rating.py` never sets current | **No violation.** The example in the brief was verified: code does not lower current without step 16. Flow B A15 "residual risk" drafts exist before 16/25/26: ⚠ D5 |
 | 17 (target) / 18 | 12, 15–17 (current) | `risk_rating.py` proposes target and treatment together with inherent, before any current exists | ⚠ D6: HB p.17 says target "is an estimate finalized during treatment planning" |
 | 19 | 4, 5 | Pre-Assessment scaffold | — |
@@ -234,7 +248,7 @@ Each step's inputs are taken from the step text and HB B4 (p.53). A **⚠** mark
 | 22 | 19–21 + reuse of 9/10/14/16 | Flow B A9 from the objective | ⚠ D4 |
 | 23 | 21, 22 | — | — |
 | 24 | 19–23 | Scope & sources + "evidence supports" right after 11 | ⚠ D8 |
-| 25 | **16** (the control under test), 19, 21, 22, 12 (criteria) | Discovery tests run after 11, with no control and no workbook. Thresholds are code defaults (`discovery.py:59`) | ⚠ D8 |
+| 25 | **16** (the control under test), 19, 21, 22, 12 (criteria), 5 (reference date) | Discovery tests run after 11, with no control and no workbook. Thresholds are code defaults (`discovery.py:59`). The reference date is the system date (`discovery_views.py:89` `timezone.localdate()`). Results are not stored, so a re-run can produce the same finding again | ⚠ D8, ⚠ D12 |
 | 26 | 9, 16, 24, 25 | — | — |
 | 27 | 19, 20, **24–26** | Pre-Assessment rates from objective quotes | ⚠ D9 |
 | 28 | 19, 20, 27 | Native score over the D9 ratings and the D7 N/A | ⚠ (inherits D7, D9) |
@@ -251,6 +265,7 @@ Each step's inputs are taken from the step text and HB B4 (p.53). A **⚠** mark
 | 41–45 | 38–40 / 25, 31, 38 / 17, 27, 42 / 12, 38, 41–43 / 4, risks, policies | — | — |
 
 Summary of the flags:
+- **D0:** organization files are read before the mandate (step 2).
 - **D1:** the objective is not first.
 - **D2:** document review outputs findings instead of an inventory.
 - **D3:** classification without approved criteria.
@@ -262,6 +277,7 @@ Summary of the flags:
 - **D9:** ratings before evidence.
 - **D10:** gaps and findings before risk, compliance preparation and root cause.
 - **D11:** improvement, remediation and report drafts before validated findings.
+- **D12:** check results are not stored and the date comes from the system clock. Steps 16 and 25 need the same results, and running the checks twice could produce duplicate findings or a different result on another day.
 
 ---
 
@@ -275,13 +291,31 @@ Rules for every stage:
 - **Generic logic:** no company name in logic. Extend the `test_discovery_generic.py` grep test to every new module.
 - **No AI "Compliant" and no AI "Not applicable".**
 
+**Rule R1: no organization data before the mandate.** No organization file or record is read, and nothing is sent to the model about the organization, until the S1 mandate is approved. Before that, only the objective text the user typed and the framework list may be used. The basis is HB p.3–4, step 2: "You need permission to request sensitive records … Do not assume that being a GRC officer grants unrestricted access". The plan (p.34) adds that the backend denies execution that is not approved.
+
+**Rule R2: one run per check, stored.** A discovery check runs **once per assessment**, and its result is stored with the case.
+- **Key:** check id, check type, parameters, assumption value, reference date, and the SHA-256 of every input file (evidence id and revision included).
+- **Stored value:** outcome, counts, failing units with locators, the condition text, and the stage that first ran it.
+- **Reuse:** a later stage with the same key reuses the stored result, with no re-run and no model call.
+- **Re-run:** only when the key changes (a new file revision, edited parameters or assumptions, or another reference date). The old result is kept as history and marked superseded.
+- **Who uses it:**
+  - S6 (step 16) reads the result **as a verification status only**, and creates no findings;
+  - S9 (step 25) reuses **the same stored result as the test record**;
+  - findings are created only in S11 (steps 29–32), from stored results.
+- **Basis:** HB p.27 "Do not start a second disconnected assessment"; HB p.22–23 (reuse earlier records); HB p.36–37 (no duplicates).
+- **Where it is stored:** depends on Q2.
+
+**Rule R3: fixed assessment reference date.** The evidence period and the reference date are recorded with the case at the scope step (S2; HB p.5, "evidence period"). Every date-based check uses that recorded date: `stale_date`, `open_too_long`, `document_field` and any later one. **The current system date is never used.**
+- Today the code passes `timezone.localdate()` (`discovery_views.py:89`).
+- For Nawras Pay (DUMMY) the date is 2026-12-01, the as-of date of the files.
+
 Each stage ends with a STOP:
 1. The user reviews a live run on Nawras Pay (DUMMY) against the answer key.
 2. **Human approval.**
 3. Save point: push, plus image tags.
 
 Restore points:
-- git tag `before-hb-sNN` on the commit before the stage;
+- git tag `before-hb-sNN` on the commit before stage SNN (`before-hb-s00` … `before-hb-s14`);
 - image tags `sanadcom-{backend,frontend,huey}:before-hb-sNN`;
 - for a stage that writes to the live DB, `pg_dump` to `C:\Users\Eqra\sico-backups\before-hb-sNN.dump`.
 
@@ -291,115 +325,171 @@ Rollback for any stage:
 3. If records were saved, remove them with a per-stage delete command (dry-run first), or restore the dump after approval.
 4. Never drop volumes.
 
+Stage list:
+
+| Stage | Handbook steps | Scope (one line) | Tag |
+|---|---|---|---|
+| S0 | — | Prerequisites: decisions, dummy approver accounts, dummy enrichment, case storage | `before-hb-s00` |
+| S1 | 1, 2 | Objective, then mandate; no organization data read before the mandate is approved | `before-hb-s01` |
+| S2 | 3, 4, 5 | Organization profile, framework register, scope with evidence period and reference date | `before-hb-s02` |
+| S3 | 6, 7 | Stakeholders/RACI, project plan, DRL starter, kickoff templates | `before-hb-s03` |
+| S4 | 8, 9, 10, 11 | Governance review, document inventory, asset reconciliation, C/I/A and criticality | `before-hb-s04` |
+| S5 | 12, 13, 14, 15 | Methodology, threats, weakness register from evidence, risk scenarios | `before-hb-s05` |
+| S6 | 16, 17 | Existing-control verification (stored results, no findings), inherent and current risk | `before-hb-s06` |
+| S7 | 18 | Treatment, target, acceptance through the native workflow | `before-hb-s07` |
+| S8 | 19, 20, 21, 22 | Workbook (all not assessed), applicability by a human, questions, DRL | `before-hb-s08` |
+| S9 | 23, 24, 25, 26 | Interviews from supplied notes, evidence register, test records (stored results), design/operating | `before-hb-s09` |
+| S10 | 27, 28 | Rating proposals, human-set results, score and coverage | `before-hb-s10` |
+| S11 | 29, 30, 31, 32 | Gaps, root cause, findings (created once), validation and responses | `before-hb-s11` |
+| S12 | 33, 34, 35, 36, 37 | Proposed controls, policies, standards, procedures, version-bound approval | `before-hb-s12` |
+| S13 | 38, 39, 40 | Remediation plan, report from stored numbers, management decisions | `before-hb-s13` |
+| S14 | 41, 42, 43, 44, 45 | Monitoring, retest and closure, reassessment, KPI/KRI, calendar | `before-hb-s14` |
+
 ### S0: Prerequisites (no handbook step)
 - **Scope:**
   - decisions in §7;
-  - dummy enrichment (§5): seed + delete commands, and the answer-key update;
-  - where a case lives server-side (Q2).
+  - **dummy approver accounts** (§5 "Approver accounts"), created before any record that needs an approver;
+  - dummy enrichment (§5);
+  - seed and delete command changes, and the answer-key update;
+  - where a case lives server-side (Q2), including the store for R2.
 - **Reuse:**
   - `seed_dummy_nawras` / `delete_dummy_nawras` (extend them; do not create new commands without approval);
   - `Engagement` for case state.
 - **Acceptance:**
-  - `--dry-run` lists exactly the §5 records;
-  - delete removes only them (row counts before = after);
-  - every new record name contains "(DUMMY)";
+  - `--dry-run` of the seed lists exactly the §5 records **and the 4 approver accounts**;
+  - `--dry-run` of the delete lists the same records and accounts;
+  - delete removes only them: row counts outside the dummy domain are the same before and after;
+  - the accounts are found by their exact email list, because users have no folder;
+  - every new record name and every account name contains "(DUMMY)";
+  - the accounts are created with no welcome mail (`mailing=False`) and with an unusable password, unless Q15 decides otherwise;
   - no verdict words in any uploaded field;
-  - answer key updated;
-  - grep test passes.
-- **Tests:** seed/delete round trip on the test DB; a fixture-consistency test that checks the §5 claims against the 13 files by code.
+  - exactly one `AppliedControl` row per practice (§5 "One row per practice");
+  - the answer key is updated;
+  - the grep test passes.
+- **Tests:**
+  - seed/delete round trip on the test DB, accounts included;
+  - the accounts are created before RA-01 (RA-01's approver is not null);
+  - a fixture-consistency test that checks the §5 claims against the 13 files by code;
+  - no two seeded `AppliedControl` rows share a practice key.
 - **Restore:** `before-hb-s00` + DB dump (the live seed is a DB write).
 
-### S1: Case start and context (steps 1, 3, 4, 5)
+### S1: Objective and mandate (steps 1, 2)
 - **Scope:**
-  - Objective first. The three inputs are organization, framework + edition, objective (HB B1 p.51).
-  - Then the profile (3), the framework register (4) and the scope with limitations and evidence period (5).
-  - Persist the case. A human approves the objective and the scope.
+  - **Step 1:** the objective, typed by the user. The AI may restate it and list the expected outputs, from the typed text only (B3 p.51). The original text is kept (Plan p.34). The sponsor acknowledges it.
+  - **Step 2:** a mandate request draft listing sponsor, authority, confidentiality, access boundaries, testing permissions and escalation (HB p.3–4). A human approves it.
+  - Until the mandate is approved, the organization and framework selects may be set, but **nothing is read** (R1).
 - **Reuse / move:**
-  - `org_understanding.py` kinds `objective` / `profile` / `scope`, reordered so the objective is first;
+  - `org_understanding.py` kind `objective`, changed to take only the typed text;
+  - `Engagement.objective`;
+  - for the mandate record, `ValidationFlow` or the Engagement approval (Q7).
+- **Acceptance:**
+  - the objective is the first input;
+  - before approval, every endpoint that reads organization data refuses with a clear message: `ai/workforce/scope-sources/`, `understand/` profile/scope/asset, `discover-issues/`, the case-plan drafts and the pre-assessment;
+  - after approval, those endpoints work;
+  - a refused or revoked mandate blocks them again;
+  - no approval is ever written by the AI (B3 p.51).
+- **Tests:**
+  - one mandate-gate test per reading endpoint (refused before approval, allowed after);
+  - the objective draft makes no file or record read (mock the readers and assert 0 calls).
+- **Restore:** `before-hb-s01` (+ DB dump if the mandate record is written to the live DB).
+
+### S2: Organization, frameworks, scope (steps 3, 4, 5)
+- **Scope:**
+  - profile (3);
+  - framework register with the exact edition (4);
+  - scope with limitations, exclusions, **evidence period and reference date** (5; R3);
+  - persist the case;
+  - a human approves the scope.
+- **Reuse / move:**
+  - `org_understanding.py` kinds `profile` / `scope`;
   - `scope_sources.py`;
   - `authorized_framework_source.py`;
-  - `Engagement.objective` / `plan`;
+  - `Engagement.plan`;
   - the browser checkpoint (`sicoScopeSourcesCheckpoint.ts`) until there is server state.
 - **Acceptance:**
   - a changed objective changes the plan (Plan p.10);
   - exclusions and limitations are recorded separately (HB p.5);
-  - no verdict text (existing gates);
+  - the reference date (2026-12-01 for Nawras Pay (DUMMY)) is stored with the case and shown with every later date-based result;
   - the approved objective and scope are visible after a reload.
-- **Tests:** order of calls; persistence; approval required before step 2 starts.
-- **Restore:** `before-hb-s01`.
-
-### S2: Authorization, stakeholders, plan (steps 2, 6, 7)
-- **Scope:**
-  - mandate request draft plus human approval;
-  - RACI proposal from Teams / Actors, where code checks one accountable role per activity;
-  - project plan, DRL starter, kickoff agenda and minutes template.
-- **Reuse:** `ValidationFlow` or the Engagement approval (Q7); `Team`, `Actor`; `TaskTemplate`.
-- **Acceptance:**
-  - no person name that is not in the platform;
-  - a meeting is never marked as held (Plan p.10);
-  - without an approved mandate, file reading for tests (S8) and saving are refused (Plan p.34), as Q7 decides.
-- **Tests:** a RACI with two accountable roles is refused; a mandate denial test.
+- **Tests:**
+  - persistence;
+  - approval required before S3;
+  - **reference date:** with the case date 2026-12-01 and the system clock set to a later day, e.g. 2026-12-07, the supplier-assessment check keeps the SecurePrint (DUMMY) row (2025-12-02) **within** 365 days (364 days). With the system date it would be 370 days and wrongly fail;
+  - the same test for `open_too_long` and `document_field` (they use the case date, not the clock).
 - **Restore:** `before-hb-s02`.
 
-### S3: Current situation (steps 8, 9, 10, 11)
+### S3: Stakeholders and plan (steps 6, 7)
+- **Scope:**
+  - RACI proposal from Teams / Actors (team leaders from S0), where code checks one accountable role per activity;
+  - project plan, DRL starter, kickoff agenda and minutes template.
+- **Reuse:** `Team` (leader, deputies), `Actor`, `TaskTemplate`; legacy `engagement_plan.py` (verify first).
+- **Acceptance:**
+  - no person name that is not in the platform;
+  - a meeting is never marked as held (Plan p.10).
+- **Tests:** a RACI with two accountable roles is refused.
+- **Restore:** `before-hb-s03`.
+
+### S4: Current situation (steps 8, 9, 10, 11)
 - **Scope:**
   - governance review (mostly requests in the dummy);
   - **document inventory** (statuses, missing vs not supplied, preliminary clause mapping);
   - asset reconciliation by code (inventory file ↔ platform records);
   - C/I/A plus criticality by an approved rule.
 - **Reuse / move:**
-  - **MOVE** Discovery's document reading (`document_field`, `stale_date` on registers) here. It outputs inventory rows, not findings.
+  - **MOVE** Discovery's document reading (`document_field`, `stale_date` on registers) here. It outputs inventory rows and review questions, not findings. Results are stored under R2.
   - **MOVE** the Understand asset reviews here.
   - `scope_sources.py`.
 - **Acceptance (Nawras):**
-  - ISP-001 shows "approval not recorded, last review 2021-03-14" as an observation;
-  - the IR procedure shows as Draft 0.3;
-  - after S0, the vulnerability management policy shows as "not in register: request" (not "missing");
+  - every §5b record shows the expected outcome in §5;
+  - the approval-date question is asked **once** for the document register, not once per document;
   - the 20 assets are reconciled against the 20 inventory rows, with the 5 missing owners as observations;
   - 0 findings are created in this stage.
-- **Tests:** inventory status rules; reconciliation (match, missing, extra); "not supplied ≠ missing".
-- **Restore:** `before-hb-s03`.
+- **Tests:** inventory status rules; reconciliation (match, missing, extra); "not supplied ≠ missing"; stored results written with their key.
+- **Restore:** `before-hb-s04`.
 
-### S4: Risk methodology and identification (steps 12, 13, 14, 15)
+### S5: Risk methodology and identification (steps 12, 13, 14, 15)
 - **Scope:**
   - methodology record: matrix, appetite and authority, human-approved;
   - threats per asset;
-  - **weakness register from evidence**, using handbook statuses mapped to `Vulnerability.status`;
+  - **weakness register from evidence**, using handbook statuses mapped to `Vulnerability.status` (§5 mapping);
   - risk scenarios in the HB p.15 formula.
 - **Reuse / move:**
   - `risk_rating.py` matrix reading;
-  - the A5 / A6 contracts in `quality_sico_drafts_v5.py`, fed with the S3 data context instead of the objective;
-  - Discovery file profiles (`enumerate_options`) as evidence context.
+  - the A5 / A6 contracts in `quality_sico_drafts_v5.py`, fed with the S4 data context instead of the objective (Q4 proposed answer);
+  - Discovery file profiles (`enumerate_options`) as evidence context;
+  - any check on the scan file runs once (R2).
 - **Acceptance:**
-  - the 4 Critical CVEs appear as "reported" weaknesses with locators;
-  - they are deduped against the existing records from §5 (V-01..V-03, V-05);
-  - CVE-2025-24813 is proposed as new;
+  - every §5c and §5d record shows the expected outcome in §5;
   - the leavers / accounts mismatch appears as a weakness "requires testing", not a finding;
   - no scenario without asset, threat and weakness links;
   - no Cartesian product.
-- **Tests:** status mapping; dedupe; link resolution.
-- **Restore:** `before-hb-s04`.
+- **Tests:** status mapping; dedupe against existing `Vulnerability` rows; link resolution.
+- **Restore:** `before-hb-s05`.
 
-### S5: Existing controls and risk evaluation (steps 16, 17)
+### S6: Existing controls and risk evaluation (steps 16, 17)
 - **Scope:**
   - read the existing `AppliedControl` / `Policy` records;
-  - a claim-vs-evidence verdict per control (supported / contradicted / not covered), with coverage computed by code;
+  - a claim-vs-evidence **verification status** per control (supported / contradicted / not covered), with coverage computed by code;
   - evidence requests for "not covered";
   - inherent proposals;
   - **current only where step 16 verified the controls**, otherwise provisional.
 - **Reuse / move:**
-  - **MOVE** `discovery_checks.ratio_threshold` / `cross_file_match` / `open_too_long` here as verification of claimed controls;
+  - **MOVE** the running of `discovery_checks` (`ratio_threshold`, `cross_file_match`, `open_too_long`, …) here, as the first stage that needs them. Each result is stored (R2).
+  - The verification status is **read** from the stored result. This stage **creates no findings** and no `Finding` rows.
   - `risk_rating.py` inherent gates.
 - **Acceptance (after S0):**
-  - C-01 and C-02 are supported;
-  - C-03, C-05, C-07 (critical part) and C-14 are contradicted;
-  - C-11 and C-12 are not covered → requests;
+  - every §5a record shows the verification status in §5;
   - C-13 (planned) gets no credit;
-  - the current rating of R-01 is not lowered by C-03.
-- **Tests:** a planned control never reduces current risk; unknown effectiveness → provisional.
-- **Restore:** `before-hb-s05`.
+  - the current rating of R-01 is not lowered by C-03;
+  - 0 findings are created.
+- **Tests:**
+  - a planned control never reduces current risk;
+  - unknown effectiveness → provisional;
+  - the stage writes 0 `Finding` rows;
+  - running the stage twice with the same files makes 0 new check runs.
+- **Restore:** `before-hb-s06`.
 
-### S6: Risk treatment (step 18)
+### S7: Risk treatment (step 18)
 - **Scope:**
   - strategy proposals;
   - treatment actions with owner, deadline and closure evidence;
@@ -412,11 +502,11 @@ Rollback for any stage:
 - **Acceptance:**
   - all four strategies can be represented;
   - "accept" creates no `RiskAcceptance` by itself;
-  - RA-01 is flagged as expired (§5).
+  - RA-01 shows the expected outcome in §5.
 - **Tests:** an acceptance without an authorized approver is refused.
-- **Restore:** `before-hb-s06`.
+- **Restore:** `before-hb-s07`.
 
-### S7: Compliance preparation (steps 19, 20, 21, 22)
+### S8: Compliance preparation (steps 19, 20, 21, 22)
 - **Scope:**
   - workbook scaffold where every row is `not_assessed`;
   - applicability proposals (applicable / pending / out of scope) with justification; **N/A only by a human**;
@@ -431,26 +521,34 @@ Rollback for any stage:
   - 0 AI `not_applicable`;
   - each DRL item links to a requirement and a file or request.
 - **Tests:** scaffold count; no N/A from code or AI; DRL dedupe.
-- **Restore:** `before-hb-s07` + DB dump, because the scaffold writes an audit.
+- **Restore:** `before-hb-s08` + DB dump, because the scaffold writes an audit.
 
-### S8: Interviews, evidence, tests, effectiveness (steps 23, 24, 25, 26)
+### S9: Interviews, evidence, tests, effectiveness (steps 23, 24, 25, 26)
 - **Scope:**
   - interview intake from supplied notes only;
   - evidence register;
-  - **control tests**: a Discovery plan becomes a test linked to a requirement assessment, a control and a DRL item, with population and sample recorded;
+  - **control test records**;
   - design-vs-operating proposals.
+- **Test records:** each test record **is** the stored R2 result, linked to a requirement assessment, a control and a DRL item, with population and sample recorded.
+  - A check that S4–S6 already ran is **not** run again.
+  - A check that no earlier stage needed runs here once and is stored.
 - **Reuse / move:**
-  - **MOVE** `discovery.py` planning and running, and `discovery_checks.py`, unchanged in logic;
+  - **MOVE** the `discovery.py` planning (the model proposes check plans) and the stored results;
+  - `discovery_checks.py`, unchanged in logic;
   - `scope_sources.py` locators.
 - **Acceptance:**
   - all 10 answer-key issues appear as test exceptions;
   - the 2 correct cases pass;
-  - the approval-date rule shows as clarification;
-  - every test names the control claim it tests (§5).
-- **Tests:** the existing discovery tests, re-pointed; a test with no control → "untested control" note, not a finding.
-- **Restore:** `before-hb-s08`.
+  - the approval-date rule shows as a clarification;
+  - every test names the control claim it tests (§5);
+  - the S6 verification status and the S9 test record for the same control come from the same stored result id.
+- **Tests:**
+  - the existing discovery tests, re-pointed;
+  - a test with no control → "untested control" note, not a finding;
+  - S9 makes 0 check runs for keys that S6 stored.
+- **Restore:** `before-hb-s09`.
 
-### S9: Ratings and results (steps 27, 28)
+### S10: Ratings and results (steps 27, 28)
 - **Scope:**
   - rating proposals (partial / not implemented / insufficient evidence) with rationale;
   - a human sets the result;
@@ -463,10 +561,14 @@ Rollback for any stage:
   - a "not covered" control gives "insufficient evidence", not "non-compliant";
   - coverage and pending are shown.
 - **Tests:** status transitions; denominator rules (C7).
-- **Restore:** `before-hb-s09`.
+- **Restore:** `before-hb-s10`.
 
-### S10: Gaps, root cause, findings, validation (steps 29, 30, 31, 32)
-- **Scope:** gap register with types; root-cause questions; findings with cause and severity; management response record.
+### S11: Gaps, root cause, findings, validation (steps 29, 30, 31, 32)
+- **Scope:**
+  - gap register with types;
+  - root-cause questions;
+  - findings with cause and severity, **created only here** from the stored R2 results;
+  - management response record.
 - **Reuse / move:**
   - **MOVE** Discovery's merge and primary-requirement logic (`discovery.py:996-1060`) here;
   - `Finding` statuses;
@@ -475,36 +577,41 @@ Rollback for any stage:
   - an evidence gap stays separate from a confirmed failure;
   - each finding has criteria, condition, evidence, cause (or "proposed") and consequence;
   - severity follows approved criteria;
-  - a disagreement is recorded, not deleted.
-- **Tests:** gap typing; a finding without a cause is refused as "final".
-- **Restore:** `before-hb-s10` (+ dump if findings are saved).
+  - a disagreement is recorded, not deleted;
+  - a "Needs clarification" result never becomes a finding without a human answer.
+- **Tests:**
+  - **no duplicate finding for the same rows across stages.** Run S4 → S6 → S9 → S11 on Nawras Pay (DUMMY), then run S11 again. Each answer-key issue has exactly one `Finding`. No two findings share the same (requirement, file SHA-256, failing row set). The second S11 run creates 0 findings;
+  - gap typing;
+  - a finding without a cause is refused as "final".
+- **Restore:** `before-hb-s11` (+ dump if findings are saved).
 
-### S11: Improvement (steps 33–37)
+### S12: Improvement (steps 33–37)
 - **Scope:** proposed controls from validated findings; the document decision engine; policies, standards and procedures; version-bound approval.
-- **Reuse / move:** **MOVE** A7 and A8 (`quality_sico_drafts_v5.py` contracts), fed by S5 and S10; `ValidationFlow`.
+- **Reuse / move:** **MOVE** A7 and A8 (`quality_sico_drafts_v5.py` contracts, prompts unchanged; Q4), fed by S6 and S11; `ValidationFlow`.
 - **Precondition:** the document-body decision (Q10).
 - **Acceptance:**
   - an adequate access procedure with failed operation → a procedure/workflow fix, not a duplicate policy (HB p.30);
   - vulnerability management → a full policy draft, after confirmation.
-- **Restore:** `before-hb-s11`.
+- **Restore:** `before-hb-s12`.
 
-### S12: Remediation, report, decisions (steps 38–40)
+### S13: Remediation, report, decisions (steps 38–40)
 - **Reuse / move:**
-  - **MOVE** A12 and A16;
+  - **MOVE** A12 and A16 (prompts unchanged; Q4);
   - `case_draft_commit_adapter.py` remediation stage;
   - `core/generators.py`.
 - **Acceptance:**
   - one action can link many risks and findings;
   - every number in the report equals a stored value;
   - decisions are recorded with actor, version and time.
-- **Restore:** `before-hb-s12`.
+- **Restore:** `before-hb-s13`.
 
-### S13: Monitoring (steps 41–45)
+### S14: Monitoring (steps 41–45)
 - **Reuse:** metrology, `TaskTemplate` recurrence, Huey (the image must be rebuilt; Baseline C10).
 - **Acceptance:**
   - a missing denominator gives "unknown", not 0 or 100% (Plan p.17);
-  - closure only after a supported retest.
-- **Restore:** `before-hb-s13`.
+  - closure only after a supported retest;
+  - a retest is a new stored result (new file SHA-256) and never overwrites the original test.
+- **Restore:** `before-hb-s14`.
 
 ---
 
@@ -513,86 +620,164 @@ Rollback for any stage:
 Purpose: give Nawras Pay (DUMMY) the claims a company makes about itself, so that steps 9, 14, 15, 16, 17, 18, 25 and 26 can test claim against evidence.
 
 Consistency rules:
-1. Every claim below is either supported or contradicted by the 13 existing files, or it is about something the files do not cover. No claim creates a new deficiency beyond the 10 answer-key issues.
-   - So there are **no** content rules on classification. The inventory lists the Production wallet database as Medium/Internal, and a classification rule could turn that into an unplanned issue.
-   - There are **no** "next review" dates on approved documents.
-2. Records hold the **claim only**. Verdicts, "wrong" / "outdated" labels and answer-key numbers go **only** into `docs/dummy_nawras_answer_key.md`, in a new section "Register claims: expected verdicts". This document is planning only and must never be uploaded either.
-3. Names contain "(DUMMY)". Owners are existing teams. As-of date: 2026-12-01.
+1. Every claim below is either supported or contradicted by the 13 existing files, or it is about something the files do not cover. No claim creates a new deficiency beyond the 10 answer-key issues. In particular:
+   - there are **no** content rules on classification. The inventory lists the Production wallet database as Medium/Internal, and a classification rule could turn that into an unplanned issue;
+   - there are **no** "next review" dates on approved documents;
+   - the prior register was reviewed **within** 365 days of the reference date;
+   - the risk acceptance is **not** expired;
+   - the planned control is an upgrade of a control that is already supported.
+
+   Each of these would otherwise be a new deficiency.
+2. Records hold the **claim only**. Verdicts, labels such as "wrong" or "outdated", expected outcomes and answer-key numbers go **only** into `docs/dummy_nawras_answer_key.md`, in a new section "Register claims: expected outcomes". This document is planning only and must never be uploaded either.
+3. Names contain "(DUMMY)". Owners are existing teams. The reference date is **2026-12-01**: every day count below is counted to that date (§4 R3).
 4. "Missing" items are **absent** records. Steps 9, 14 and 15 are expected to notice them.
 5. Seeded only through the extended seed command (S0), after approval and a DB dump.
 
+"Expected outcome" in the tables below is what the system must show, and at which stage. Three rules apply to all records:
+- per §4 R2, every check result is produced once and reused, so "S6" and "S9" name the **same** stored result;
+- a finding is created only in S11, **once** per answer-key issue;
+- no record gets "Compliant" or "Not applicable" from the AI.
+
+### 5.0 Native status mapping used in §5
+
+The meanings come from the choice labels in `backend/core/models.py`. The model defines no further meaning: there is no help text on these status fields.
+
+| Native field (locator) | Value (label) | Meaning used in §5 | Records |
+|---|---|---|---|
+| `AppliedControl.status` (4333; also `Policy`, a proxy) | `active` ("Active") | Claimed implemented and in operation. For a document row: approved and in force | C-01..C-12, P-01..P-03, P-05..P-08 |
+| | `in_progress` ("In progress") | Being implemented. For a document row: a draft being written, not in force | P-04 (= C-14) |
+| | `to_do` ("To do") | Planned, not started; gets no credit at step 16 (HB p.16) | C-13 |
+| | `on_hold`, `deprecated`, `--` | Not used | — |
+| `Vulnerability.status` (4960) | `exploitable` ("Exploitable") | Recorded as open | V-01 |
+| | `mitigated` ("Mitigated") | Recorded as still present, with its risk claimed to be reduced by another measure | V-02 |
+| | `fixed` ("Fixed") | Recorded as remediated | V-03, V-05, V-06 |
+| | `potential` ("Potential") | Not seeded. Used by S5 for a **proposed** weakness, which the handbook calls "suspected" or "reported" (HB p.14) | V-04 (proposal) |
+| | `not_exploitable`, `unaffected`, `--` | Not used | — |
+| `RiskScenario.treatment` (5566) | `mitigate` / `accept` | As recorded by the company | R-01..R-03, R-05, R-06, R-08, R-09 / R-07 |
+| | `open`, `avoid`, `transfer` | Not used | — |
+| `RiskAcceptance.state` (7659) | `accepted` ("Accepted") | Approved by `approver`, with `accepted_at` and `expiry_date` | RA-01 |
+| `RiskAssessment.status` (`Assessment.Status`, 5036) | `done` ("Done") | A completed earlier register | "Risk register 2026 (DUMMY)" |
+| `Team.leader` (8618) | a dummy user | Team lead account | the 4 accounts below |
+
+### 5.1 Approver accounts (created first in S0)
+
+These are users for the team-lead roles. They are needed before any record that has an approver, and RA-01 is the first one.
+- The names come from the existing Team descriptions (`fixtures/dummy_nawras/dataset.py:22-26`).
+- Each name contains "(DUMMY)".
+- Each email uses the reserved `.invalid` domain, so no mail can be delivered.
+- Each account is created with `mailing=False` and an unusable password, unless Q15 decides otherwise.
+- Each account is set as `Team.leader` of its team.
+- The accounts appear in the seed `--dry-run`, the delete `--dry-run` and the delete. Delete finds them by the exact email list, because users have no folder.
+
+| Account | First / last name | Email | Leader of |
+|---|---|---|---|
+| U-01 | Rami / Haddad (DUMMY) | `rami.haddad@nawras-pay-dummy.invalid` | IT Team (DUMMY) |
+| U-02 | Huda / Saleh (DUMMY) | `huda.saleh@nawras-pay-dummy.invalid` | Finance Team (DUMMY) |
+| U-03 | Maha / Khoury (DUMMY) | `maha.khoury@nawras-pay-dummy.invalid` | HR Team (DUMMY) |
+| U-04 | Sami / Odeh (DUMMY) | `sami.odeh@nawras-pay-dummy.invalid` | Customer Service Team (DUMMY) |
+
+S0 also checks by code that none of the four names appears as a leaver in `hr_leavers_2026.xlsx`.
+
+**RA-01 approver.** The proposed approver is **U-02, the Finance Team lead**, and this is Q17. The IT Team lead (U-01) would be the natural owner of an IT risk, but `rhaddad` is one of the three `db_admin` users in `prod_db_access_log.csv` (#2). An acceptance approved by one of those users would be a self-approval, which is a new issue outside the answer key.
+
+### 5.2 One row per practice
+
+| Practice | `AppliedControl` rows | Note |
+|---|---|---|
+| Incident response | **P-04 only** | C-14 is a reference to P-04, not a row. There is no operating incident-response activity in the files, so the procedure and the practice are the same claim |
+| Access removal | P-02 (document), C-03 (operating activity) | Two different things: the document and the activity it governs (HB p.8: "approved" ≠ "enforced"; step 26 design vs operation). C-03's description references P-02 by name |
+| Backup | P-03 (document), C-04 (activity) | Same pattern; C-04 references P-03 |
+| Supplier assessment | P-05 (document), C-09 (activity) | Same pattern; C-09 references P-05 |
+| Every other practice | one row each | — |
+
+`ref_id` of every seeded row is its §5 ID (C-01, P-04, …). The ID is neutral, carries no verdict, and makes the reference and the dedupe test exact.
+
 ### 5a. Existing controls (`AppliedControl`; handbook step 16)
 
-| ID | Record (status, owner) | What the company claims | Files: verdict, with locator | Type | Caught at | Answer-key link |
+| ID | Record (status, owner) | What the company claims | Files: verdict, with locator | Type | Expected outcome | Link |
 |---|---|---|---|---|---|---|
-| C-01 | MFA for AWS console users (active, IT) | Every AWS IAM user has MFA | **Supports**: `aws_iam_mfa_export.csv`, 14/14 `mfa_active` true | Correct | 16 (coverage), 25, 27 | #11 |
-| C-02 | Laptop full-disk encryption (active, IT) | All company laptops encrypted (BitLocker / FileVault) | **Supports**: `laptop_encryption_report.csv`, 95/95 Encrypted, Compliant | Correct | 16, 25 | #12 |
-| C-03 | Leaver access removal (active, HR + IT) | Accounts are disabled on the last working day, after HR notifies IT | **Contradicts**: 3 leavers still Enabled (`hr_leavers_2026.xlsx` rows 4, 8, 12 ↔ `it_active_accounts_export.csv` rows 71, 119, 121) | Wrong | 16 → 25 → 26 (operation) → 29/31 | #1 |
-| C-04 | Wallet DB backup and restore testing (active, IT) | Nightly backup of the production wallet database; restore test every quarter | Backup part **supports** (`backup_log_90_days.csv`, 90/90 Success). Restore part **contradicts** (`restore_test` empty in all 90 rows) | Partly wrong | 16, 25, 26 | #3 |
-| C-05 | Named database administrator accounts (active, IT) | Every DB administrator uses a personal named account; no shared admin accounts | **Contradicts**: `prod_db_access_log.csv`, `db_admin` used by 3 os_users from 3 hosts | Wrong | 16, 25 | #2 |
-| C-06 | Monthly security log review (active, IT) | Firewall and server logs reviewed monthly and signed off by the IT lead | **Supports** for Jan–Jun 2026; **contradicts** since July (`log_review_register.csv`, last row 2026-06-04) | Outdated (operation stopped) | 16, 25 | #8 |
-| C-07 | Vulnerability remediation deadlines (active, IT) | Critical within 30 days; High within 90 days | Critical **contradicts** (`vulnerability_scan_2026-11.csv` rows 2–5: Open 106–190 days). High **supports** (open High rows ≤ 56 days) | Partly wrong | 14, 16, 25 | #9 |
-| C-08 | Annual security awareness training (active, HR) | All staff complete the yearly course | **Contradicts**: `security_training_records.xlsx`, 48/120 Not started | Wrong | 16, 25 | #7 |
-| C-09 | Supplier security assessment (active, Finance) | Suppliers with data access are assessed before the contract and every year | **Supports** for AWS (2026-05-20), PayEase (2026-03-11) and SecurePrint (2025-12-02, 364 days: the borderline case). **Contradicts** for Nile Contact Center ("Never", no clauses, no NDA; `supplier_register.xlsx` row 2) | Partly wrong | 16, 25 | #5 |
-| C-10 | Asset ownership (active, IT) | Every asset has a named owner | **Contradicts**: `asset_inventory.xlsx` rows 7, 9, 12, 17, 20 have no Owner | Wrong | 10, 16 | #6 |
-| C-11 | Firewall rule review (active, IT) | Firewall rules reviewed every six months | **Not covered**: no firewall configuration or review file | Not covered | 16 → 22 request → 27 "insufficient evidence" | — |
-| C-12 | Endpoint protection (active, IT) | EDR agent on all servers and laptops | **Not covered**: the laptop report has no EDR column; no EDR report exists | Not covered | 16 → 22 → 27 | — |
-| C-13 | MFA for VPN remote access (`to_do`, ETA 2027-03-31, IT) | Planned | **Not covered**; planned, not existing | Planned | 16 (no credit), 17 | — |
-| C-14 | Incident response process (active, IT) | Incident response procedure in force | **Contradicts**: `document_register.docx` table 1 row 5, Draft 0.3, no approver | Wrong | 9, 16, 26 (design) | #10 |
+| C-01 | MFA for AWS console users (active, IT) | Every AWS IAM user has MFA | **Supports**: `aws_iam_mfa_export.csv`, 14/14 `mfa_active` true | Correct | **S6:** Supported, 14 of 14 users with MFA. **S9:** test passed (same stored result). No clarification, no finding | #11 |
+| C-02 | Laptop full-disk encryption (active, IT) | All company laptops encrypted (BitLocker / FileVault) | **Supports**: `laptop_encryption_report.csv`, 95/95 Encrypted, Compliant | Correct | **S6:** Supported, 95 of 95 laptops encrypted. **S9:** test passed. No clarification, no finding | #12 |
+| C-03 | Leaver access removal (active, HR + IT; references P-02) | Accounts are disabled on the last working day, after HR notifies IT | **Contradicts**: 3 leavers still Enabled (`hr_leavers_2026.xlsx` rows 4, 8, 12 ↔ `it_active_accounts_export.csv` rows 71, 119, 121) | Wrong | **S6:** Contradicted, 3 of 12 leavers still Enabled. **S9:** test exception (same result). **S11:** one finding | #1 |
+| C-04 | Wallet DB backup and restore testing (active, IT; references P-03) | Nightly backup of the production wallet database; restore test every quarter | Backup part **supports** (`backup_log_90_days.csv`, 90/90 Success). Restore part **contradicts** (`restore_test` empty in all 90 rows) | Partly wrong | **S6:** backup part Supported (90 of 90 Success); restore part Contradicted (0 of 90 with a restore test). **S9:** one exception (restore). **S11:** one finding | #3 |
+| C-05 | Named database administrator accounts (active, IT) | Every DB administrator uses a personal named account; no shared admin accounts | **Contradicts**: `prod_db_access_log.csv`, `db_admin` used by 3 os_users from 3 hosts | Wrong | **S6:** Contradicted, `db_admin` used by 3 people (os_user) from 3 hosts. **S11:** one finding. The check must use `os_user` as the actor. With `client_host` as the actor, `clarification_question` (`discovery.py:952`) turns it into a question, and that would be a wrong outcome here | #2 |
+| C-06 | Monthly security log review (active, IT) | Firewall and server logs reviewed monthly and signed off by the IT lead | **Supports** for Jan–Jun 2026; **contradicts** since July (`log_review_register.csv`, last row 2026-06-04) | Outdated (operation stopped) | **S6:** Contradicted, last review 2026-06-04, 180 days before 2026-12-01 (limit 30). **S11:** one finding | #8 |
+| C-07 | Vulnerability remediation deadlines (active, IT) | Critical within 30 days; High within 90 days | Critical **contradicts** (`vulnerability_scan_2026-11.csv` rows 2–5: Open 106–190 days). High **supports** (open High rows ≤ 56 days) | Partly wrong | **S6:** Critical part Contradicted (4 open for 106–190 days, limit 30). High part Supported (longest open High 56 days, limit 90). **S11:** one finding for the 4 rows, not four | #9 |
+| C-08 | Annual security awareness training (active, HR) | All staff complete the yearly course | **Contradicts**: `security_training_records.xlsx`, 48/120 Not started | Wrong | **S6:** Contradicted, 72 of 120 completed (60%, limit 90%). **S11:** one finding | #7 |
+| C-09 | Supplier security assessment (active, Finance; references P-05) | Suppliers with access to company or customer data are assessed at least every year | **Contradicts** for Nile Contact Center ("Never", no clauses, no NDA; `supplier_register.xlsx` row 2). **Supports** for AWS (195 days), PayEase (265 days) and SecurePrint (2025-12-02: **364 days, within 365**) | Partly wrong | **S6:** Contradicted for 1 of 4 suppliers with data access (Nile Contact Center: never assessed, no clauses, no NDA). **S11:** one finding. The population is rows with Data access ≠ "None". Bright Office Cleaning (456 days) and JoTel Connect have no data access, so they are **not** exceptions. SecurePrint must pass at the case reference date (R3) | #5 |
+| C-10 | Asset ownership (active, IT) | Every asset has a named owner | **Contradicts**: `asset_inventory.xlsx` rows 7, 9, 12, 17, 20 have no Owner | Wrong | **S4:** 5 of 20 assets without an owner, an observation. **S6:** Contradicted (same stored result). **S11:** one finding | #6 |
+| C-11 | Firewall rule review (active, IT) | Firewall rules reviewed every six months | **Not covered**: no firewall configuration or review file | Not covered | **S6:** Not covered, an evidence request goes into the S8 DRL. **S10:** proposal "insufficient evidence". No finding | — |
+| C-12 | Endpoint protection (active, IT) | EDR agent on all servers and laptops | **Not covered**: the laptop report has no EDR column; no EDR report exists | Not covered | **S6:** Not covered, an evidence request. **S10:** "insufficient evidence". No finding | — |
+| C-13 | Phishing-resistant security keys for AWS console administrators (`to_do`, ETA 2027-03-31, IT) | Planned upgrade of C-01 | Planned, not existing. Its absence is not a deficiency, because C-01 is supported | Planned | **S6:** Planned, no credit. R-06's current rating uses C-01 only. No request, no finding | — |
+| C-14 | *(no row; reference to P-04)* | The incident response claim is P-04's claim | See P-04 | Draft | See P-04 | #10 |
 
 ### 5b. Policies and procedures (`Policy` / `AppliedControl` category `procedure`; handbook step 9)
 
-| ID | Record | What the company claims | Files: verdict | Type | Caught at | Link |
+The approval-date question is produced **once** for the whole document register by the existing rule (`discovery.py:931-940`, commit `cea3802`). Its expected text, at the reference date 2026-12-01 with the 365-day policy assumption, is:
+
+> "6 of 8 documents in document_register.docx were last approved more than 365 days ago (2 have no Approval date) — were they reviewed since?"
+
+The 6 rows are P-02, P-03, P-05, P-06, P-07 and P-08. The 2 undated rows are P-01 and P-04. Their missing approval is caught by other checks (#4, #10), not by this question.
+
+| ID | Record | What the company claims | Files: verdict | Type | Expected outcome | Link |
 |---|---|---|---|---|---|---|
-| P-01 | Information security policy ISP-001 v1.2 (active, Head of IT) | Approved by management, reviewed yearly | **Contradicts**: `information_security_policy.pdf` p.1 (Approved by / Approval date empty, Last review 2021-03-14); register row 2 "Published", no approver | Outdated + unapproved | 9, 24, 29 | #4 |
-| P-02 | Access control procedure v2.0 (active) | Approved 2025-04-02 by Head of IT | **Supports** approval (register row 3). Content is **not supplied** → request. Operation is contradicted at step 25 (C-03). Approval > 365 days → "Needs clarification" (rule of `cea3802`) | Correct record | 9 (request content), 26 (adequate design?, operation fails) | #1 (indirect) |
-| P-03 | Backup procedure v1.4 (active) | Approved 2025-01-20 | **Supports** (register row 4); content not supplied | Correct record | 9 | — |
-| P-04 | Incident response procedure v0.3 (`to_do`, i.e. draft) | Draft, being written | **Supports** (register row 5: Draft 0.3). The deficiency is real | Draft | 9, 29, 34 (approve / complete) | #10 |
-| P-05 | Supplier management procedure v1.0 (active) | Approved 2024-08-11 by CFO | **Supports** (register row 6); operation contradicted for Nile (C-09) | Correct record | 9, 26 | #5 (indirect) |
-| P-06 | Acceptable use policy v1.1 (active) | Approved 2025-06-30 by CEO | **Supports** (register row 7) | Correct | 9 | — |
-| P-07 | Change management procedure v1.3 (active) | Approved 2025-09-15 | **Supports** (register row 8) | Correct | 9 | — |
-| P-08 | Data classification guideline v1.0 (active) | Approved 2024-11-05 by CEO | **Supports** (register row 9). No content claims (rule 1) | Correct | 9 | — |
-| P-09 | *(no record)* Vulnerability management policy | — | Absent from the platform and from the document register | **Missing** | 9 ("not in register: request"), 32 (confirm), 34 (create) | #9 (context) |
+| P-01 | Information security policy ISP-001 v1.2 (active, IT) | Approved by management, reviewed yearly | **Contradicts**: `information_security_policy.pdf` p.1 (Approved by / Approval date empty, Last review 2021-03-14); register row 2 "Published", no approver | Outdated + unapproved | **S4:** inventory row "Published; approval not recorded; last review 2021-03-14; next review 2022-03-14 passed". **S11:** one finding | #4 |
+| P-02 | Access control procedure v2.0 (active) | Approved 2025-04-02 by Head of IT | Approval **supported** (register row 3), 608 days old. Content **not supplied**. Operation contradicted at C-03 | Approved; clarification expected | **S4:** inventory row "Approved 2025-04-02". Included in the single **Needs clarification** question above. Evidence request for the document content. No finding of its own | #1 (indirect) |
+| P-03 | Backup procedure v1.4 (active) | Approved 2025-01-20 by Head of IT | Approval **supported** (register row 4), 680 days old. Content not supplied | Approved; clarification expected | **S4:** "Approved 2025-01-20". **Needs clarification** (same single question). Content request. No finding | — |
+| P-04 (= C-14) | Incident response procedure v0.3 (`in_progress`, IT) | A draft being written, not yet approved | **Supports** the record: register row 5, Draft 0.3, no approver. The deficiency itself is real | Draft | **S4:** inventory row "Draft 0.3, not approved". **S6:** no credit (in progress, not in force). **S11:** one finding | #10 |
+| P-05 | Supplier management procedure v1.0 (active) | Approved 2024-08-11 by CFO | Approval **supported** (register row 6), 842 days old. Operation contradicted for Nile (C-09) | Approved; clarification expected | **S4:** "Approved 2024-08-11". **Needs clarification** (same single question). No finding of its own | #5 (indirect) |
+| P-06 | Acceptable use policy v1.1 (active) | Approved 2025-06-30 by CEO | Approval **supported** (register row 7), 519 days old | Approved; clarification expected | **S4:** "Approved 2025-06-30". **Needs clarification** (same single question). No finding | — |
+| P-07 | Change management procedure v1.3 (active) | Approved 2025-09-15 by Head of IT | Approval **supported** (register row 8), 442 days old | Approved; clarification expected | **S4:** "Approved 2025-09-15". **Needs clarification** (same single question). No finding | — |
+| P-08 | Data classification guideline v1.0 (active) | Approved 2024-11-05 by CEO | Approval **supported** (register row 9), 756 days old. No content claims (rule 1) | Approved; clarification expected | **S4:** "Approved 2024-11-05". **Needs clarification** (same single question). No finding | — |
+| P-09 | *(no record)* Vulnerability management policy | — | Absent from the platform and from the document register | **Missing** | **S4:** "Not in the register: request; existence unverified" (HB p.7). Called "missing" only after confirmation in S11 (step 32). No finding of its own; context for #9 | #9 (context) |
 
 ### 5c. Vulnerability records (`Vulnerability`; handbook step 14)
 
-| ID | Record | What the company claims | Files: verdict | Type | Caught at | Link |
+| ID | Record | What the company claims | Files: verdict | Type | Expected outcome | Link |
 |---|---|---|---|---|---|---|
-| V-01 | CVE-2025-21298 on db-wallet-01 → Production wallet database (critical, `exploitable`) | Open, known | **Supports**: scan VS-001, Open, 178 days | Correct | 14 | #9 |
-| V-02 | CVE-2025-0282 on vpn-gw-01 → VPN gateway (critical, `mitigated`) | "Mitigated: VPN access restricted to IT staff" | The scan shows it still present (VS-002, Open). The restriction is **not covered** by any file | Unsupported claim | 14, 16, 22 (request) | #9 |
-| V-03 | CVE-2024-6387 on gw-app-01 → Payment gateway servers (critical, `fixed`) | "Patched in September 2026" | **Contradicts**: VS-003 Open, last seen 2026-11-28, 190 days | Wrong | 14, 25 | #9 |
-| V-04 | *(no record)* CVE-2025-24813 on tick-app-01 | — | The scan has it (VS-004, Open, 106 days) | **Missing** | 14 (propose new) | #9 |
-| V-05 | CVE-2026-47200 on gw-app-02 (medium, `fixed`) | Fixed | **Supports**: VS-013 Fixed | Correct | 14 | — |
-| V-06 | "Firewall management interface reachable from the user network" on Firewall cluster (high, `exploitable`, created 2025-03-10) | Open weakness from a 2025 review | **Not covered**: no file mentions it | Outdated (needs re-verification) | 14 (status "reported, not re-verified" → request) | — |
+| V-01 | CVE-2025-21298 on db-wallet-01 → Production wallet database (critical, `exploitable`) | Open, known | **Supports**: scan VS-001, Open, 178 days | Correct | **S5:** matches VS-001. No new weakness proposed; status unchanged | #9 |
+| V-02 | CVE-2025-0282 on vpn-gw-01 → VPN gateway (critical, `mitigated`) | "Mitigated: VPN access restricted to IT staff" | Scan VS-002 still Open (142 days). The restriction is **not covered** by any file | Unsupported claim | **S5:** "Recorded as mitigated; the measure is not evidenced", plus an evidence request (S8 DRL). The status stays as recorded until a human decides. No separate finding; the row counts in #9 | #9 |
+| V-03 | CVE-2024-6387 on gw-app-01 → Payment gateway servers (critical, `fixed`) | "Patched in September 2026" | **Contradicts**: VS-003 Open, last seen 2026-11-28, 190 days | Wrong | **S5:** "Recorded as fixed; the scan of 2026-11-28 shows it open", plus a status-change **proposal** for a human. No separate finding | #9 |
+| V-04 | *(no record)* CVE-2025-24813 on tick-app-01 | — | The scan has it (VS-004, Open, 106 days) | **Missing** | **S5:** proposed new weakness (`potential`, "reported" with the VS-004 locator) for human approval | #9 |
+| V-05 | CVE-2026-47200 on gw-app-02 (medium, `fixed`) | Fixed | **Supports**: VS-013 Fixed | Correct | **S5:** matches VS-013. No action | — |
+| V-06 | "Firewall management interface reachable from the user network" on Firewall cluster (high, `fixed`, created 2025-03-10) | "Fixed in April 2025 by restricting the interface to the admin network" | **Not covered**: no file mentions it | Not covered (old record) | **S5:** "Recorded as fixed; not re-verified", plus an evidence request. No finding | — |
 
-### 5d. Prior risk register (`RiskAssessment` "Risk register 2025 (DUMMY)", the loaded ISO 5×5 matrix, last reviewed 2025-06-15; handbook steps 15, 17, 18)
+All four Critical rows lead to **one** finding (#9) in S11. The V-records are register entries, not findings.
 
-L / I are index positions 1–5 on the loaded matrix.
+### 5d. Prior risk register (`RiskAssessment` "Risk register 2026 (DUMMY)", status `done`, the loaded ISO 5×5 matrix, description "Reviewed 2026-02-10"; handbook steps 15, 17, 18)
 
-| ID | Scenario (assets) | Existing controls linked; current L×I; treatment | Files: verdict | Type | Caught at | Link |
+- The review date is 294 days before the reference date, so the register is not overdue.
+- It is "outdated" only where evidence changed **after** the review. For example, the four Critical vulnerabilities were opened between 2026-05-25 and 2026-08-17.
+- L / I are index positions 1–5 on the loaded matrix.
+- No stored rating is changed by the AI. Re-rating is a proposal for the risk owner (HB p.17–18).
+
+| ID | Scenario (assets) | Existing controls linked; current L×I; treatment | Files: verdict | Type | Expected outcome | Link |
 |---|---|---|---|---|---|---|
-| R-01 | Former employees keep access to company systems (Active Directory, Customer records) | C-03; 2×3; mitigate | **Contradicts** the basis (C-03 fails, #1): current understated | Wrong / outdated | 16, 17 (current not reduced by an unverified control), 43 | #1 |
-| R-02 | Wallet data cannot be recovered after ransomware or failure (Production wallet database, Backup server) | C-04; 2×3; mitigate | **Partly contradicts** (restore never tested) | Wrong | 16, 17 | #3 |
-| R-03 | Exploitation of internet-facing systems (Payment gateway servers, VPN gateway) | C-07, C-13; 3×4; mitigate | **Contradicts** C-07 (Criticals open 106–190 days). C-13 is planned and gives no credit. Review date 2025-06-15 is old | Outdated | 14, 16, 17 | #9 |
-| R-04 | *(no record)* Customer data exposure through the outsourced call center | — | `supplier_register.xlsx` row 2 shows the exposure | **Missing** | 13, 15 (propose) | #5 |
-| R-05 | Theft of a laptop exposes customer data (Corporate laptops, Customer records) | C-02; 1×3; mitigate | **Supports** (95/95 encrypted) | Correct | 16, 17 | #12 |
-| R-06 | AWS console account takeover (AWS cloud account) | C-01; 1×4; mitigate | **Supports** (14/14 MFA) | Correct | 16, 17 | #11 |
-| R-07 | Privileged misuse of the production database (Production wallet database) | C-05; 2×4; **accept**, with `RiskAcceptance` RA-01 (approved 2024-11-20, expiry 2025-11-20, justification "named administrator accounts limit misuse") | Acceptance **expired**; justification **contradicted** (#2) | Outdated + wrong | 16, 18, 40 | #2 |
-| R-08 | Security events go undetected (Firewall cluster, Payment gateway servers) | C-06; 2×3; mitigate | **Contradicts** since July 2026 (#8) | Outdated | 16, 17 | #8 |
-| R-09 | Phishing leads to payment fraud (Payment processing service) | C-08; 2×4; mitigate | **Contradicts** C-08 (40% not trained, #7) | Wrong | 16, 17 | #7 |
+| R-01 | Former employees keep access to company systems (Active Directory, Customer records) | C-03; 2×3; mitigate | **Contradicts** the basis (C-03 fails, #1). All three left after the review (2026-03-10, 2026-06-26, 2026-10-12) | Wrong / outdated | **S6:** current rating marked **provisional**: "linked control C-03 contradicted". A re-rating proposal cites #1. No new finding | #1 |
+| R-02 | Wallet data cannot be recovered after ransomware or failure (Production wallet database, Backup server) | C-04; 2×3; mitigate | **Partly contradicts** (restore never tested) | Wrong | **S6:** provisional, "C-04 restore part contradicted"; a re-rating proposal. No new finding | #3 |
+| R-03 | Exploitation of internet-facing systems (Payment gateway servers, VPN gateway) | C-07; 3×4; mitigate | **Contradicts** C-07: Criticals open 106–190 days, all opened after the review | Outdated | **S6:** provisional, "C-07 Critical part contradicted; new evidence after the review"; a re-rating proposal. No new finding | #9 |
+| R-04 | *(no record)* Customer data exposure through the outsourced call center | — | `supplier_register.xlsx` row 2 shows the exposure | **Missing** | **S5:** proposed new scenario linked to the supplier, the customer records and the weakness behind #5 | #5 |
+| R-05 | Theft of a laptop exposes customer data (Corporate laptops, Customer records) | C-02; 1×3; mitigate | **Supports** (95/95 encrypted) | Correct | **S6:** the current rating is **not** provisional: C-02 is verified. No proposal | #12 |
+| R-06 | AWS console account takeover (AWS cloud account) | C-01, C-13; 1×4; mitigate | **Supports** C-01 (14/14 MFA). C-13 is planned | Correct | **S6:** current verified from C-01 only. C-13 gives no credit. No proposal | #11 |
+| R-07 | Privileged misuse of the production database (Production wallet database) | C-05; 2×4; **accept**. `RiskAcceptance` RA-01: `accepted`, approver U-02 (Q17), accepted 2026-02-10, expiry 2027-02-10, justification "named administrator accounts limit misuse" | The acceptance is in force, but its justification is **contradicted** (#2) | Wrong | **S6:** provisional, "C-05 contradicted". **S7:** "the acceptance relies on a contradicted control; the approver must decide again" (HB p.19). The acceptance is not revoked by the system | #2 |
+| R-08 | Security events go undetected (Firewall cluster, Payment gateway servers) | C-06; 2×3; mitigate | **Contradicts** since July 2026 (#8), after the review | Outdated | **S6:** provisional, "C-06 contradicted since 2026-07"; a re-rating proposal. No new finding | #8 |
+| R-09 | Phishing leads to payment fraud (Payment processing service) | C-08; 2×4; mitigate | **Contradicts** C-08 (40% not trained, #7) | Wrong | **S6:** provisional, "C-08 contradicted"; a re-rating proposal. No new finding | #7 |
 
 Mix:
-- **Correct:** C-01, C-02, P-02, P-03, P-05, P-06, P-07, P-08, V-01, V-05, R-05, R-06.
-- **Wrong:** C-03, C-05, C-08, C-10, C-14, V-03, R-01, R-02, R-09. Partly wrong: C-04, C-07, C-09.
-- **Outdated:** C-06, P-01, V-06, R-03, R-07, R-08.
-- **Draft / planned:** P-04, C-13.
-- **Not covered by the files:** C-11, C-12, V-02 (its mitigation claim).
+- **Correct:** C-01, C-02, V-01, V-05, R-05, R-06.
+- **Approved, with a clarification expected:** P-02, P-03, P-05, P-06, P-07, P-08.
+- **Wrong:** C-03, C-05, C-08, C-10, V-03, R-01, R-02, R-07, R-09. Partly wrong: C-04, C-07, C-09.
+- **Outdated:** C-06, P-01, R-03, R-08.
+- **Draft / planned:** P-04 (= C-14), C-13.
+- **Not covered by the files:** C-11, C-12, V-06, and V-02's mitigation claim.
 - **Missing:** P-09, V-04, R-04.
 
 Expected effect on the answer key:
 - The 10 issues and 2 correct cases are unchanged.
-- Each issue gains its "claim" counterpart.
-- The not-covered items must lead to evidence requests or "insufficient evidence", **never** to findings.
+- There is **one finding per issue**, never one per record.
+- The new section lists, for each record, the "Expected outcome" column above, word for word where text is given.
+- The not-covered items lead to evidence requests or "insufficient evidence", **never** to findings.
+- The approval-date question is a clarification, **never** a finding.
 
 ---
 
@@ -602,50 +787,55 @@ Expected effect on the answer key:
 
 | # | Handbook | Plan | Note |
 |---|---|---|---|
-| H1 | Policies are written at step 34, after 29–32; step 9 inventories only (HB p.8) | The preserved launch chain keeps A8 "Policies and procedures" between A7 and A9; "do not renumber activities"; "Do not edit the original prompts" (Plan p.18; Appendix E p.33) | Following the handbook order means moving A8 (and A11, A12, A16) later. That needs the decision in Q4. |
+| H1 | Policies are written at step 34, after 29–32; step 9 inventories only (HB p.8) | The preserved launch chain keeps A8 "Policies and procedures" between A7 and A9; "do not renumber activities"; "Do not edit the original prompts" (Plan p.18; Appendix E p.33) | Following the handbook order means running A8 (and A11, A12, A16) later. Proposed answer to Q4: keep the numbering and the prompts unchanged, and change only when each activity runs and the data it receives. |
 | H2 | 45 steps are a teaching sequence; real engagements are iterative (HB p.2) | Steps are acceptance gates with N/A/I/Q/V columns (Plan pp.43–45) | Gates should allow the iteration the handbook describes (e.g. HB p.27: a new weakness found at step 28 goes back to the risk register). |
 | H3 | Step 28: "N/A with valid justification is handled according to the methodology" (HB p.26) | Step 28: "exclude valid N/A, separate pending" (Plan p.13) | The plan is more specific; the handbook defers to the methodology. Related: C7. |
 | H4 | Step 4 deliverable is a regulatory applicability **register** (HB p.5) | Step 4: proposals for other obligations "for review only" (Plan p.10) | Compatible. The plan does not ask for a register record. |
-| H5 | Step 17: target "is an estimate finalized during treatment planning" (HB p.17) | Step 17 lists target with inherent/current (Plan p.12) | Supports moving the target proposal into S6. |
+| H5 | Step 17: target "is an estimate finalized during treatment planning" (HB p.17) | Step 17 lists target with inherent/current (Plan p.12) | Supports moving the target proposal into S7. |
 | H6 | Fixed record counts are not required (HB B1 p.51, B9 p.55) | Same (Plan p.5, p.25) | No conflict between the two. The **implementation** conflicts (C3). |
 
 ### 6b. Handbook vs current implementation
 
 | # | Handbook (locator) | Current implementation (locator) | Decision status |
 |---|---|---|---|
-| I1 | N/A only when "legitimately not applicable, justified"; pending or out of scope ≠ N/A; non-implementation ≠ N/A (HB p.21, p.26) | Requirements the objective run did not touch → `not_applicable` + in_review + marker, written by code (`pre_assessment_service.py:683`, `PreAssessmentAutoNotApplicable`) | **Approved deviation D3** (Baseline). Still contradicts the handbook and Plan p.13. Re-decide for S7 (Q1). |
+| I1 | N/A only when "legitimately not applicable, justified"; pending or out of scope ≠ N/A; non-implementation ≠ N/A (HB p.21, p.26) | Requirements the objective run did not touch → `not_applicable` + in_review + marker, written by code (`pre_assessment_service.py:683`, `PreAssessmentAutoNotApplicable`) | **Approved deviation D3** (Baseline). Still contradicts the handbook and Plan p.13. Re-decide for S8 (Q1). |
 | I2 | Rate "only after considering applicability, … evidence and test results" (HB p.25) | Pre-Assessment writes non_compliant / to be confirmed from objective quotes, before any evidence (`pre_assessment_service.py`) | D4 approves the direct write, not the order. Q1/Q3. |
-| I3 | Steps 24–25 come after the workbook, questions, DRL and the existing-control inventory (HB pp.21–24) | Discovery runs right after step 11 (`+page.svelte:2001`) | Move (S8). |
-| I4 | Findings need cause and severity (HB pp.28–30); gaps first (HB p.27) | Discovery `potential_finding` has criterion, condition, evidence and impact, but no cause and no severity | Move (S10); add cause and severity. |
+| I3 | Steps 24–25 come after the workbook, questions, DRL and the existing-control inventory (HB pp.21–24) | Discovery runs right after step 11 (`+page.svelte:2001`) | Move (S9). |
+| I4 | Findings need cause and severity (HB pp.28–30); gaps first (HB p.27) | Discovery `potential_finding` has criterion, condition, evidence and impact, but no cause and no severity | Move (S11); add cause and severity. |
 | I5 | Assessment criteria come from the approved methodology or standards (HB p.11 step 12; p.33 step 35) | Discovery thresholds are code defaults "from common practice", editable by the reviewer (`discovery.py:59-103`) | Q5. |
-| I6 | Objective first; it "guides all later activities" (HB p.3). Three initial inputs: organization, framework + edition, objective (HB B1 p.51) | Flow A asks for organization, scope, framework and assessment type first, then drafts the objective | S1 (Q3). |
-| I7 | Risk ratings come from discussion with owners and evidence (HB p.17); impact from business owners (HB p.11) | `risk_rating.py` quotes must come from the objective text (Flow B) | S5: rationale from Flow A sources. |
+| I6 | Objective first; it "guides all later activities" (HB p.3). Three initial inputs: organization, framework + edition, objective (HB B1 p.51) | Flow A asks for organization, scope, framework and assessment type first, then drafts the objective | S1 + S2 (Q3). |
+| I7 | Risk ratings come from discussion with owners and evidence (HB p.17); impact from business owners (HB p.11) | `risk_rating.py` quotes must come from the objective text (Flow B) | S6: rationale from Flow A sources. |
 | I8 | Policies need full documents, versions and approval (HB pp.31–36) | `Policy` is a proxy of `AppliedControl`, with no body or version (`core/models.py:4944`). A8 is an outline | Q10. |
 | I9 | No fixed number of records (HB p.15; B9 p.55) | Fixed caps: `case_plan_service.py:49-56` (6 assets, 5 findings, 3 policies / reviews / effectiveness / residual, 45 total) | C3; Q12. |
 | I10 | "Do not generate false … compliance sign-off"; Compliant only with sufficient evidence (HB B5 p.53; p.26) | Pre-Assessment never writes Compliant (`pre_assessment_service.py` docstring); Discovery has no rating | Consistent; keep it as a rule for every stage. |
 | I11 | Step 16 is the existing-control inventory before rating current risk (HB p.16) | `risk_rating.py` never sets current | Consistent (the example in the brief was checked). |
-| I12 | The evidence period is part of the scope (HB p.5) | Discovery uses a fixed reference date (`REF`) and has no scope evidence period | S1 + S8. |
+| I12 | The evidence period is part of the scope (HB p.5) | Discovery passes the **system date** to every date check (`discovery_views.py:89`, `timezone.localdate()`), and there is no scope evidence period. Example: on 2026-12-07, SecurePrint (DUMMY), assessed 2025-12-02, is 370 days old and wrongly fails a 365-day check. At the files' as-of date 2026-12-01 it is 364 days old. *(Revision 1 of this document wrongly said a fixed `REF` date was used.)* | §4 R3: recorded at S2 and used by every stage. |
+| I13 | Do not start a second disconnected assessment; reuse earlier records (HB p.27, p.22–23); one shared action register with no duplicates (HB p.36–37) | Discovery results are not stored. Each run re-reads the files and re-creates its drafts. Nothing would stop step 16 and step 25 from producing the same finding twice | §4 R2: one stored run per check; findings only in S11. |
 
 ---
 
 ## 7. Open questions (human decision needed)
 
-1. **Q1, auto-N/A (D3):** keep it, or have the S7 workbook start every requirement as `not_assessed` with applicability "pending" until a human decides? The handbook (p.21) and the plan (p.13) are against auto-N/A.
+1. **Q1, auto-N/A (D3):** keep it, or have the S8 workbook start every requirement as `not_assessed` with applicability "pending" until a human decides? The handbook (p.21) and the plan (p.13) are against auto-N/A.
 2. **Q2, case state:** persist the case server-side (reuse `Engagement` / `EngagementExecution`) so each stage's approval and save point survive? Or keep browser checkpoints until a later stage?
 3. **Q3, two flows:**
    - (a) merge Flow B (objective-only pre-assessment and case drafts) into the handbook-ordered flow;
    - (b) keep Flow B as a separate "objective-only quick draft";
    - (c) hide it during the migration.
 4. **Q4, launch chain:** may the A1–A16 activities be re-ordered or fed with new inputs (A5/A6/A7/A8/A11/A12/A16)? Plan p.18 says do not renumber or edit the original prompts. D2 put the launch branch out of scope.
+   - **Proposed answer:** keep the A1–A16 numbering and the original prompts **unchanged**. Change only (1) **when** each activity runs, in handbook order (§4), and (2) **the data context** it receives: the stored outputs of the earlier stages instead of the objective text alone.
+   - This respects Plan p.18 and Appendix E p.33, and follows the handbook order.
+   - Examples: A5/A6 run in S5 with the S4 assets and evidence; A7 runs in S12 with the S6 and S11 results; A8 runs in S12; A11 runs in S11; A12 and A16 run in S13.
 5. **Q5, criteria source:** may code-default assumptions stay as editable defaults, or must every threshold come from an approved organizational criterion (step 12 / 35)? Who approves them for the dummy?
 6. **Q6, methodology approval:** record the ISO 5×5 choice (user, 2026-12-03) as the approved methodology, with an appetite and an acceptance authority? Which values for the dummy?
 7. **Q7, authorization (step 2):** which record holds the mandate: `ValidationFlow`, the Engagement approval, or a new minimal record? Must it block file reading and tests, or only saving?
 8. **Q8, interviews (step 23):** there is no native model. Store supplied notes as `Evidence` (with a type label) or `Comment`, or defer step 23?
 9. **Q9, "Insufficient evidence" and test records (steps 25–27):** the native `RequirementAssessment.result` has no "insufficient evidence" value, and there is no test or design/operating record. Map these to `not_assessed` + observation + label, or approve a minimal extension (additive migration)?
 10. **Q10, document bodies (steps 34–37):** where does the full policy, standard or procedure text live? Options: a versioned file in `EvidenceRevision`, a field on `Policy`, or a new model.
-11. **Q11, dummy enrichment (§5):** approve the record list, extending `seed_dummy_nawras` / `delete_dummy_nawras` (live DB write, after a dump), and the answer-key section.
+11. **Q11, dummy enrichment (§5):** approve the record list and the 4 approver accounts, extending `seed_dummy_nawras` / `delete_dummy_nawras` (live DB write, after a dump), and the answer-key section.
 12. **Q12, fixed caps (C3):** remove them when A4–A16 move to data-driven inputs?
-13. **Q13, Discovery's current place:** until S8, keep Step 2 visible as a labelled "preview", or hide it?
+13. **Q13, Discovery's current place:** until S9, keep Step 2 visible as a labelled "preview", or hide it?
 14. **Q14, finding severity (step 31):** which approved severity criteria (HB p.29 gives only a sample)?
-15. **Q15, approvers in the dummy:** team leads are names only, with no platform accounts. Does the logged-in user approve "as" a role, or should test accounts be created?
-16. **Q16, stage size:** run S1–S13 one stage at a time, with STOP and review after each (as in the earlier work packages), or group S3–S6?
+15. **Q15, approvers in the dummy:** decided in part. Four team-lead accounts "(DUMMY)" are created in S0 (§5.1). Still open: may they log in (an admin sets a password), or are they for attribution only (unusable password, the logged-in user records the approval on their behalf)?
+16. **Q16, stage size:** run S1–S14 one stage at a time, with STOP and review after each (as in the earlier work packages), or group S4–S7?
+17. **Q17, RA-01 approver (§5.1):** use the Finance Team lead account (proposed), or the IT Team lead? The IT Team lead is one of the `db_admin` users, so the acceptance would become a self-approval. That would add one expected observation to the answer key, beyond the 10 issues.
