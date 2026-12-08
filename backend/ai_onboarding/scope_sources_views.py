@@ -13,7 +13,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import scope_sources as ss
-from .handbook_case import domains_in_force, mandate_gate
+from . import handbook_case as hc
+from . import handbook_scope as hs
+from .handbook_case import domains_in_force
 
 
 def mandated_organizations(user) -> list[dict]:
@@ -27,6 +29,7 @@ def mandated_organizations(user) -> list[dict]:
 class ScopeSourcesInput(serializers.Serializer):
     action = serializers.ChoiceField(choices=["organizations", "resolve", "preview"])
     domain_id = serializers.UUIDField(required=False, allow_null=True)
+    case_id = serializers.UUIDField(required=False, allow_null=True)
     perimeter_id = serializers.UUIDField(required=False, allow_null=True)
     evidence_id = serializers.UUIDField(required=False, allow_null=True)
     limit = serializers.IntegerField(required=False, min_value=1, max_value=50, default=20)
@@ -57,12 +60,13 @@ class ScopeSourcesView(APIView):
         values = form.validated_data
         if values["action"] == "organizations":
             return Response({"organizations": mandated_organizations(request.user)})
-        refused = mandate_gate(request.user, values["domain_id"])  # rule R1, before any read
+        case, refused = hc.case_gate(request.user, values["domain_id"], values.get("case_id"))  # rule R1
         if refused is not None:
             return refused
-        try:
-            scope = ss.resolve_scope(request.user, str(values["domain_id"]),
-                                     str(values["perimeter_id"]) if values.get("perimeter_id") else None)
+        try:  # files held or excluded by the mandate boundaries (S2) are not read: listed with the reason
+            scope = ss.resolve_scope(request.user, str(case.folder_id),
+                                     str(values["perimeter_id"]) if values.get("perimeter_id") else None,
+                                     exclude=hs.read_exclusions(request.user, case))
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         if values["action"] == "preview":
@@ -73,6 +77,8 @@ class ScopeSourcesView(APIView):
             return Response({"file": _file_row(result), "units": result["units"][:values["limit"]],
                              "content_is_untrusted_data": True})
         files = [_file_row(ss.read_evidence(e, with_units=False)) for e in scope["evidences"]]
+        files += [{"evidence_id": None, "evidence_name": name, "file_name": name, "status": ss.NOT_READ,
+                   "reason": reason, "labels": []} for name, reason in sorted(scope["excluded"].items())]
         read = sum(1 for f in files if f["status"] == "read")
         return Response({
             "organization": {"id": str(scope["domain"].pk), "name": scope["domain"].name},

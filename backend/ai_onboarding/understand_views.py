@@ -4,6 +4,10 @@ action "inputs":  readable organizations (departments only under a mandate in fo
 Every other action is refused (403) until the case mandate is accepted (rule R1, handbook step 2).
 action "context": the deterministic context the model would receive (size and contents);
 action "draft":   one draft (objective / profile / scope / asset) = at most one model call.
+Handbook S2: organization, framework, assessment type and the user's text come from the approved case (never
+asked again); "context" starts a stored run of the case for the chosen scope, and every draft of that run is
+stored in the case (server side) and shown from there. Sources held or excluded by the mandate boundaries are
+not read.
 """
 from __future__ import annotations
 
@@ -18,7 +22,8 @@ from rest_framework.views import APIView
 
 from . import org_understanding as ou
 from . import scope_sources as ss
-from .handbook_case import mandate_gate
+from . import handbook_case as hc
+from . import handbook_scope as hs
 from .llm_errors import AiProviderError
 from .scope_sources_views import mandated_organizations
 
@@ -28,6 +33,7 @@ TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 class UnderstandInput(serializers.Serializer):
     action = serializers.ChoiceField(choices=["inputs", "context", "draft", "merge_profile"])
     domain_id = serializers.UUIDField(required=False, allow_null=True)
+    case_id = serializers.UUIDField(required=False, allow_null=True)
     perimeter_id = serializers.UUIDField(required=False, allow_null=True)
     framework_id = serializers.UUIDField(required=False, allow_null=True)
     assessment_type = serializers.ChoiceField(choices=[*TYPE_LABELS, "custom"], required=False,
@@ -44,10 +50,8 @@ class UnderstandInput(serializers.Serializer):
 
     def validate(self, attrs):
         if attrs["action"] != "inputs":
-            if not attrs.get("domain_id") or not attrs.get("framework_id"):
-                raise serializers.ValidationError("Choose an organization and a framework.")
-            if attrs["assessment_type"] == "custom" and len(attrs.get("custom_type", "").strip()) < 3:
-                raise serializers.ValidationError({"custom_type": "Write the assessment type."})
+            if not attrs.get("domain_id"):
+                raise serializers.ValidationError("Choose an organization.")
         if attrs["action"] == "draft":
             if not attrs.get("kind"):
                 raise serializers.ValidationError({"kind": "Choose the draft."})
@@ -77,20 +81,23 @@ class UnderstandView(APIView):
                              "frameworks": readable_frameworks(request.user),
                              "assessment_types": [{"id": k, "name": v} for k, v in ou.ASSESSMENT_TYPES]
                              + [{"id": "custom", "name": "Write your own…"}]})
-        refused = mandate_gate(request.user, values["domain_id"])  # rule R1, before any read or model call
+        # rule R1, before any read or model call; the inputs are the approved case's (S2)
+        case, refused = hc.case_gate(request.user, values["domain_id"], values.get("case_id"))
         if refused is not None:
             return refused
         from .pre_assessment_views import readable_framework
 
-        framework = readable_framework(request.user, values["framework_id"])
+        framework = readable_framework(request.user, case.framework_id)
         if framework is None:
-            return Response({"detail": "The framework is not available to this user."}, status=status.HTTP_404_NOT_FOUND)
-        assessment_type = (values["custom_type"].strip() if values["assessment_type"] == "custom"
-                           else TYPE_LABELS[values["assessment_type"]])
+            return Response({"detail": "The case's framework is not available to this user."},
+                            status=status.HTTP_404_NOT_FOUND)
+        inputs = hc._hb(case)["inputs"]
+        perimeter = str(values["perimeter_id"]) if values.get("perimeter_id") else None
         try:
-            ctx = ou.build_context(request.user, domain_id=str(values["domain_id"]),
-                                   perimeter_id=str(values["perimeter_id"]) if values.get("perimeter_id") else None,
-                                   framework=framework, assessment_type=assessment_type, purpose=values["purpose"])
+            ctx = ou.build_context(request.user, domain_id=str(case.folder_id), perimeter_id=perimeter,
+                                   framework=framework, assessment_type=inputs["assessment_type"]["label"],
+                                   purpose=inputs["objective_text"] if inputs["assessment_type"]["id"] == "custom" else "",
+                                   exclude=hs.read_exclusions(request.user, case))
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         size = len(json.dumps(ctx.view, ensure_ascii=False))
@@ -98,8 +105,11 @@ class UnderstandView(APIView):
             items = [{"text": str(i.get("text") or "")[:300], "source_key": str(i.get("source_key") or "")[:60],
                       "topic": str(i.get("topic") or "")[:20], "department": str(i.get("department") or "")[:80]}
                      for i in values["statements"]]
-            return Response({"draft": ou.merge_profiles(ctx, items), "business_records_written": False})
+            draft = ou.merge_profiles(ctx, items)
+            stored = hs.work_put(request.user, case, "understand", perimeter, "profile", draft)
+            return Response({"draft": draft, "stored_in_case": stored, "business_records_written": False})
         if values["action"] == "context":
+            hs.work_reset(request.user, case, "understand", perimeter)  # a new run of this case and scope
             return Response({"context": ctx.view, "context_chars": size, "approx_tokens": size // 4,
                              "departments": [{"id": d["id"], "department": d["department"]} for d in next(
                                  (o["departments"] for o in mandated_organizations(request.user)
@@ -125,4 +135,7 @@ class UnderstandView(APIView):
         except JsonSchemaError:
             return Response({"detail": "The AI answer did not match the draft format.",
                              "failure_reason": "invalid_schema"}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-        return Response({"draft": draft, "context_chars": size, "business_records_written": False})
+        key = f"asset:{asset['cite']}" if asset else values["kind"]
+        stored = hs.work_put(request.user, case, "understand", perimeter, key, draft)  # department parts: not stored
+        return Response({"draft": draft, "context_chars": size, "stored_in_case": stored,
+                         "business_records_written": False})
