@@ -141,6 +141,14 @@
     let scNotes = $state('');
     let scPrefilled = '';
     let crEdits = $state<Record<string, string>>({});
+    // Handbook steps 6-7 (S3): stakeholders / RACI and the project plan (kickoff planned, minutes a template).
+    const RACI_CODES = ['', 'R', 'A', 'C', 'I', 'A/R'];
+    let rcStakeholders = $state<Record<string, any>[]>([]);
+    let rcActivities = $state<Record<string, any>[]>([]);
+    let rcNewRole = $state('');
+    let rcNewUser = $state('');
+    let plStart = $state('');
+    let plForm = $state<Record<string, any> | null>(null);
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1324,6 +1332,7 @@
             const data = await handbookCall({ action: 'start', domain_id: hbDomainId, framework_id: hbFrameworkId,
                 assessment_type: hbType, custom_type: hbCustomType.trim(), objective_text: hbObjectiveText.trim() });
             hbObjective = ''; hbOutputs = ''; hbFields = {}; hbApproverId = ''; hbRemovedObjective = []; hbRemovedMandate = [];
+            resetStepForms();
             applyHandbookCase(data.case);
             hbNotice = 'Case started and saved in SICO. Nothing about the organization was read.';
         });
@@ -1332,6 +1341,14 @@
         if (hbBusy || !confirm('Start a new case? The current case stays saved in SICO; the page switches to a new one, which needs its own objective and mandate.')) return;
         hbCase = null; hbObjective = ''; hbOutputs = ''; hbFields = {}; hbApproverId = ''; hbSponsorRole = '';
         hbValidUntil = ''; hbNotes = ''; hbRemovedObjective = []; hbRemovedMandate = []; hbNotice = '';
+        resetStepForms();
+    }
+    // Forms of steps 3-7 belong to one case: a new case starts them empty.
+    function resetStepForms() {
+        pfAssumptions = ''; pfDrop = []; rgRationale = ''; rgOwner = ''; rgQuestions = ''; rgDecisions = {};
+        scFields = {}; scNotes = ''; scPrefilled = ''; crEdits = {}; s2Error = ''; s2Notice = '';
+        rcStakeholders = []; rcActivities = []; rcNewRole = ''; rcNewUser = ''; plStart = ''; plForm = null;
+        unDrafts = []; unProgress = ''; dsPlans = []; dsPlanned = []; dsResult = null; dsProgress = '';
     }
     function draftHandbookObjective() {
         void handbookRun(async () => {
@@ -1442,6 +1459,8 @@
             const values = c.criteria?.values ?? Object.fromEntries((c.criteria_defaults ?? []).map((a: Record<string, any>) => [a.id, a.value]));
             crEdits = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]));
         }
+        if (!rcStakeholders.length && (c.raci || c.raci_draft)) raciFormFrom(c.raci ?? c.raci_draft, c.raci_draft);
+        if (!plForm && (c.project_plan || c.plan_draft)) planFormFrom(c.project_plan ?? c.plan_draft);
         if (c.register && !rgRationale) {
             rgRationale = c.register.entries?.[0]?.rationale ?? ''; rgOwner = c.register.entries?.[0]?.owner ?? '';
             rgQuestions = (c.register.questions ?? []).join('\n');
@@ -1493,6 +1512,77 @@
             scNotes = '';
             s2Notice = `Scope request ${res.case?.scope?.ref_id ?? ''} submitted to the sponsor who accepted the mandate.`;
         });
+    }
+    // ---- Handbook steps 6-7 (S3) -------------------------------------------------------------------
+    function raciFormFrom(src: Record<string, any>, draft?: Record<string, any> | null) {
+        const candidates = Object.fromEntries((draft?.stakeholders ?? []).map((s: Record<string, any>) => [s.key, s.candidates ?? []]));
+        rcStakeholders = (src.stakeholders ?? []).map((s: Record<string, any>) => ({ ...s, candidates: s.candidates ?? candidates[s.key] ?? [] }));
+        rcActivities = (src.activities ?? []).map((a: Record<string, any>) => ({ activity: a.activity, cells: { ...(a.cells ?? {}) } }));
+    }
+    function planFormFrom(src: Record<string, any>) {
+        plForm = JSON.parse(JSON.stringify({ start_date: src.start_date, tasks: src.tasks ?? [], drl: src.drl ?? [],
+            kickoff: src.kickoff ?? { status: 'planned', attendees: [], agenda: [] } }));
+        plStart = src.start_date ?? plStart;
+    }
+    function draftRaci() {
+        s2Action('raci_draft', {}, 'Stakeholders and RACI proposed by code from the platform users and Teams. Check them, then confirm.',
+            (res) => { if (res.result) raciFormFrom(res.result, res.result); });
+    }
+    function setCell(i: number, key: string, code: string) {
+        rcActivities = rcActivities.map((a, n) => n === i ? { ...a, cells: { ...a.cells, [key]: code } } : a);
+    }
+    function addStakeholder() {
+        const used = rcStakeholders.map((s) => Number(String(s.key).slice(1)) || 0);
+        const person = (hbChoices.approvers ?? []).find((a: Record<string, any>) => a.id === rcNewUser);
+        rcStakeholders = [...rcStakeholders, { key: `S${Math.max(0, ...used) + 1}`, kind: 'other', role: rcNewRole.trim(),
+            user_id: rcNewUser, person: person?.name ?? '', needs: '', candidates: [] }];
+        rcNewRole = ''; rcNewUser = '';
+    }
+    function confirmRaci() {
+        s2Action('confirm_raci', { stakeholders: rcStakeholders.map(({ candidates, ...s }) => s), activities: rcActivities },
+            'Stakeholder register and RACI confirmed by you and saved in the case (step 6).');
+    }
+    function whyConfirmRaci(): string {
+        if (hbBusy) return 'Working…';
+        if (!rcStakeholders.length) return 'Prepare the proposal first.';
+        const people = Object.fromEntries(rcStakeholders.map((s) => [s.key, s]));
+        for (const a of rcActivities) {
+            if ((a.activity ?? '').trim().length < 5) return 'Every activity needs a name (at least 5 characters).';
+            const acc = Object.entries(a.cells ?? {}).filter(([, c]) => c === 'A' || c === 'A/R').map(([k]) => k);
+            if (acc.length !== 1) return `"${a.activity}" has ${acc.length} accountable roles: exactly one is allowed.`;
+            if (!people[acc[0]]?.user_id) return `"${a.activity}": the accountable role ${people[acc[0]]?.role} names no person.`;
+        }
+        return '';
+    }
+    function draftPlan() {
+        s2Action('plan_draft', { start_date: plStart }, 'Project plan, initial requests and kickoff agenda proposed by code. Check the dates and owners, then confirm.',
+            (res) => { if (res.result) planFormFrom(res.result); });
+    }
+    function setPlan(path: (p: Record<string, any>) => void) {
+        if (!plForm) return;
+        const next = JSON.parse(JSON.stringify(plForm));
+        path(next);
+        plForm = next;
+    }
+    function confirmPlan() {
+        if (!plForm) return;
+        s2Action('confirm_plan', { plan: plForm }, 'Project plan confirmed by you and saved in the case (step 7). The kickoff stays planned; the minutes stay a template.');
+    }
+    function whyConfirmPlan(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.raci) return 'Confirm the stakeholders and the RACI first (step 6).';
+        if (!plForm) return 'Prepare the plan first.';
+        const keys = new Set(plForm.tasks.map((t: Record<string, any>) => t.key));
+        for (const t of plForm.tasks) {
+            if (!t.owner) return `"${t.name}": choose the owner.`;
+            if (!t.start || !t.end || t.end < t.start || t.start < plForm.start_date) return `"${t.name}": check its dates.`;
+            for (const d of t.depends_on ?? []) if (!keys.has(d)) return `"${t.name}": unknown dependency ${d}.`;
+        }
+        if (!plForm.tasks.some((t: Record<string, any>) => t.milestone)) return 'Mark at least one milestone.';
+        if (!plForm.drl.length) return 'Add at least one request to the initial data request list.';
+        for (const [i, d] of plForm.drl.entries()) if ((d.request ?? '').trim().length < 10 || !d.owner || !d.due) return `Request ${i + 1}: text (10+ characters), owner and due date.`;
+        if (!plForm.kickoff.planned_date || !plForm.kickoff.attendees.length) return 'Plan the kickoff date and invite at least one stakeholder.';
+        return '';
     }
     function whyConfirmProfile(): string {
         if (hbBusy) return 'Working…';
@@ -2314,8 +2404,9 @@
                             <label>Approver (the sponsor's account; never you)
                                 <select bind:value={hbApproverId} disabled={hbBusy}>
                                     <option value="">Choose the approver…</option>
-                                    {#each hbChoices.approvers ?? [] as a (a.id)}<option value={a.id}>{a.name} — {a.email}</option>{/each}
+                                    {#each (hbCase?.raci_sponsor_id ? (hbChoices.approvers ?? []).filter((a: Record<string, any>) => a.id === hbCase?.raci_sponsor_id) : hbChoices.approvers ?? []) as a (a.id)}<option value={a.id}>{a.name} — {a.email}</option>{/each}
                                 </select>
+                                {#if hbCase?.raci_sponsor_id}<span class="cs-note">The case has a confirmed RACI: the request goes only to its sponsor.</span>{/if}
                             </label>
                             <label>Sponsor's role (optional)<input type="text" bind:value={hbSponsorRole} maxlength="120" disabled={hbBusy} /></label>
                             <label>Mandate valid until<input type="date" bind:value={hbValidUntil} disabled={hbBusy} /></label>
@@ -2673,6 +2764,156 @@
                     <div class="hb-actions">
                         <button type="button" class="hb-btn" disabled={hbBusy} onclick={confirmCriteria}>{hbCase.criteria ? 'Confirm the changed criteria (new version)' : 'Confirm the assessment criteria'}</button>
                     </div>
+                </div>
+
+                <div class="hb-step" aria-label="Step 6 stakeholders and RACI">
+                    <h3>Step 6 · Stakeholders and RACI {#if hbCase.raci}<span class="status-pill">Confirmed v{hbCase.raci.version}</span>{/if} <span class="footnote">HB p.5–6 · people are platform users only · one accountable role per activity</span></h3>
+                    {#if !hbCase.scope_in_force}
+                        <p class="hb-why">Steps 6 and 7 follow the approved scope (step 5): {hbCase.scope_reason}</p>
+                    {:else}
+                        {#if hbCase.raci}<p class="cs-note">Confirmed by {hbCase.raci.confirmed_by_email} on {personDate(hbCase.raci.confirmed_at)}. From now on a mandate or scope request of this case goes only to the RACI's sponsor.</p>{/if}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftRaci}>Prepare the stakeholders and RACI (code, from the platform)</button>
+                            <span class="cs-note">R does the work · A owns the outcome and decision (exactly one) · C gives input · I is informed.</span>
+                        </div>
+                        {#if rcStakeholders.length}
+                            <table class="ss-files">
+                                <thead><tr><th>Key</th><th>Role / team</th><th>Person (platform user)</th><th>What you need from them</th></tr></thead>
+                                <tbody>
+                                    {#each rcStakeholders as st, i (st.key)}
+                                        <tr>
+                                            <td>{st.key}</td>
+                                            <td>{st.role}{#if st.source}<span class="cs-note">{st.source}</span>{/if}</td>
+                                            <td>
+                                                {#if st.kind === 'team' && st.candidates?.length}
+                                                    <select value={st.user_id ?? ''} disabled={hbBusy} aria-label="Person for {st.role}"
+                                                        onchange={(event) => { const v = (event.currentTarget as HTMLSelectElement).value; rcStakeholders = rcStakeholders.map((x, n) => n === i ? { ...x, user_id: v || null, person: x.candidates.find((c: Record<string, any>) => c.id === v)?.name ?? null } : x); }}>
+                                                        <option value="">No person yet</option>
+                                                        {#each st.candidates as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+                                                    </select>
+                                                {:else}
+                                                    {st.person ?? '—'}
+                                                {/if}
+                                            </td>
+                                            <td><input type="text" maxlength="300" value={st.needs ?? ''} disabled={hbBusy} aria-label="Needs from {st.role}"
+                                                oninput={(event) => { const v = (event.currentTarget as HTMLInputElement).value; rcStakeholders = rcStakeholders.map((x, n) => n === i ? { ...x, needs: v } : x); }} /></td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <div class="hb-actions">
+                                <input type="text" maxlength="200" placeholder="Another stakeholder's role (e.g. Procurement)" bind:value={rcNewRole} disabled={hbBusy} />
+                                <select bind:value={rcNewUser} disabled={hbBusy} aria-label="Person">
+                                    <option value="">Person (platform user)…</option>
+                                    {#each hbChoices.approvers ?? [] as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+                                </select>
+                                <button type="button" class="ss-preview-btn" disabled={hbBusy || rcNewRole.trim().length < 3 || !rcNewUser} onclick={addStakeholder}>Add stakeholder</button>
+                            </div>
+                            <table class="ss-files raci">
+                                <thead><tr><th>Activity</th>{#each rcStakeholders as st (st.key)}<th title={st.role}>{st.key}</th>{/each}<th></th></tr></thead>
+                                <tbody>
+                                    {#each rcActivities as a, i (i)}
+                                        <tr>
+                                            <td><input type="text" maxlength="200" value={a.activity} disabled={hbBusy} aria-label="Activity"
+                                                oninput={(event) => { const v = (event.currentTarget as HTMLInputElement).value; rcActivities = rcActivities.map((x, n) => n === i ? { ...x, activity: v } : x); }} /></td>
+                                            {#each rcStakeholders as st (st.key)}
+                                                <td><select value={a.cells[st.key] ?? ''} disabled={hbBusy} aria-label="{st.key} on {a.activity}"
+                                                    onchange={(event) => setCell(i, st.key, (event.currentTarget as HTMLSelectElement).value)}>
+                                                    {#each RACI_CODES as code (code)}<option value={code}>{code || '–'}</option>{/each}
+                                                </select></td>
+                                            {/each}
+                                            <td><button type="button" class="ss-preview-btn" disabled={hbBusy || rcActivities.length < 2} onclick={() => { rcActivities = rcActivities.filter((_, n) => n !== i); }}>Remove</button></td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <div class="hb-actions">
+                                <button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => { rcActivities = [...rcActivities, { activity: '', cells: {} }]; }}>Add activity</button>
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmRaci())} title={whyConfirmRaci()} onclick={confirmRaci}>{hbCase.raci ? 'Confirm the changed RACI (new version)' : 'Confirm the stakeholders and RACI'}</button>
+                                {#if whyConfirmRaci()}<span class="hb-why">{whyConfirmRaci()}</span>{/if}
+                            </div>
+                        {/if}
+                    {/if}
+                </div>
+
+                <div class="hb-step" aria-label="Step 7 project plan and kickoff">
+                    <h3>Step 7 · Project plan and kickoff {#if hbCase.project_plan}<span class="status-pill">Confirmed v{hbCase.project_plan.version}</span>{/if} <span class="footnote">HB p.6–7 · the kickoff is planned, never marked as held · the minutes stay a template</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
+                    {:else}
+                        {#if hbCase.project_plan && !hbCase.plan_current}<p class="cs-new" role="status">The RACI changed after this plan was confirmed: check the owners and confirm the plan again.</p>{/if}
+                        {#if hbCase.plan_ends_after_mandate}<p class="cs-new" role="status">The plan ends after the mandate period (until {hbCase.mandate?.valid_until}): later tasks need a new mandate.</p>{/if}
+                        <div class="hb-actions">
+                            <label class="hb-field">Plan start date<input type="date" bind:value={plStart} disabled={hbBusy} /></label>
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !plStart} title={!plStart ? 'Choose the start date first.' : ''} onclick={draftPlan}>Prepare the plan (code: the handbook's illustrative 8 weeks)</button>
+                        </div>
+                        {#if plForm}
+                            <table class="ss-files">
+                                <thead><tr><th>Task</th><th>Output</th><th>Owner</th><th>Start</th><th>End</th><th>Depends on</th><th>Milestone</th></tr></thead>
+                                <tbody>
+                                    {#each plForm.tasks as t, i (t.key)}
+                                        <tr>
+                                            <td>{t.key} · <input type="text" maxlength="200" value={t.name} disabled={hbBusy} aria-label="Task" oninput={(e) => setPlan((p) => { p.tasks[i].name = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><input type="text" maxlength="200" value={t.output} disabled={hbBusy} aria-label="Output" oninput={(e) => setPlan((p) => { p.tasks[i].output = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><select value={t.owner} disabled={hbBusy} aria-label="Owner" onchange={(e) => setPlan((p) => { p.tasks[i].owner = (e.currentTarget as HTMLSelectElement).value; })}>
+                                                {#each hbCase.raci.stakeholders as st (st.key)}<option value={st.key}>{st.role}{st.person ? ` — ${st.person}` : ''}</option>{/each}
+                                            </select></td>
+                                            <td><input type="date" value={t.start} disabled={hbBusy} aria-label="Start" oninput={(e) => setPlan((p) => { p.tasks[i].start = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><input type="date" value={t.end} disabled={hbBusy} aria-label="End" oninput={(e) => setPlan((p) => { p.tasks[i].end = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><input type="text" maxlength="60" value={(t.depends_on ?? []).join(', ')} disabled={hbBusy} aria-label="Depends on" oninput={(e) => setPlan((p) => { p.tasks[i].depends_on = (e.currentTarget as HTMLInputElement).value.split(',').map((x) => x.trim()).filter(Boolean); })} /></td>
+                                            <td><input type="checkbox" checked={t.milestone} disabled={hbBusy} aria-label="Milestone" onchange={(e) => setPlan((p) => { p.tasks[i].milestone = (e.currentTarget as HTMLInputElement).checked; })} /></td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <p class="cs-note">Eight weeks is an illustrative engagement, not a mandatory duration (HB p.6): set realistic dates. A task may not start or end before a task it depends on.</p>
+                            <p><strong>Initial data request list</strong> <span class="footnote">becomes requirement-specific in step 22</span></p>
+                            <table class="ss-files">
+                                <thead><tr><th>Request</th><th>Owner</th><th>Due</th><th></th></tr></thead>
+                                <tbody>
+                                    {#each plForm.drl as d, i (i)}
+                                        <tr>
+                                            <td><input type="text" maxlength="600" value={d.request} disabled={hbBusy} aria-label="Request" oninput={(e) => setPlan((p) => { p.drl[i].request = (e.currentTarget as HTMLInputElement).value; })} />{#if d.source}<span class="cs-note">{d.source}</span>{/if}</td>
+                                            <td><select value={d.owner ?? ''} disabled={hbBusy} aria-label="Owner" onchange={(e) => setPlan((p) => { p.drl[i].owner = (e.currentTarget as HTMLSelectElement).value; })}>
+                                                <option value="">Owner…</option>
+                                                {#each hbCase.raci.stakeholders as st (st.key)}<option value={st.key}>{st.role}{st.person ? ` — ${st.person}` : ''}</option>{/each}
+                                            </select></td>
+                                            <td><input type="date" value={d.due ?? ''} disabled={hbBusy} aria-label="Due" oninput={(e) => setPlan((p) => { p.drl[i].due = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => setPlan((p) => { p.drl.splice(i, 1); })}>Remove</button></td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => setPlan((p) => { p.drl.push({ request: '', owner: '', due: p.start_date, source: 'added by the assessment lead' }); })}>Add request</button>
+                            <p><strong>Kickoff</strong> <span class="status-pill">planned</span></p>
+                            <div class="hb-grid">
+                                <label class="hb-field">Planned date<input type="date" value={plForm.kickoff.planned_date ?? ''} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.planned_date = (e.currentTarget as HTMLInputElement).value; })} /></label>
+                                <label class="hb-field">Duration (minutes)<input type="number" min="15" max="480" value={plForm.kickoff.duration_minutes ?? 60} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.duration_minutes = Number((e.currentTarget as HTMLInputElement).value); })} /></label>
+                            </div>
+                            <p class="cs-note">Invited:</p>
+                            <ul class="un-list">
+                                {#each hbCase.raci.stakeholders as st (st.key)}
+                                    <li><label><input type="checkbox" checked={plForm.kickoff.attendees.includes(st.key)} disabled={hbBusy || !st.person}
+                                        onchange={(e) => setPlan((p) => { p.kickoff.attendees = (e.currentTarget as HTMLInputElement).checked ? [...p.kickoff.attendees, st.key] : p.kickoff.attendees.filter((k: string) => k !== st.key); })} />
+                                        {st.role}{st.person ? ` — ${st.person}` : ' (no person named)'}</label></li>
+                                {/each}
+                            </ul>
+                            <label class="hb-field">Agenda (one item per line; from the approved case)
+                                <textarea rows="8" maxlength="8000" value={(plForm.kickoff.agenda ?? []).join('\n')} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.agenda = lines((e.currentTarget as HTMLTextAreaElement).value); })}></textarea>
+                            </label>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmPlan())} title={whyConfirmPlan()} onclick={confirmPlan}>{hbCase.project_plan ? 'Confirm the changed plan (new version)' : 'Confirm the project plan'}</button>
+                                {#if whyConfirmPlan()}<span class="hb-why">{whyConfirmPlan()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.project_plan}
+                            <p class="cs-note">Confirmed by {hbCase.project_plan.confirmed_by_email} on {personDate(hbCase.project_plan.confirmed_at)} · kickoff {hbCase.project_plan.kickoff.status} for {hbCase.project_plan.kickoff.planned_date}.</p>
+                            <details class="cs-skipped"><summary>Kickoff minutes template (MOM) · {hbCase.project_plan.minutes_template.status}</summary>
+                                <p class="cs-note">{hbCase.project_plan.minutes_template.note}</p>
+                                <dl class="cs-rating">{#each hbCase.project_plan.minutes_template.fields as f (f.field)}<dt>{f.field}</dt><dd>{f.proposed || '—'}</dd>{/each}</dl>
+                            </details>
+                        {/if}
+                    {/if}
                 </div>
             {/if}
             {#if ssDomainId && unFrameworkId}
