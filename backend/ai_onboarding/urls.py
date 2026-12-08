@@ -376,27 +376,40 @@ urlpatterns += [
 
 
 # Flow B, the objective-only "Build a GRC case" section (every workforce/assistant/ route and the
-# case-drafts save routes): refused unless settings.SICO_FLOW_B_ENABLED (handbook rule R6). The
-# routes stay registered; the wrapper answers 403 before the view runs.
+# case-drafts save routes): refused unless settings.SICO_FLOW_B_ENABLED (handbook rule R6).
+# The older pages /sico-ai and quick-start: only the endpoints that nothing else calls are refused unless
+# settings.SICO_LEGACY_PAGES_ENABLED. The AI assist panels on the platform's own pages (list pages, risk
+# scenario, audit page: onboarding/<model>/suggest|commit/) act on a record the user already sees with their
+# own permissions; they are normal platform use and stay on, even where /sico-ai calls them too
+# (onboarding/risk-scenarios/suggest|commit/). The risk scenario "AI Treatment Suggestion" is a core route
+# (risk-scenarios/<id>/ai-treatment-suggestion/), not here.
+# The routes stay registered; the wrapper answers 403 before the view runs.
 FLOW_B_PREFIXES = ('workforce/assistant/', 'workforce/case-drafts/')
+LEGACY_PREFIXES = ('onboarding/case-intake/', 'onboarding/case-setup/', 'onboarding/risk-scenarios/full-context/',
+                   'workforce/discover/', 'workforce/new-case-plan/', 'workforce/engagements/')
 
 
-def _flow_b_only(view):
+def _flag_only(view, setting, body):
     import functools
 
+    from django.conf import settings
     from django.http import JsonResponse
-
-    from .handbook_case import flow_b_enabled
 
     @functools.wraps(view)  # keeps csrf_exempt and the view class
     def wrapped(request, *args, **kwargs):
-        if not flow_b_enabled():
-            return JsonResponse({'detail': 'This objective-only flow (Flow B) is turned off. Use the handbook '
-                                           'steps: objective, then mandate.', 'flow_b_disabled': True}, status=403)
+        if not getattr(settings, setting, False):
+            return JsonResponse(body, status=403)
         return view(request, *args, **kwargs)
     return wrapped
 
 
+_FLOW_B_OFF = {'detail': 'This objective-only flow (Flow B) is turned off. Use the handbook steps: objective, then '
+                         'mandate.', 'flow_b_disabled': True}
+_LEGACY_OFF = {'detail': 'This older SICO AI page is turned off. Use SICO AI Next (handbook steps).',
+               'legacy_disabled': True}
 for _pattern in urlpatterns:
-    if str(_pattern.pattern).startswith(FLOW_B_PREFIXES):
-        _pattern.callback = _flow_b_only(_pattern.callback)
+    _route = str(_pattern.pattern)
+    if _route.startswith(FLOW_B_PREFIXES):
+        _pattern.callback = _flag_only(_pattern.callback, 'SICO_FLOW_B_ENABLED', _FLOW_B_OFF)
+    elif _route.startswith(LEGACY_PREFIXES):
+        _pattern.callback = _flag_only(_pattern.callback, 'SICO_LEGACY_PAGES_ENABLED', _LEGACY_OFF)

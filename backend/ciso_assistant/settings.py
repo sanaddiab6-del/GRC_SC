@@ -534,6 +534,9 @@ SICO_ENGAGEMENT_COMMIT_STAGE_ALLOWLIST = tuple(
 # SICO AI "Flow B" (the objective-only "Build a GRC case" section): off unless the environment turns it
 # on. Off, its endpoints answer 403 and the page hides the section (handbook rule R6).
 SICO_FLOW_B_ENABLED = os.environ.get("SICO_FLOW_B_ENABLED", "False") == "True"
+# The older SICO AI pages (/sico-ai, quick-start) and their endpoints (ai/onboarding/*, ai/workforce/discover/,
+# new-case-plan/, engagements/): off unless the environment turns them on. Off, the endpoints answer 403.
+SICO_LEGACY_PAGES_ENABLED = os.environ.get("SICO_LEGACY_PAGES_ENABLED", "False") == "True"
 
 if "POSTGRES_NAME" in os.environ:
     DATABASES = {
