@@ -266,7 +266,7 @@ class HandbookCaseTests(TestCase):
                              objective_text="Management must decide the security budget for next year.")
         sel = selection({"objective": f"Assess {ds.DOMAIN} against the framework to support the security budget "
                                       "decision of management.",
-                         "expected_outputs": ["Gap register", "Payment gateway servers inventory"]})
+                         "expected_outputs": ["Gap register", "Zorblax gateway inventory"]})
         managers = [patch.object(m.objects, "filter", wraps=m.objects.filter) for m in (Asset, Evidence, Perimeter, Team)]
         with patch.object(ss, "resolve_scope") as resolve, patch.object(ss, "read_evidence") as read, \
                 patch.object(ou, "build_context") as build, \
@@ -288,21 +288,163 @@ class HandbookCaseTests(TestCase):
         self.assertEqual(draft["expected_outputs"], ["Gap register"])  # an asset name not in the inputs is removed
         self.assertIsNone(response.data["case"]["objective"])  # a draft is never an approval
 
-    def test_the_ai_mandate_draft_never_states_an_approval(self):
-        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
-        output = {name: text for name, text in FIELDS.items()}
-        output["authority"] = "This mandate is hereby approved by the executive sponsor."
-        sel = selection(output)
-        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+    def mandate_output(self, **changes):
+        output = {"sponsor": "The executive sponsor sponsors this assessment and acknowledges its objective.",
+                  "authority": "The team requests records under the authority of the executive sponsor.",
+                  "confidentiality": "Requested records and results stay with the assessment team and the sponsor.",
+                  "access_in_scope": "Policies, registers and record exports needed for the assessment.",
+                  "access_out_of_bounds": "Production changes and personal data not needed for the assessment.",
+                  "tests_allowed": "Reading records, sampling and interviews.",
+                  "tests_need_approval": "Technical or intrusive tests such as scanning.",
+                  "escalation": "Refused access or serious issues are escalated to the executive sponsor."}
+        output.update(changes)
+        return output
+
+    def draft_mandate_with(self, case, output):
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=selection(output)):
             response = self.case_call(action="draft_mandate", case_id=str(case.pk), approver_id=str(self.sponsor.pk))
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["draft"]["fields"]["authority"], "")
-        self.assertEqual(response.data["draft"]["removed"][0]["reason"], "approval_claimed_by_ai")
-        self.assertIsNone(response.data["case"]["mandate"])
-        claimed = self.case_call(action="submit_mandate", case_id=str(case.pk), fields=output,
+        return response.data
+
+    def test_the_ai_mandate_draft_never_states_an_approval(self):
+        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
+        data = self.draft_mandate_with(case, self.mandate_output(
+            authority="The team requests records under the authority of the executive sponsor. "
+                      "This mandate is hereby approved by the executive sponsor.",
+            escalation="Refused access is escalated to the executive sponsor. The request was signed off by the board."))
+        fields, removed = data["draft"]["fields"], data["draft"]["removed"]
+        # Sentence level: only the claiming sentence goes; the rest of the field stays.
+        self.assertEqual(fields["authority"], "The team requests records under the authority of the executive sponsor.")
+        self.assertEqual(fields["escalation"], "Refused access is escalated to the executive sponsor.")
+        self.assertEqual(sorted(r["reason"] for r in removed), ["approval_claimed", "approval_claimed"])
+        self.assertIsNone(data["case"]["mandate"])
+        claimed = self.case_call(action="submit_mandate", case_id=str(case.pk),
+                                 fields={**FIELDS, "authority": "This mandate is approved by the sponsor."},
                                  approver_id=str(self.sponsor.pk),
                                  valid_until=str(timezone.localdate() + timedelta(days=30)))
         self.assertEqual((claimed.status_code, claimed.data["code"]), (400, "approval_claimed"))
+
+    def test_an_approval_claim_is_kept_only_when_a_native_approval_record_matches_it(self):
+        records = [{"subject": "objective", "names": ["approver@example.test", "Dana", "Ray"]}]
+        sentence = "The objective was approved by Dana Ray and frames this request."
+        self.assertFalse(hc.approval_claim(sentence, records))
+        self.assertTrue(hc.approval_claim(sentence, []))  # no record: removed
+        self.assertTrue(hc.approval_claim("The scope has been authorized by Dana Ray.", records))  # other subject
+        for claim in ("The board has approved it.", "Signed off by the sponsor.", "The sponsor hereby grants access.",
+                      "It was formally accepted."):
+            self.assertTrue(hc.approval_claim(claim), claim)
+
+    def test_only_a_claimed_approval_event_is_removed_not_ordinary_words(self):
+        # Removed: the sentence says an approval has happened.
+        for claim in ("The board has approved the plan.", "The plan was approved by the sponsor.",
+                      "The sponsor has authorized access to the records.", "The scope was signed off last week.",
+                      "Signed off by the sponsor.", "The sponsor has accepted the request.",
+                      "This mandate is hereby approved.", "Access has been authorised by the CISO."):
+            self.assertTrue(hc.approval_claim(claim), claim)
+        # Kept: ordinary use of the same words.
+        for ordinary in ("Only authorized staff may read the records.", "Authorized personnel only.",
+                         "Records are shared with authorised personnel of the assessment team.",
+                         "Staff who are authorized may export the register.",
+                         "Technical tests require approval.", "Intrusive tests require written approval.",
+                         "Scanning must be approved by the sponsor before it starts.",
+                         "Interviews need to be authorized by the sponsor.",
+                         "No test runs until signed off by the sponsor.",
+                         "The sponsor is asked to approve the mandate.", "Unauthorized access is out of bounds."):
+            self.assertFalse(hc.approval_claim(ordinary), ordinary)
+
+    def test_a_mandate_using_authorized_as_an_ordinary_word_is_drafted_and_submitted_whole(self):
+        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
+        authority = ("The team requests records under the authority of the executive sponsor. "
+                     "Only authorized staff of the team handle the records.")
+        tests = ("Allowed tests: reading records and interviews with authorized personnel.\n"
+                 "Needs further approval: scanning must be approved by the sponsor.")
+        data = self.draft_mandate_with(case, self.mandate_output(authority=authority))
+        self.assertEqual(data["draft"]["fields"]["authority"], authority)
+        self.assertEqual(data["draft"]["removed"], [])
+        submitted = self.case_call(action="submit_mandate", case_id=str(case.pk),
+                                   fields={**FIELDS, "authority": authority, "testing_permissions": tests},
+                                   approver_id=str(self.sponsor.pk),
+                                   valid_until=str(timezone.localdate() + timedelta(days=30)))
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+
+    def test_the_mandate_draft_assumes_no_organization_fact_and_its_two_fields_are_concrete(self):
+        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
+        data = self.draft_mandate_with(case, self.mandate_output(
+            confidentiality="Requested records stay with the assessment team. Records are handled under the "
+                            "existing data classification scheme.",
+            escalation="Serious issues go to the security steering committee. Refused access is escalated to the "
+                       "executive sponsor."))
+        fields, removed = data["draft"]["fields"], data["draft"]["removed"]
+        self.assertEqual(fields["confidentiality"], "Requested records stay with the assessment team.")
+        self.assertEqual(fields["escalation"], "Refused access is escalated to the executive sponsor.")
+        self.assertEqual([r["reason"] for r in removed], ["assumed_organization_fact"] * 2)
+        self.assertEqual(fields["access_boundaries"],
+                         "In scope: Policies, registers and record exports needed for the assessment.\n"
+                         "Out of bounds: Production changes and personal data not needed for the assessment.")
+        self.assertTrue(fields["testing_permissions"].startswith("Allowed tests: Reading records"))
+        self.assertIn("\nNeeds further approval: Technical or intrusive tests", fields["testing_permissions"])
+        vague = self.case_call(action="submit_mandate", case_id=str(case.pk),
+                               fields={**FIELDS, "access_boundaries": "Read access to the records in scope only."},
+                               approver_id=str(self.sponsor.pk),
+                               valid_until=str(timezone.localdate() + timedelta(days=30)))
+        self.assertEqual((vague.status_code, vague.data["code"]), (400, "mandate_parts"))
+        self.assertIn("Out of bounds:", vague.data["detail"])
+
+    def test_text_with_a_check_note_cannot_be_approved_or_submitted(self):
+        started = hc.start_case(self.c.admin, domain_id=self.domain.pk, framework_id=self.c.framework.pk,
+                                assessment_type="compliance_gap", assessment_type_label="Compliance gap assessment",
+                                objective_text="")
+        good = "Assess the organization against the framework to support the budget decision of management."
+        for text, outputs in ((good + " (invented_number)", ["Gap register"]),
+                              (good + " Removed from the AI draft by the checks: x", ["Gap register"]),
+                              (good, ["Gap register (invented_name)"])):
+            refused = self.case_call(action="approve_objective", case_id=str(started.pk), text=text,
+                                     expected_outputs=outputs)
+            self.assertEqual((refused.status_code, refused.data["code"]), (400, "internal_marker"), text)
+        case = start_case_with_objective(self.c.admin, self.domain, self.c.framework)
+        refused = self.case_call(action="submit_mandate", case_id=str(case.pk),
+                                 fields={**FIELDS, "escalation": FIELDS["escalation"] + " assumed_organization_fact"},
+                                 approver_id=str(self.sponsor.pk),
+                                 valid_until=str(timezone.localdate() + timedelta(days=30)))
+        self.assertEqual((refused.status_code, refused.data["code"]), (400, "internal_marker"))
+
+    def test_the_objective_draft_removes_only_the_offending_sentence_and_allows_framework_numbers(self):
+        case = hc.start_case(self.c.admin, domain_id=self.domain.pk, framework_id=self.c.framework.pk,
+                             assessment_type="compliance_gap", assessment_type_label="Compliance gap assessment",
+                             objective_text="Management decides the 2027 budget.")
+        plan = case.plan  # the selected framework's metadata, as the case records it
+        plan["handbook"]["inputs"]["framework"].update(ref_id="ISO/IEC 27001:2022", library_version=17,
+                                                       publication_date="2026-01-10")
+        case.plan = plan
+        case.save(update_fields=["plan"])
+        objective = ("Assess the organization against ISO/IEC 27001:2022, library version 17 published 2026-01-10. "
+                     "Interview the Zorblax operations staff. "
+                     "Support the 2027 budget decision of management. "
+                     "Complete the work within 45 days.")
+        sel = selection({"objective": objective, "expected_outputs": ["Gap register", "Board has approved the plan"]})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            response = self.case_call(action="draft_objective", case_id=str(case.pk))
+        self.assertEqual(response.status_code, 200, response.data)
+        draft = response.data["draft"]
+        self.assertEqual(draft["objective"], "Assess the organization against ISO/IEC 27001:2022, library version 17 "
+                                             "published 2026-01-10. Support the 2027 budget decision of management.")
+        self.assertEqual(draft["expected_outputs"], ["Gap register"])
+        self.assertEqual(sorted(r["reason"] for r in draft["removed"]),
+                         ["approval_claimed", "invented_name", "invented_number"])
+
+    def test_a_listed_type_starts_without_text_and_write_your_own_needs_it(self):
+        base = {"action": "start", "domain_id": str(self.domain.pk), "framework_id": str(self.c.framework.pk)}
+        listed = self.case_call(**base, assessment_type="certification_readiness")
+        self.assertEqual(listed.status_code, 201, listed.data)
+        self.assertEqual(listed.data["case"]["inputs"]["objective_text"], "")
+        sel = selection({"objective": "Assess the organization against the framework for certification readiness "
+                                      "so management can decide.", "expected_outputs": ["Readiness report"]})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            drafted = self.case_call(action="draft_objective", case_id=listed.data["case"]["id"])
+        self.assertEqual(drafted.status_code, 200, drafted.data)
+        self.assertEqual(sel.provider.calls[0]["user_payload"]["inputs"]["assessment_type"], "Certification readiness")
+        custom = self.case_call(**base, assessment_type="custom", custom_type="Board review", objective_text="short")
+        self.assertEqual((custom.status_code, custom.data["code"]), (400, "objective_text"))
 
     # -- persistence ----------------------------------------------------------------------------
 

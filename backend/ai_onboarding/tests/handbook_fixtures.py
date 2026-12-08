@@ -12,8 +12,10 @@ FIELDS = {
     "sponsor": "The executive sponsor sponsors this assessment and acknowledges its objective.",
     "authority": "The assessment team requests records under the authority of the executive sponsor.",
     "confidentiality": "Records and results are kept confidential to the assessment team and the sponsor.",
-    "access_boundaries": "Read access to the organization's records and files in scope; no production changes.",
-    "testing_permissions": "Reading records and sampling only; technical tests need a further approval.",
+    "access_boundaries": "In scope: policies, registers and record exports for the assessment.\n"
+                         "Out of bounds: production changes and data not needed for the assessment.",
+    "testing_permissions": "Allowed tests: reading records, sampling and interviews.\n"
+                           "Needs further approval: technical or intrusive tests such as scanning.",
     "escalation": "Refused access or serious weaknesses are escalated to the executive sponsor.",
 }
 

@@ -106,6 +106,9 @@ class Context:
     departments: list = field(default_factory=list)
     info_types: list = field(default_factory=list)  # [{type, sources}]
     scale: str = "1-4"
+    # Extra text whose numbers and dates are allowed in a statement (e.g. the framework metadata and the
+    # user's own text for the handbook objective). Empty for the organization drafts.
+    number_sources: str = ""
 
 
 def security_scale() -> tuple[str, list[str], dict[str, int]]:
@@ -465,7 +468,7 @@ def check_statement(text: str, source_key: str | None, ctx: Context, *, need_sou
         if _norm_text(quote) not in _norm_text(cited_text):
             return "quote_not_in_source", found
     allowed_numbers = _numbers(cited_text) | _numbers(" ".join([ctx.organization, ctx.framework, ctx.scope_name,
-                                                                ctx.assessment_type]))
+                                                                ctx.assessment_type, ctx.number_sources]))
     if _numbers(text) - allowed_numbers:
         return "invented_number", found
     allowed_words = ctx.scope_words | _COMMON  # a name must appear somewhere in scope
