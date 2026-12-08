@@ -571,6 +571,9 @@ def submit_mandate(user, case_id, *, fields: dict, approver_id, valid_until: dat
         raise CaseError("Choose the approver (the sponsor's account).", code="approver")
     if approver.pk == user.pk:
         raise CaseError("You cannot approve your own mandate: choose the sponsor's account.", code="self_approval")
+    from . import handbook_plan as hp
+
+    hp.check_approver(hb, approver.pk, "mandate request")  # Q20: from a confirmed RACI on, its sponsor only
     today = timezone.localdate()
     if valid_until <= today or (valid_until - today).days > MAX_VALIDITY_DAYS:
         raise CaseError(f"The mandate period must end after today and within {MAX_VALIDITY_DAYS} days.",

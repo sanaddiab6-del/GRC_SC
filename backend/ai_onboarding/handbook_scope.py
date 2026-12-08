@@ -575,6 +575,9 @@ def submit_scope(user, case_id, *, fields: dict, notes: str = "") -> dict:
         if approver is None or approver.pk == user.pk:
             raise hc.CaseError("The sponsor who accepted the mandate approves the scope; that account is not "
                                "available.", http_status=409, code="approver")
+        from . import handbook_plan as hp
+
+        hp.check_approver(hb, approver.pk, "scope request")  # Q20: from a confirmed RACI on, its sponsor only
         current = hb.get("scope")
         flow = ValidationFlow.objects.filter(pk=current["flow_id"]).first() if current else None
         if flow is not None:
