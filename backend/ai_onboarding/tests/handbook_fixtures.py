@@ -50,23 +50,12 @@ def scope_fields(reference: str = "2026-12-01") -> dict:
             "rationale": "The whole organization is assessed against the selected framework edition."}
 
 
-def read_flagged(user, case) -> None:
-    """S2 fix C: a person decides "read" for every source flagged against the mandate's Out of bounds text."""
-    from ai_onboarding import handbook_scope as hs
-
-    for item in hs.boundary_items(user, case):
-        if item["held"]:
-            hs.decide_boundary(user, case.pk, key=item["key"], decision="read",
-                               note="Uploaded evidence for this assessment.")
-
-
 def approve_scope(user, case, approver, *, reference: str = "2026-12-01", criteria: dict | None = None) -> str:
-    """Steps 3-5 through the real service: flagged sources decided "read", a stored (empty) whole-organization
+    """Steps 3-5 through the real service: a stored (empty) whole-organization
     profile run, profile and register confirmed, the scope accepted by the mandate's sponsor, criteria
     confirmed. Returns the scope flow id."""
     from ai_onboarding import handbook_scope as hs
 
-    read_flagged(user, case)
     hs.work_reset(user, case, "understand", None)
     hs.work_put(user, case, "understand", None, "profile", {"kind": "profile", "statements": []})
     hs.confirm_profile(user, case.pk, assumptions=[], drop=[])

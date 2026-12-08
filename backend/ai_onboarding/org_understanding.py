@@ -152,8 +152,8 @@ def _domain_numbers(domain) -> dict[str, dict]:
 
 
 def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, assessment_type: str,
-                  purpose: str = "", max_chars: int = MAX_CONTEXT_CHARS, exclude: dict | None = None) -> Context:
-    scope = ss.resolve_scope(user, domain_id, perimeter_id, exclude=exclude)
+                  purpose: str = "", max_chars: int = MAX_CONTEXT_CHARS) -> Context:
+    scope = ss.resolve_scope(user, domain_id, perimeter_id)
     domain, perimeter = scope["domain"], scope["perimeter"]
     scope_name = ss.department_name(perimeter.name) if perimeter else "Whole organization"
     ctx = Context(organization=domain.name, scope_name=scope_name, framework=framework.name if framework else "",
@@ -200,9 +200,7 @@ def build_context(user, *, domain_id: str, perimeter_id: str | None, framework, 
         cite(key, f"name: {team.name} description: {team.description or ''}",
              {"kind": "team", "id": str(team.pk), "name": team.name})
 
-    files, evidence_texts = [], []
-    # Held or excluded by the case's mandate boundaries (S2): listed as not read, with the reason.
-    not_read = [{"name": name, "reason": reason} for name, reason in sorted(scope.get("excluded", {}).items())]
+    files, not_read, evidence_texts = [], [], []
     for evidence in scope["evidences"]:
         fid = f"F{numbers['F'][str(evidence.pk)]}"
         evidence_texts += [evidence.name, evidence.description or ""]  # in-scope records: their names count

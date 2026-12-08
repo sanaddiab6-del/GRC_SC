@@ -127,13 +127,11 @@ def threshold_of(assumption: dict) -> float:
 
 # ------------------------------------------------------------------------------- sources
 
-def load_sources(user, domain_id: str, perimeter_id: str | None, exclude: dict | None = None) -> dict:
-    """The in-scope files as SourceFile objects, keyed F1, F2... (same numbers as Step 1). Files held or excluded
-    by the case's mandate boundaries are not read (listed in not_read with the reason)."""
-    scope = ss.resolve_scope(user, domain_id, perimeter_id, exclude=exclude)
+def load_sources(user, domain_id: str, perimeter_id: str | None) -> dict:
+    """The in-scope files as SourceFile objects, keyed F1, F2... (same numbers as Step 1)."""
+    scope = ss.resolve_scope(user, domain_id, perimeter_id)
     numbers = ou._domain_numbers(scope["domain"])
-    files = {}
-    not_read = [{"id": "", "name": name, "reason": reason} for name, reason in sorted(scope.get("excluded", {}).items())]
+    files, not_read = {}, []
     for evidence in scope["evidences"]:
         fid = f"F{numbers['F'][str(evidence.pk)]}"
         result = ss.read_evidence(evidence)

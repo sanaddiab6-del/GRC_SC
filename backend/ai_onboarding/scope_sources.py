@@ -80,10 +80,8 @@ class ScopeError(Exception):
     pass
 
 
-def resolve_scope(user, domain_id: str, perimeter_id: str | None = None, exclude: dict | None = None) -> dict:
-    """The native records in scope, filtered by what the user may read. `exclude` (handbook S2, the case's
-    mandate boundaries): {"evidence_ids": set, "categories": set of assets/suppliers/teams, "reasons": {...}};
-    excluded items are left out and listed in "excluded" (files, {name: reason}) and "excluded_categories"."""
+def resolve_scope(user, domain_id: str, perimeter_id: str | None = None) -> dict:
+    """The native records in scope, filtered by what the user may read."""
     from core.models import Actor, Asset, Evidence, FilteringLabel, Perimeter, Team
     from iam.models import Folder
     from tprm.models import Entity
@@ -119,24 +117,8 @@ def resolve_scope(user, domain_id: str, perimeter_id: str | None = None, exclude
 
     readable = {m: _readable_ids(user, m) for m in (Asset, Entity, Team, Evidence)}
     pick = lambda items, model: [x for x in items if str(x.pk) in readable[model]]  # noqa: E731
-    out = {"domain": domain, "perimeter": perimeter, "assets": pick(assets, Asset),
-           "entities": pick(entities, Entity), "teams": pick(teams, Team), "evidences": pick(evidences, Evidence),
-           "excluded": {}, "excluded_categories": {}}
-    if exclude:
-        reasons = exclude.get("reasons") or {}
-        for category, key in (("assets", "assets"), ("suppliers", "entities"), ("teams", "teams")):
-            if category in exclude.get("categories", ()):
-                if out[key]:
-                    out["excluded_categories"][f"{category.capitalize()} ({len(out[key])} records)"] =                         reasons.get(category, "")
-                out[key] = []
-        kept = []
-        for evidence in out["evidences"]:
-            if str(evidence.pk) in exclude.get("evidence_ids", ()):
-                out["excluded"][evidence.name] = reasons.get(str(evidence.pk), "")
-            else:
-                kept.append(evidence)
-        out["evidences"] = kept
-    return out
+    return {"domain": domain, "perimeter": perimeter, "assets": pick(assets, Asset),
+            "entities": pick(entities, Entity), "teams": pick(teams, Team), "evidences": pick(evidences, Evidence)}
 
 
 # ------------------------------------------------------------------------------- reader

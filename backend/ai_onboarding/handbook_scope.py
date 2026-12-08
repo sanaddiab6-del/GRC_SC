@@ -25,16 +25,10 @@ the case records the values, who confirmed them and when. A later edit is a new 
 
 Stored results (S2 fix A): the Understand and Discover results are stored in the case (server side) and shown
 from there; a result of another case or of the old browser checkpoint is never restored into a case.
-
-Mandate boundaries vs sources (S2 fix C): every file and record category the assessment would read is listed
-and compared (by words, from names and labels only, no file content) with the mandate's "Out of bounds" text.
-A match is FLAGGED for a person: until that person decides ("read" or "do not read"), the item is held (not
-read). Code never decides it.
 """
 from __future__ import annotations
 
 import json
-import re
 from datetime import date
 
 from django.db import transaction
@@ -167,125 +161,14 @@ def work_view(hb) -> dict:
     return out
 
 
-# ------------------------------------------------------------------------------- boundaries (fix C)
-
-# Words that say nothing about WHAT is out of bounds (grammar and the generic words of any mandate).
-_STOP = frozenset("""the and or of to in on for with by from as at is are be any all no not nor only other than
-beyond what which that this these those its their our your within without into onto over under per via such
-including include includes except unless needed need used use uses using may must should will can could
-uploaded upload evidence file files record records assessment team platform grc beyond contain contains
-change changes changed changing access accessed read reading data""".split())
-
-
-def _tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z]+", (text or "").casefold())
-    return {w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w
-            for w in words if len(w) >= 3 and w not in _STOP}
-
-
-def out_of_bounds_text(hb) -> str:
-    fields = (hb.get("mandate") or {}).get("fields") or {}
-    found = hc.labelled_parts(fields.get("access_boundaries") or "", [label for label, _k in hc.ACCESS_PARTS])
-    return found.get("Out of bounds:", "")
-
-
-def _file_name(evidence) -> str:
-    import os
-
-    revision = evidence.last_revision
-    return os.path.basename(revision.attachment.name) if revision is not None and revision.attachment else ""
-
-
-def boundary_items(user, case) -> list[dict]:
-    """Every file and record category the assessment would read, with the words it shares with the mandate's
-    "Out of bounds" text (names, labels and descriptions only; no file content is opened)."""
-    from core.models import Perimeter
-
-    from . import scope_sources as ss
-
-    hb = hc._hb(case)
-    words = _tokens(out_of_bounds_text(hb))
-    scope = ss.resolve_scope(user, str(case.folder_id), None)
-    decisions = hb.get("boundary") or {}
-    digest = hc.sha256(out_of_bounds_text(hb))
-    records = {"assets": [a.name for a in scope["assets"]], "suppliers": [e.name for e in scope["entities"]],
-               "teams": [t.name for t in scope["teams"]],
-               "departments": [p.name for p in Perimeter.objects.filter(folder_id=case.folder_id)]}
-    items = []
-    for key, label in CATEGORIES:
-        names = records[key]
-        matched = {}
-        for name in names:
-            shared = sorted(words & _tokens(name))
-            if shared:
-                matched[name] = shared
-        items.append({"key": f"category:{key}", "kind": "category", "name": label, "count": len(names),
-                      "matched_words": sorted({w for ws in matched.values() for w in ws}),
-                      "matched_in": sorted(matched)[:12]})
-    for evidence in scope["evidences"]:
-        name = _file_name(evidence)
-        text = " ".join([name.replace("_", " ").replace("-", " ").replace(".", " "), evidence.name,
-                         evidence.description or "", *(l.label for l in evidence.filtering_labels.all())])
-        items.append({"key": f"file:{evidence.pk}", "kind": "file", "name": name or evidence.name,
-                      "record": evidence.name, "matched_words": sorted(words & _tokens(text)), "matched_in": []})
-    for item in items:
-        item["flagged"] = bool(item["matched_words"])
-        decision = decisions.get(item["key"])
-        item["decision"] = decision if decision and decision.get("out_of_bounds_sha256") == digest else None
-        item["held"] = item["flagged"] and item["decision"] is None
-    return items
-
-
-def read_exclusions(user, case) -> dict:
-    """What the readers must skip for this case: items a person decided not to read, and flagged items that
-    are held until a person decides. {"evidence_ids": set, "categories": set, "reasons": {id or category: text}}"""
-    out = {"evidence_ids": set(), "categories": set(), "reasons": {}}
-    for item in boundary_items(user, case):
-        decision = (item["decision"] or {}).get("decision")
-        if decision == "read" or not (item["held"] or decision == "do_not_read"):
-            continue
-        reason = ("excluded by a person: outside the mandate (" + item["decision"]["note"] + ")"
-                  if decision == "do_not_read" else
-                  "held until a person decides: it may conflict with the mandate's Out of bounds text ("
-                  + ", ".join(item["matched_words"]) + ")")
-        kind, ident = item["key"].split(":", 1)
-        (out["evidence_ids"] if kind == "file" else out["categories"]).add(ident)
-        out["reasons"][ident] = reason
-    return out
-
-
-def decide_boundary(user, case_id, *, key: str, decision: str, note: str) -> dict:
-    if decision not in ("read", "do_not_read"):
-        raise hc.CaseError("Choose read or do not read.", code="decision")
-    note = _text(note, "Reason", 5)
-    with transaction.atomic():
-        case, hb = _locked(user, case_id)
-        _require_mandate(case)
-        if hb.get("profile"):
-            raise hc.CaseError("The organization profile is already confirmed on what was read; start a new case to "
-                               "change what is read.", http_status=409, code="profile_confirmed")
-        item = next((i for i in boundary_items(user, case) if i["key"] == key), None)
-        if item is None:
-            raise hc.CaseError("This item is not in the case's sources.", http_status=404, code="not_found")
-        before = ((hb.get("boundary") or {}).get(key) or {}).get("decision")
-        hb.setdefault("boundary", {})[key] = {"decision": decision, "note": note, "by": str(user.pk),
-                                              "by_email": user.email, "at": _now(),
-                                              "out_of_bounds_sha256": hc.sha256(out_of_bounds_text(hb)),
-                                              "matched_words": item["matched_words"]}
-        if before and before != decision:  # what is read changed: earlier results are not valid any more
-            hb["work"] = {}
-        hc._save_hb(case, hb)
-    return hb["boundary"][key]
-
-
 # ------------------------------------------------------------------------------- step 3: profile
 
-def process_overview(user, case, exclude: dict | None = None) -> dict:
+def process_overview(user, case) -> dict:
     """Business process -> information / system dependency -> owner role, from the platform's assets (code).
     Primary assets are the business processes and information; supporting assets the systems."""
     from . import scope_sources as ss
 
-    scope = ss.resolve_scope(user, str(case.folder_id), None, exclude=exclude)
+    scope = ss.resolve_scope(user, str(case.folder_id), None)
     rows, linked = [], set()
     supporting = [a for a in scope["assets"] if a.type != "PR"]
     for asset in (a for a in scope["assets"] if a.type == "PR"):
@@ -304,8 +187,7 @@ def process_overview(user, case, exclude: dict | None = None) -> dict:
     if no_owner:
         questions.append({"text": "No owner role is recorded for: " + ", ".join(no_owner) + ". Who owns them?",
                           "by_code": True, "about": no_owner})
-    return {"rows": rows, "systems_without_process_link": unlinked, "questions": questions,
-            "excluded_categories": scope.get("excluded_categories", {})}
+    return {"rows": rows, "systems_without_process_link": unlinked, "questions": questions}
 
 
 def profile_preview(user, case) -> dict:
@@ -317,7 +199,7 @@ def profile_preview(user, case) -> dict:
     facts = [{"n": i, "text": s["text"], "topic": s.get("topic"), "source_key": s.get("source_key"),
               "sources": s.get("sources", [])} for i, s in enumerate((profile or {}).get("statements", []))]
     requests = [{"text": m["text"], "by_code": bool(m.get("by_code"))} for m in (scope or {}).get("missing_information", [])]
-    overview = process_overview(user, case, read_exclusions(user, case))
+    overview = process_overview(user, case)
     understand = (hb.get("work") or {}).get("understand") or {}
     return {"facts": facts, "context_requests": overview["questions"] + requests, "process_overview": overview,
             "understand_run": {"stored": bool(items), "whole_organization": understand.get("perimeter_id") is None
@@ -333,11 +215,6 @@ def confirm_profile(user, case_id, *, assumptions, drop) -> dict:
         if _scope_open(hb):
             raise hc.CaseError("The scope request is open or approved: the profile it rests on is locked.",
                                http_status=409, code="scope_open")
-        held = [i["name"] for i in boundary_items(user, case) if i["held"]]
-        if held:
-            raise hc.CaseError("Decide the sources flagged against the mandate's Out of bounds text first: "
-                               + ", ".join(held[:5]) + ("…" if len(held) > 5 else ""), http_status=409,
-                               code="boundary_undecided")
         preview = profile_preview(user, case)
         if not preview["understand_run"]["whole_organization"]:
             raise hc.CaseError("Run \"Understand the organization\" with Scope = Whole organization first: the "
@@ -568,7 +445,6 @@ def confirmed_assumptions(case) -> dict | None:
 
 def scope_proposal(user, case_id) -> dict:
     """Code-only proposal of the scope lists from the platform records and the stored Understand run."""
-    from . import org_understanding as ou
     from . import scope_sources as ss
 
     case = hc._owned_case(user, case_id)
@@ -577,32 +453,24 @@ def scope_proposal(user, case_id) -> dict:
     if not hb.get("register"):
         raise hc.CaseError("Confirm the regulatory applicability register first (step 4).", http_status=409,
                            code="register_required")
-    exclude = read_exclusions(user, case)
-    scope = ss.resolve_scope(user, str(case.folder_id), None, exclude=exclude)
+    scope = ss.resolve_scope(user, str(case.folder_id), None)
     from core.models import Perimeter
 
     items = work_items(case, "understand", None) or []
     understood = next((d for d in items if d.get("kind") == "scope"), {}) or {}
     information = [t["type"] for t in understood.get("information_type_candidates", [])]
-    limitations = [{"text": f"{name} is not read", "impact": reason}
-                   for name, reason in sorted({**scope.get("excluded", {}),
-                                               **scope.get("excluded_categories", {})}.items())]
-    for item in boundary_items(user, case):
-        if (item["decision"] or {}).get("decision") == "do_not_read":
-            limitations.append({"text": f"{item['name']} is not read (outside the mandate)",
-                                "impact": "Conclusions that depend on it cannot be drawn from it."})
     exclusions = [{"text": e["text"], "reason": "stated in " + ", ".join(s.get("cite", "") for s in e.get("sources", [])),
                    "impact": ""} for e in understood.get("exclusions", [])]
     proposal = {"organization": hb["inputs"]["organization"]["name"],
                 "locations": [],
                 "departments": [ss.department_name(p.name) for p in Perimeter.objects.filter(
-                    folder_id=case.folder_id).order_by("name")] if "departments" not in exclude["categories"] else [],
+                    folder_id=case.folder_id).order_by("name")],
                 "processes": [a.name for a in scope["assets"] if a.type == "PR"],
                 "systems": [a.name for a in scope["assets"] if a.type != "PR"],
                 "information": information, "third_parties": [e.name for e in scope["entities"]],
                 "framework": hb["register"]["entries"][0]["edition"]["edition"],
                 "evidence_from": "", "evidence_to": "", "reference_date": "",
-                "limitations": limitations, "exclusions": exclusions, "rationale": "",
+                "limitations": [], "exclusions": exclusions, "rationale": "",
                 "notes": {"locations": "No location record exists in the platform: enter the agreed locations.",
                           "information": "Information types found by code in the stored Understand run (Scope draft)."
                           if information else "Run \"Understand the organization\" (Whole organization) to list "
@@ -821,8 +689,6 @@ def steps_view(user, case, *, mandate_in_force: bool, full: bool = True) -> dict
            "criteria": hb.get("criteria"), "criteria_defaults": list(dv.resolve_assumptions().values()),
            "steps_3_4_locked": _scope_open(hb)}
     if mandate_in_force:  # organization records are read only under a mandate in force (R1)
-        out["boundaries"] = boundary_items(user, case)
-        out["out_of_bounds"] = out_of_bounds_text(hb)
         out["profile_preview"] = profile_preview(user, case)
         if full:
             out["work"] = work_view(hb)

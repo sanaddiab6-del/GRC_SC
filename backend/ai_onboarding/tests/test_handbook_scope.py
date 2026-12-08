@@ -1,7 +1,7 @@
 """S2 (handbook steps 3, 4, 5): organization profile, regulatory applicability register, scope approved by the
 mandate's sponsor (native ValidationFlow), fixed reference date (R3), confirmed criteria (R4), results stored in
-the case (fix A), mandate change note (fix B), mandate boundaries vs sources (fix C), assumed organization facts
-(fix D). Test DB only; fake model."""
+the case (fix A), mandate change note (fix B), assumed organization facts (fix D). Fix C (mandate boundaries vs
+sources) was removed: it is not in the handbook; after an accepted mandate every source is read as in S1. Test DB only; fake model."""
 import io
 import shutil
 import tempfile
@@ -85,12 +85,6 @@ class HandbookScopeTests(TestCase):
     def view(self, case, user=None):
         return self.case_call(user=user, action="get", case_id=str(case.pk)).data["case"]
 
-    def decide_all(self, case, decision="read"):
-        for item in hs.boundary_items(self.c.admin, case):
-            if item["held"]:
-                hs.decide_boundary(self.c.admin, case.pk, key=item["key"], decision=decision,
-                                   note="Decided by the assessor.")
-
     def stored_profile(self, case, statements=None, scope=None):
         hs.work_reset(self.c.admin, case, "understand", None)
         hs.work_put(self.c.admin, case, "understand", None, "profile", {"kind": "profile", "statements": statements or [
@@ -141,42 +135,20 @@ class HandbookScopeTests(TestCase):
         self.assertIsNone(resubmitted.data["case"]["mandate"]["change_note"])
         self.assertEqual(resubmitted.data["case"]["mandate"]["flow_id"], flow_id)
 
-    # -- fix C: mandate boundaries vs sources -----------------------------------------------------
+    # -- fix C removed: no hold, every source read as in S1 -------------------------------------
 
-    def test_fix_c_sources_conflicting_with_out_of_bounds_are_flagged_held_and_decided_by_a_person(self):
+    def test_after_an_accepted_mandate_every_source_is_read_as_in_s1(self):
         case = self.mandated()
-        items = {i["key"]: i for i in self.view(case)["boundaries"]}
-        files = [i for i in items.values() if i["kind"] == "file"]
-        self.assertEqual(len(files), 13)
-        self.assertEqual({i["key"].split(":")[1] for i in items.values() if i["kind"] == "category"},
-                         {"assets", "suppliers", "teams", "departments"})
-        flagged = {i["name"]: i["matched_words"] for i in items.values() if i["flagged"]}
-        # FIELDS "Out of bounds: production changes and data not needed ..." -> "production"
-        self.assertEqual(flagged, {"Assets (platform records)": ["production"], "prod_db_access_log.csv": ["production"]})
-        self.assertTrue(all(i["decision"] is None for i in items.values()))  # code decides nothing
-        log = next(i for i in files if i["name"] == "prod_db_access_log.csv")
-        # held: not read until a person decides
-        resolved = self.call(ScopeSourcesView, action="resolve", domain_id=str(self.domain.pk)).data
-        held = next(f for f in resolved["files"] if f["file_name"] == "Production database access log, November 2026 (DUMMY)")
-        self.assertEqual(held["status"], "not read — needs human review")
-        self.assertIn("held until a person decides", held["reason"])
-        self.assertEqual(resolved["counts"]["assets"], 0)
-        refused = self.case_call(action="confirm_profile", case_id=str(case.pk), data={})
-        self.assertEqual((refused.status_code, refused.data["code"]), (409, "boundary_undecided"))
-        bad = self.case_call(action="decide_boundary", case_id=str(case.pk), data={"key": log["key"], "decision": "read"})
-        self.assertEqual(bad.status_code, 400)  # a reason is required
-        ok = self.case_call(action="decide_boundary", case_id=str(case.pk),
-                            data={"key": log["key"], "decision": "read",
-                                  "note": "Uploaded evidence file: reading it is within the mandate."})
-        self.assertEqual(ok.status_code, 200, ok.data)
-        self.case_call(action="decide_boundary", case_id=str(case.pk),
-                       data={"key": "category:assets", "decision": "do_not_read", "note": "Not needed for this test."})
-        resolved = self.call(ScopeSourcesView, action="resolve", domain_id=str(self.domain.pk)).data
+        view = self.view(case)
+        self.assertNotIn("boundaries", view)
+        self.assertNotIn("out_of_bounds", view)
+        resolved = self.call(ScopeSourcesView, action="resolve", domain_id=str(self.domain.pk),
+                             case_id=str(case.pk)).data
         self.assertEqual(next(f for f in resolved["files"] if f["file_name"] == "prod_db_access_log.csv")["status"],
                          "read")
-        self.assertEqual(resolved["counts"]["assets"], 0)  # excluded by the person
-        decided = {i["key"]: i["decision"]["decision"] for i in self.view(case)["boundaries"] if i["decision"]}
-        self.assertEqual(decided, {log["key"]: "read", "category:assets": "do_not_read"})
+        self.assertGreater(resolved["counts"]["assets"], 0)
+        gone = self.case_call(action="decide_boundary", case_id=str(case.pk), data={"key": "category:assets"})
+        self.assertEqual(gone.status_code, 400)  # the action no longer exists
 
     # -- fix A: results stored in the case ------------------------------------------------------
 
@@ -184,7 +156,6 @@ class HandbookScopeTests(TestCase):
         from core.models import Perimeter
 
         case = self.mandated()
-        self.decide_all(case)
         dom = str(self.domain.pk)
         output = {"statements": [{"text": "The IT team owns the payment gateway servers.", "topic": "business",
                                   "source_key": "A17"}]}
@@ -215,7 +186,6 @@ class HandbookScopeTests(TestCase):
 
     def test_step3_profile_keeps_facts_requests_and_assumptions_separate(self):
         case = self.mandated()
-        self.decide_all(case)
         refused = self.case_call(action="confirm_profile", case_id=str(case.pk), data={})
         self.assertEqual((refused.status_code, refused.data["code"]), (409, "understand_required"))
         self.stored_profile(case)
@@ -242,7 +212,6 @@ class HandbookScopeTests(TestCase):
         early = self.case_call(action="confirm_register", case_id=str(case.pk),
                                data={"rationale": "Selected by management for this assessment.", "owner": "IT Team"})
         self.assertEqual((early.status_code, early.data["code"]), (409, "profile_required"))
-        self.decide_all(case)
         self.stored_profile(case)
         hs.confirm_profile(self.c.admin, case.pk, assumptions=[], drop=[])
         output = {"proposals": [
@@ -286,7 +255,6 @@ class HandbookScopeTests(TestCase):
 
     def ready_for_scope(self):
         case = self.mandated()
-        self.decide_all(case)
         self.stored_profile(case)
         hs.confirm_profile(self.c.admin, case.pk, assumptions=[], drop=[])
         hs.confirm_register(self.c.admin, case.pk, rationale="Selected by management for this assessment.",

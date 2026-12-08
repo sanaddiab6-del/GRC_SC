@@ -9,8 +9,7 @@ Every action but "assumptions" is refused (403) until the case mandate is accept
 Handbook S2: the framework is the case's; "files" starts a stored run of the case for the chosen scope, the
 plans and the result are stored in the case (server side) and "run" uses the STORED plans of that run.
 "run" needs the approved scope (its reference date: every date-based check uses it, never the system date,
-rule R3) and the confirmed assessment criteria (rule R4). Files held or excluded by the mandate boundaries are
-not read.
+rule R3) and the confirmed assessment criteria (rule R4).
 """
 from __future__ import annotations
 
@@ -92,8 +91,7 @@ class DiscoverView(APIView):
         else:
             assumptions = hs.confirmed_assumptions(case) or assumptions
         try:
-            sources = dv.load_sources(request.user, str(case.folder_id), perimeter,
-                                      exclude=hs.read_exclusions(request.user, case))
+            sources = dv.load_sources(request.user, str(case.folder_id), perimeter)
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         files = sources["files"]

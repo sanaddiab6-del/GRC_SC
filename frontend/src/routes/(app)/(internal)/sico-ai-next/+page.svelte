@@ -127,11 +127,10 @@
     let hbRemovedObjective = $state<Record<string, any>[]>([]);  // shown in a separate, collapsed box
     let hbRemovedMandate = $state<Record<string, any>[]>([]);
     let hbPrefilled = '';  // fix B: the change request whose previous text was put back in the form
-    // Handbook steps 3-5 (S2): profile, register, scope, criteria and the mandate-boundary decisions.
+    // Handbook steps 3-5 (S2): profile, register, scope and criteria.
     const SCOPE_LISTS = ['locations', 'departments', 'processes', 'systems', 'information', 'third_parties'];
     let s2Error = $state('');
     let s2Notice = $state('');
-    let bdNotes = $state<Record<string, string>>({});
     let pfAssumptions = $state('');
     let pfDrop = $state<number[]>([]);
     let rgRationale = $state('');
@@ -1388,7 +1387,7 @@
         hbChoices = data;
         applyHandbookCase(data.case ?? null);
     }
-    // ---- Handbook steps 3-5 (S2): profile, register, scope, criteria, boundaries ------------------
+    // ---- Handbook steps 3-5 (S2): profile, register, scope, criteria -----------------------------
     function lines(text: string): string[] {
         return text.split('\n').map((x) => x.trim()).filter(Boolean);
     }
@@ -1423,7 +1422,7 @@
         if (c.work && !unBusy && !dsBusy) {
             const un = c.work.understand, ds = c.work.discovery;
             const perimeter = (un ?? ds)?.perimeter_id ?? '';
-            if (un || ds) { ssPerimeterId = perimeter ?? ''; ssCommitted = { ...ssCommitted, perimeter: ssPerimeterId }; }
+            if (un || ds) { ssPerimeterId = perimeter ?? ''; ssCommitted = { ...ssCommitted, perimeter: ssPerimeterId }; resolveFilesQuietly(); }
             unDrafts = un?.items ?? [];
             if (un) unProgress = `${unDrafts.length} drafts stored in the case · last change ${personDate(un.updated_at)}`;
             dsPlanned = ds?.items ?? [];
@@ -1463,12 +1462,6 @@
             s2Notice = notice;
         });
     }
-    function decideBoundary(key: string, decision: string) {
-        s2Action('decide_boundary', { key, decision, note: (bdNotes[key] ?? '').trim() },
-            decision === 'read' ? 'Recorded: read (your decision).' : 'Recorded: not read (your decision).', () => {
-                ssResult = null; resolveFilesQuietly();
-            });
-    }
     function confirmProfile() {
         s2Action('confirm_profile', { assumptions: lines(pfAssumptions), drop: pfDrop },
             'Organization profile confirmed by you and saved in the case (step 3).');
@@ -1504,8 +1497,6 @@
     function whyConfirmProfile(): string {
         if (hbBusy) return 'Working…';
         if (hbCase?.steps_3_4_locked) return 'The scope request is open or approved: the profile it rests on is locked.';
-        const held = (hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.held);
-        if (held.length) return `Decide the ${held.length} flagged source${held.length === 1 ? '' : 's'} above first.`;
         if (!hbCase?.profile_preview?.understand_run?.whole_organization) return 'Run "Understand the organization" with Scope = Whole organization first.';
         return '';
     }
@@ -2406,35 +2397,6 @@
             </div>
             {#if s2Error}<p class="message error" role="alert">{s2Error}</p>{/if}
             {#if s2Notice}<p class="footnote" role="status">{s2Notice}</p>{/if}
-            <details class="cs-skipped hb-bounds" open={(hbCase?.boundaries ?? []).some((b: Record<string, any>) => b.held)}>
-                <summary>Mandate boundaries vs sources ({(hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.flagged).length} flagged · {(hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.held).length} waiting for your decision)</summary>
-                <p class="cs-note">Every file and record category the assessment would read, compared by words (names and labels only, no file content) with the mandate's Out of bounds text: “{hbCase?.out_of_bounds}”. A match is only a flag: you decide. A flagged item is not read until you decide.</p>
-                <table class="ss-files">
-                    <thead><tr><th>Source</th><th>Words shared with Out of bounds</th><th>Decision</th></tr></thead>
-                    <tbody>
-                        {#each hbCase?.boundaries ?? [] as b (b.key)}
-                            <tr>
-                                <td><strong>{b.name}</strong>{#if b.kind === 'category'}<span class="cs-note">{b.count} records{b.matched_in?.length ? ` · matched in: ${b.matched_in.join(', ')}` : ''}</span>{:else if b.record}<span class="cs-note">{b.record}</span>{/if}</td>
-                                <td>{b.matched_words.length ? b.matched_words.join(', ') : '—'}</td>
-                                <td>
-                                    {#if b.decision}
-                                        <span class={b.decision.decision === 'read' ? 'ss-read' : 'cs-new'}>{b.decision.decision === 'read' ? 'Read' : 'Not read'}</span><span class="cs-note">by {b.decision.by_email} · {personDate(b.decision.at)} — {b.decision.note}</span>
-                                    {:else if b.flagged}
-                                        <span class="cs-new">Held: decide</span>
-                                    {:else}
-                                        <span class="cs-note">No conflict found</span>
-                                    {/if}
-                                    {#if b.flagged && !hbCase?.profile}
-                                        <input type="text" maxlength="300" placeholder="Your reason (at least 5 characters)" value={bdNotes[b.key] ?? ''} disabled={hbBusy} oninput={(event) => { bdNotes = { ...bdNotes, [b.key]: (event.currentTarget as HTMLInputElement).value }; }} />
-                                        <button type="button" class="ss-preview-btn" disabled={hbBusy || (bdNotes[b.key] ?? '').trim().length < 5} title={(bdNotes[b.key] ?? '').trim().length < 5 ? 'Write your reason first.' : ''} onclick={() => decideBoundary(b.key, 'read')}>Read it</button>
-                                        <button type="button" class="ss-preview-btn" disabled={hbBusy || (bdNotes[b.key] ?? '').trim().length < 5} title={(bdNotes[b.key] ?? '').trim().length < 5 ? 'Write your reason first.' : ''} onclick={() => decideBoundary(b.key, 'do_not_read')}>Do not read</button>
-                                    {/if}
-                                </td>
-                            </tr>
-                        {/each}
-                    </tbody>
-                </table>
-            </details>
             <div class="hb-actions">
                 <button type="button" class="hb-btn" disabled={Boolean(whyUnderstand())} title={whyUnderstand()} onclick={() => void runUnderstanding()}>
                     {unBusy ? 'Preparing drafts…' : 'Understand the organization (AI drafts)'}
@@ -3233,7 +3195,6 @@
     .hb-step h3 { margin:0; font-size:15px; }
     .hb-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px 12px; }
     .hb-field { display:grid; gap:4px; font-size:13px; text-transform:none; }
-    .hb-bounds input[type="text"] { min-width:220px; margin:4px 6px 4px 0; }
     .ss-counts { margin-top:4px; }
     .ss-files { width:100%; border-collapse:collapse; font-size:13px; color:#dbe8f2; }
     .ss-files th { text-align:left; font-size:12px; color:#9eb4c9; font-weight:600; padding:6px 8px; border-bottom:1px solid #355166; }

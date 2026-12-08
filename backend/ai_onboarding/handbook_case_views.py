@@ -10,7 +10,6 @@ action "submit_mandate":    the native ValidationFlow request (requester = user,
 action "decide":            the approver accepts / rejects / requests changes / revokes; the requester may drop
                             (mandate and scope requests alike).
 S2 (handbook steps 3-5, see handbook_scope.py), all under a mandate in force:
-action "decide_boundary":   a person decides a source flagged against the mandate's Out of bounds text.
 action "confirm_profile":   the person confirms the organization profile (step 3).
 action "propose_obligations": AI proposals of other obligations, for review only (step 4).
 action "confirm_register":  the person confirms the regulatory applicability register (step 4).
@@ -32,9 +31,9 @@ from .llm_errors import AiProviderError
 
 TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide",
-           "decide_boundary", "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
+           "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
            "confirm_criteria", "submit_scope"]
-CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "decide_boundary", "confirm_profile",
+CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope"]
 
 
@@ -136,10 +135,7 @@ class HandbookCaseView(APIView):
                 return Response({"mandate": mandate, "approvals": hc.approvals_for(user)})
             data, case_id = values["data"], values.get("case_id")
             done = None
-            if action == "decide_boundary":
-                done = hs.decide_boundary(user, case_id, key=str(data.get("key") or ""),
-                                          decision=str(data.get("decision") or ""), note=str(data.get("note") or ""))
-            elif action == "confirm_profile":
+            if action == "confirm_profile":
                 done = hs.confirm_profile(user, case_id, assumptions=data.get("assumptions"), drop=data.get("drop"))
             elif action == "confirm_register":
                 decisions = data.get("decisions") if isinstance(data.get("decisions"), dict) else {}

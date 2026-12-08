@@ -14,7 +14,6 @@ from rest_framework.views import APIView
 
 from . import scope_sources as ss
 from . import handbook_case as hc
-from . import handbook_scope as hs
 from .handbook_case import domains_in_force
 
 
@@ -63,10 +62,9 @@ class ScopeSourcesView(APIView):
         case, refused = hc.case_gate(request.user, values["domain_id"], values.get("case_id"))  # rule R1
         if refused is not None:
             return refused
-        try:  # files held or excluded by the mandate boundaries (S2) are not read: listed with the reason
+        try:
             scope = ss.resolve_scope(request.user, str(case.folder_id),
-                                     str(values["perimeter_id"]) if values.get("perimeter_id") else None,
-                                     exclude=hs.read_exclusions(request.user, case))
+                                     str(values["perimeter_id"]) if values.get("perimeter_id") else None)
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         if values["action"] == "preview":
@@ -77,8 +75,6 @@ class ScopeSourcesView(APIView):
             return Response({"file": _file_row(result), "units": result["units"][:values["limit"]],
                              "content_is_untrusted_data": True})
         files = [_file_row(ss.read_evidence(e, with_units=False)) for e in scope["evidences"]]
-        files += [{"evidence_id": None, "evidence_name": name, "file_name": name, "status": ss.NOT_READ,
-                   "reason": reason, "labels": []} for name, reason in sorted(scope["excluded"].items())]
         read = sum(1 for f in files if f["status"] == "read")
         return Response({
             "organization": {"id": str(scope["domain"].pk), "name": scope["domain"].name},

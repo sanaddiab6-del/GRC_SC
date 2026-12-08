@@ -1068,7 +1068,7 @@ const PRE_ASSESSMENT_MAX_FACTS = 13;
 
 const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HANDBOOK_ACTIONS = ['get', 'start', 'draft_objective', 'approve_objective', 'draft_mandate', 'submit_mandate', 'decide',
-    'decide_boundary', 'confirm_profile', 'propose_obligations', 'confirm_register', 'scope_draft', 'confirm_criteria',
+    'confirm_profile', 'propose_obligations', 'confirm_register', 'scope_draft', 'confirm_criteria',
     'submit_scope'];
 const HANDBOOK_MANDATE_FIELDS = ['sponsor', 'authority', 'confidentiality', 'access_boundaries', 'testing_permissions', 'escalation'];
 

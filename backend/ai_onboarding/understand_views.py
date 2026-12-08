@@ -6,8 +6,7 @@ action "context": the deterministic context the model would receive (size and co
 action "draft":   one draft (objective / profile / scope / asset) = at most one model call.
 Handbook S2: organization, framework, assessment type and the user's text come from the approved case (never
 asked again); "context" starts a stored run of the case for the chosen scope, and every draft of that run is
-stored in the case (server side) and shown from there. Sources held or excluded by the mandate boundaries are
-not read.
+stored in the case (server side) and shown from there.
 """
 from __future__ import annotations
 
@@ -96,8 +95,7 @@ class UnderstandView(APIView):
         try:
             ctx = ou.build_context(request.user, domain_id=str(case.folder_id), perimeter_id=perimeter,
                                    framework=framework, assessment_type=inputs["assessment_type"]["label"],
-                                   purpose=inputs["objective_text"] if inputs["assessment_type"]["id"] == "custom" else "",
-                                   exclude=hs.read_exclusions(request.user, case))
+                                   purpose=inputs["objective_text"] if inputs["assessment_type"]["id"] == "custom" else "")
         except ss.ScopeError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         size = len(json.dumps(ctx.view, ensure_ascii=False))
