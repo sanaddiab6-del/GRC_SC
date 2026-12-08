@@ -8,8 +8,7 @@
         type ReviewCheckpoint, type ReviewScope
     } from '$lib/utils/sicoFrameworkReviewV3';
     import {
-        SCOPE_SOURCES_KEY, SCOPE_SOURCES_SCHEMA, SCOPE_CLEAR_MESSAGE, emptyScopeSources, hasScopeResults,
-        parseScopeSources, type ScopeSourcesState
+        SCOPE_SOURCES_KEY, SCOPE_SOURCES_SCHEMA, SCOPE_CLEAR_MESSAGE, hasScopeResults, type ScopeSourcesState
     } from '$lib/utils/sicoScopeSourcesCheckpoint';
 
     let { form }: { form: ActionData | null } = $props();
@@ -100,9 +99,8 @@
     let dsTotal = $state(0);
     let dsError = $state('');
     let dsOpenUnit = $state('');
-    // The section is kept in this browser tab after every change and restored on load (no model call);
-    // it is cleared only by "Start new assessment" or a confirmed change of organization/scope/framework.
-    let ssReady = $state(false);
+    // S2 fix A: the section's results are stored in the case (server side) and shown from there; the old
+    // browser checkpoint of this section is never restored into a case.
     let ssNotice = $state('');
     let ssCommitted = { domain: '', perimeter: '', framework: '' };  // the selections the results belong to
     // Handbook steps 1-2 (server-side case): objective, then mandate (native validation flow). Until the
@@ -128,6 +126,22 @@
     let hbDecisionNotes = $state<Record<string, string>>({});
     let hbRemovedObjective = $state<Record<string, any>[]>([]);  // shown in a separate, collapsed box
     let hbRemovedMandate = $state<Record<string, any>[]>([]);
+    let hbPrefilled = '';  // fix B: the change request whose previous text was put back in the form
+    // Handbook steps 3-5 (S2): profile, register, scope, criteria and the mandate-boundary decisions.
+    const SCOPE_LISTS = ['locations', 'departments', 'processes', 'systems', 'information', 'third_parties'];
+    let s2Error = $state('');
+    let s2Notice = $state('');
+    let bdNotes = $state<Record<string, string>>({});
+    let pfAssumptions = $state('');
+    let pfDrop = $state<number[]>([]);
+    let rgRationale = $state('');
+    let rgOwner = $state('');
+    let rgQuestions = $state('');
+    let rgDecisions = $state<Record<string, { decision: string, note: string }>>({});
+    let scFields = $state<Record<string, string>>({});
+    let scNotes = $state('');
+    let scPrefilled = '';
+    let crEdits = $state<Record<string, string>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -483,21 +497,9 @@
         } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
     });
     onMount(() => {
-        try {
-            const restored = parseScopeSources(JSON.parse(sessionStorage.getItem(SCOPE_SOURCES_KEY) ?? 'null'));
-            if (restored) {
-                applyScopeSources(restored);
-                ssNotice = 'Restored from this browser tab. No model was called.';
-            }
-        } catch { /* A corrupt or unavailable tab checkpoint is ignored. */ }
-        ssReady = true;
+        // S2 fix A: the results live in the case; an old copy kept by this browser is removed, never restored.
+        try { sessionStorage.removeItem(SCOPE_SOURCES_KEY); } catch { /* nothing kept */ }
         void loadHandbookCase(); void loadScopeOrganizations(); void loadUnderstandInputs();
-    });
-    $effect(() => {
-        if (!ssReady) return;
-        const snapshot = JSON.stringify(scopeSourcesState());  // reads every field: runs after every change
-        try { sessionStorage.setItem(SCOPE_SOURCES_KEY, snapshot); }
-        catch { ssNotice = 'Browser storage is unavailable or full; download a checkpoint before leaving this page.'; }
     });
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     function safeRejections(source: unknown): Record<string, unknown> {
@@ -557,12 +559,9 @@
             const parsed = JSON.parse(await file.text());
             let items: Record<string, any>[];
             if (parsed?.schema === 'sico-authenticated-quality-drafts-v7' && Array.isArray(parsed?.items)) {
-                if (parsed.scope_sources !== undefined && !restoreScopeSourcesFrom(parsed.scope_sources)) {
-                    draftedCaseError = ssError || 'Restore cancelled: the current results were kept.';
-                    return;
-                }
+                // S2 fix A: Scope & sources results are kept in the case; a checkpoint's copy is never restored.
                 if (!parsed.items.length && parsed.scope_sources !== undefined) {
-                    draftedCaseNotice = 'Scope & sources restored from the checkpoint. It had no case drafts.';
+                    draftedCaseNotice = 'Scope & sources results are kept in the case, not restored from a file. The checkpoint had no case drafts.';
                     draftedCaseError = '';
                     return;
                 }
@@ -1216,20 +1215,6 @@
             busy: unBusy || dsBusy
         };
     }
-    function applyScopeSources(st: ScopeSourcesState) {
-        ssDomainId = st.domain_id; ssPerimeterId = st.perimeter_id; unFrameworkId = st.framework_id;
-        unType = st.assessment_type; unCustomType = st.custom_type; unPurpose = st.purpose;
-        ssResult = st.scope_result; ssPreview = st.scope_preview;
-        unDrafts = st.understand_drafts; unStep = st.understand_step; unTotal = st.understand_total;
-        dsAssumptions = st.assumptions; dsEdits = st.assumption_edits; dsPlans = st.plans; dsPlanned = st.planned;
-        dsResult = st.discovery_result; dsStep = st.discovery_step; dsTotal = st.discovery_total;
-        // A run that was going on when the page was left did not finish: say so, keep what was drafted.
-        const stopped = 'Stopped: the page was left during this run. What was drafted is shown; run it again to finish.';
-        unProgress = st.busy && st.understand_total && st.understand_step < st.understand_total ? stopped : st.understand_progress;
-        dsProgress = st.busy && st.discovery_total && st.discovery_step < st.discovery_total ? stopped : st.discovery_progress;
-        unError = ''; dsError = ''; ssError = ''; dsOpenUnit = '';
-        ssCommitted = { domain: ssDomainId, perimeter: ssPerimeterId, framework: unFrameworkId };
-    }
     function scopeHasResults(): boolean {
         return hasScopeResults({ understand_drafts: unDrafts, plans: dsPlans, planned: dsPlanned, discovery_result: dsResult });
     }
@@ -1254,54 +1239,25 @@
         ssCommitted = { domain: ssDomainId, perimeter: ssPerimeterId, framework: unFrameworkId };
         if (field !== 'framework') resolveScopeSources();
     }
-    function startNewAssessment() {
-        if (unBusy || dsBusy || ssBusy || !confirm(SCOPE_CLEAR_MESSAGE)) return;
-        applyScopeSources(emptyScopeSources());
-        try { sessionStorage.removeItem(SCOPE_SOURCES_KEY); } catch { /* nothing kept */ }
-        ssNotice = '';
-    }
-    function restoreScopeSourcesFrom(raw: unknown): boolean {
-        const restored = parseScopeSources(raw);
-        if (!restored) { ssError = 'The Scope & sources part of this checkpoint is not valid; nothing was restored.'; return false; }
-        if (scopeHasResults() && !confirm(SCOPE_CLEAR_MESSAGE)) return false;
-        applyScopeSources(restored);
-        ssNotice = 'Scope & sources restored from the checkpoint file. No model was called.';
-        if (ssDomainId) resolveFilesQuietly();
-        return true;
-    }
-    // The file list of a restored scope is read again (code, no model) only when the file had none.
+    // The file list of the case's scope is read again (code, no model) when the page has none.
     function resolveFilesQuietly() {
-        if (ssResult) return;
+        if (ssResult || !ssDomainId) return;
         void scopeSourcesRun(async () => {
-            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId });
+            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId, case_id: hbCase?.id ?? '' });
         });
-    }
-    async function importScopeCheckpoint(event: Event) {
-        const input = event.currentTarget as HTMLInputElement;
-        const file = input.files?.[0];
-        if (!file || unBusy || dsBusy) return;
-        ssError = '';
-        try {
-            if (file.size > 6 * 1024 * 1024) throw new Error('Checkpoint file is too large.');
-            const parsed = JSON.parse(await file.text());
-            if (parsed?.schema !== 'sico-authenticated-quality-drafts-v7' || parsed?.scope_sources === undefined)
-                throw new Error('This checkpoint has no Scope & sources part. Select a checkpoint downloaded from this page.');
-            restoreScopeSourcesFrom(parsed.scope_sources);
-        } catch (error) { ssError = error instanceof Error ? error.message : 'Checkpoint could not be loaded.'; }
-        finally { input.value = ''; }
     }
     function resolveScopeSources() {
         ssResult = null; ssPreview = null;
         dsResult = null; dsPlans = []; dsPlanned = []; dsProgress = '';  // checks of another scope are not shown
         if (!ssDomainId) return;
         void scopeSourcesRun(async () => {
-            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId });
+            ssResult = await scopeSourcesCall({ action: 'resolve', domain_id: ssDomainId, perimeter_id: ssPerimeterId, case_id: hbCase?.id ?? '' });
         });
     }
     function previewScopeFile(evidenceId: string) {
         void scopeSourcesRun(async () => {
             ssPreview = await scopeSourcesCall({ action: 'preview', domain_id: ssDomainId, perimeter_id: ssPerimeterId,
-                evidence_id: evidenceId });
+                evidence_id: evidenceId, case_id: hbCase?.id ?? '' });
         });
     }
     // ---- Handbook steps 1-2: case, objective, mandate ------------------------------------------
@@ -1320,6 +1276,15 @@
         const wasInForce = mandateInForce;
         hbCase = c;
         if (!c) return;
+        // S2 fix B: after "Request changes" the form holds the previous request (not an older AI draft).
+        const sent = c.mandate;
+        if (sent?.status === 'change_requested' && hbPrefilled !== `${sent.flow_id}:${sent.events.length}`) {
+            hbPrefilled = `${sent.flow_id}:${sent.events.length}`;
+            hbFields = { ...(sent.fields ?? {}) };
+            hbApproverId = sent.approver_id ?? hbApproverId;
+            hbValidUntil = sent.valid_until ?? hbValidUntil;
+        }
+        applyStepsState(c);
         if (!c.objective && c.objective_draft && !hbObjective) {
             hbObjective = c.objective_draft.objective ?? '';
             hbOutputs = (c.objective_draft.expected_outputs ?? []).join('\n');
@@ -1415,13 +1380,161 @@
             hbChoices = { ...hbChoices, approvals: data.approvals ?? [] };
             hbDecisionNotes = { ...hbDecisionNotes, [flowId]: '' };
             if (hbCase?.mandate?.flow_id === flowId) await loadHandbookCaseQuietly();
-            hbNotice = `Mandate ${data.mandate?.ref_id ?? ''}: ${data.mandate?.status ?? decision}.`;
+            hbNotice = `${data.mandate?.kind === 'scope' ? 'Scope' : 'Mandate'} ${data.mandate?.ref_id ?? ''}: ${data.mandate?.status ?? decision}.`;
         });
     }
     async function loadHandbookCaseQuietly() {
         const data = await handbookCall({ action: 'get', case_id: hbCase?.id });
         hbChoices = data;
         applyHandbookCase(data.case ?? null);
+    }
+    // ---- Handbook steps 3-5 (S2): profile, register, scope, criteria, boundaries ------------------
+    function lines(text: string): string[] {
+        return text.split('\n').map((x) => x.trim()).filter(Boolean);
+    }
+    function parts(text: string, names: string[]): Record<string, string>[] {
+        return lines(text).map((line) => {
+            const cut = line.split('|').map((x) => x.trim());
+            return Object.fromEntries(names.map((n, i) => [n, i === names.length - 1 ? cut.slice(i).join(' | ') : (cut[i] ?? '')]));
+        });
+    }
+    function scopeFormFrom(f: Record<string, any>) {
+        scFields = {
+            locations: (f.locations ?? []).join('\n'), departments: (f.departments ?? []).join('\n'),
+            processes: (f.processes ?? []).join('\n'), systems: (f.systems ?? []).join('\n'),
+            information: (f.information ?? []).join('\n'), third_parties: (f.third_parties ?? []).join('\n'),
+            evidence_from: f.evidence_from ?? '', evidence_to: f.evidence_to ?? '', reference_date: f.reference_date ?? '',
+            limitations: (f.limitations ?? []).map((l: Record<string, string>) => `${l.text} | ${l.impact ?? ''}`).join('\n'),
+            exclusions: (f.exclusions ?? []).map((e: Record<string, string>) => `${e.text} | ${e.reason ?? ''} | ${e.impact ?? ''}`).join('\n'),
+            rationale: f.rationale ?? ''
+        };
+    }
+    function scopeFieldsOut(): Record<string, unknown> {
+        const out: Record<string, unknown> = {};
+        for (const name of SCOPE_LISTS) out[name] = lines(scFields[name] ?? '');
+        out.evidence_from = scFields.evidence_from; out.evidence_to = scFields.evidence_to;
+        out.reference_date = scFields.reference_date; out.rationale = (scFields.rationale ?? '').trim();
+        out.limitations = parts(scFields.limitations ?? '', ['text', 'impact']);
+        out.exclusions = parts(scFields.exclusions ?? '', ['text', 'reason', 'impact']);
+        return out;
+    }
+    function applyStepsState(c: Record<string, any>) {
+        // The case's stored Understand / Discover results (fix A): only this case's, never a browser copy.
+        if (c.work && !unBusy && !dsBusy) {
+            const un = c.work.understand, ds = c.work.discovery;
+            const perimeter = (un ?? ds)?.perimeter_id ?? '';
+            if (un || ds) { ssPerimeterId = perimeter ?? ''; ssCommitted = { ...ssCommitted, perimeter: ssPerimeterId }; }
+            unDrafts = un?.items ?? [];
+            if (un) unProgress = `${unDrafts.length} drafts stored in the case · last change ${personDate(un.updated_at)}`;
+            dsPlanned = ds?.items ?? [];
+            dsPlans = dsPlanned.flatMap((p: Record<string, any>) => p.plans ?? []);
+            dsResult = ds?.result ?? null;
+            if (ds?.result) dsProgress = `Stored in the case · run ${personDate(ds.updated_at)} · reference date ${ds.result.reference_date}`;
+        }
+        const scope = c.scope;
+        if (scope?.status === 'change_requested' && scPrefilled !== `${scope.flow_id}:${scope.events.length}`) {
+            scPrefilled = `${scope.flow_id}:${scope.events.length}`;
+            scopeFormFrom(scope.fields ?? {});  // fix B for the scope: the previous request, with the note shown
+        } else if (!Object.values(scFields).some((v) => v)) {
+            if (scope?.fields) scopeFormFrom(scope.fields);
+            else if (c.scope_draft) scopeFormFrom(c.scope_draft);
+        }
+        if (!Object.keys(crEdits).length) {
+            const values = c.criteria?.values ?? Object.fromEntries((c.criteria_defaults ?? []).map((a: Record<string, any>) => [a.id, a.value]));
+            crEdits = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]));
+        }
+        if (c.register && !rgRationale) {
+            rgRationale = c.register.entries?.[0]?.rationale ?? ''; rgOwner = c.register.entries?.[0]?.owner ?? '';
+            rgQuestions = (c.register.questions ?? []).join('\n');
+        }
+    }
+    async function s2Run(task: () => Promise<void>) {
+        if (hbBusy) return;
+        hbBusy = true; s2Error = ''; s2Notice = '';
+        try { await task(); } catch (error) {
+            s2Error = error instanceof Error ? error.message : 'The step could not be saved.';
+        } finally { hbBusy = false; }
+    }
+    function s2Action(action: string, data: Record<string, unknown>, notice: string, after?: (d: Record<string, any>) => void) {
+        void s2Run(async () => {
+            const res = await handbookCall({ action, case_id: hbCase?.id, data });
+            applyHandbookCase(res.case ?? hbCase);
+            after?.(res);
+            s2Notice = notice;
+        });
+    }
+    function decideBoundary(key: string, decision: string) {
+        s2Action('decide_boundary', { key, decision, note: (bdNotes[key] ?? '').trim() },
+            decision === 'read' ? 'Recorded: read (your decision).' : 'Recorded: not read (your decision).', () => {
+                ssResult = null; resolveFilesQuietly();
+            });
+    }
+    function confirmProfile() {
+        s2Action('confirm_profile', { assumptions: lines(pfAssumptions), drop: pfDrop },
+            'Organization profile confirmed by you and saved in the case (step 3).');
+    }
+    function proposeObligations() {
+        void s2Run(async () => {
+            const res = await handbookCall({ action: 'propose_obligations', case_id: hbCase?.id });
+            applyHandbookCase(res.case ?? hbCase);
+            rgDecisions = {};
+            s2Notice = 'AI proposals for review only: decide each one; nothing applies until you decide.';
+        });
+    }
+    function confirmRegister() {
+        s2Action('confirm_register', { rationale: rgRationale.trim(), owner: rgOwner.trim(), questions: lines(rgQuestions),
+            decisions: rgDecisions }, 'Regulatory applicability register confirmed by you and saved in the case (step 4).');
+    }
+    function draftScope() {
+        s2Action('scope_draft', {}, 'Scope proposal prepared by code from the platform records. Edit it, then submit it.',
+            (res) => { if (res.result) scopeFormFrom(res.result); });
+    }
+    function confirmCriteria() {
+        s2Action('confirm_criteria', { values: crEdits }, 'Assessment criteria confirmed by you (recorded with your name and the time).',
+            () => { if (dsPlans.length && hbCase?.scope_in_force) void rerunWithAssumptions(); });
+    }
+    function submitScope() {
+        void s2Run(async () => {
+            const res = await handbookCall({ action: 'submit_scope', case_id: hbCase?.id, data: { fields: scopeFieldsOut() }, notes: scNotes.trim() });
+            applyHandbookCase(res.case ?? hbCase);
+            scNotes = '';
+            s2Notice = `Scope request ${res.case?.scope?.ref_id ?? ''} submitted to the sponsor who accepted the mandate.`;
+        });
+    }
+    function whyConfirmProfile(): string {
+        if (hbBusy) return 'Working…';
+        if (hbCase?.steps_3_4_locked) return 'The scope request is open or approved: the profile it rests on is locked.';
+        const held = (hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.held);
+        if (held.length) return `Decide the ${held.length} flagged source${held.length === 1 ? '' : 's'} above first.`;
+        if (!hbCase?.profile_preview?.understand_run?.whole_organization) return 'Run "Understand the organization" with Scope = Whole organization first.';
+        return '';
+    }
+    function whyConfirmRegister(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.profile) return 'Confirm the organization profile first (step 3).';
+        if (hbCase?.steps_3_4_locked) return 'The scope request is open or approved: the register it rests on is locked.';
+        if (rgRationale.trim().length < 20) return 'Write the rationale for the selected framework (at least 20 characters).';
+        if (rgOwner.trim().length < 3) return 'Name the owner of the register.';
+        const proposals = hbCase?.register_draft?.proposals ?? [];
+        for (const [i, p] of proposals.entries()) {
+            const d = rgDecisions[String(i)];
+            if (!d?.decision) return `Decide the AI proposal "${p.obligation}".`;
+            if (d.decision !== 'needs_review' && (d.note ?? '').trim().length < 10) return `Give the reason for your decision on "${p.obligation}" (at least 10 characters).`;
+        }
+        return '';
+    }
+    function whySubmitScope(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.register) return 'Confirm the register first (step 4).';
+        if (['submitted', 'accepted'].includes(hbCase?.scope?.status)) return `The scope request is ${hbCase.scope.status}.`;
+        if (!lines(scFields.locations ?? '').length) return 'Write at least one location.';
+        if (!lines(scFields.departments ?? '').length) return 'Write at least one department.';
+        if (!scFields.evidence_from || !scFields.evidence_to || !scFields.reference_date) return 'Choose the evidence period and the reference date.';
+        if (!(scFields.evidence_from < scFields.evidence_to && scFields.evidence_to <= scFields.reference_date)) return 'The evidence period must start before it ends; the reference date may not be before its end.';
+        for (const l of parts(scFields.limitations ?? '', ['text', 'impact'])) if (l.impact.length < 3) return `Limitation "${l.text}": write its impact after a "|".`;
+        for (const e of parts(scFields.exclusions ?? '', ['text', 'reason', 'impact'])) if (e.reason.length < 3 || e.impact.length < 3) return `Exclusion "${e.text}": write "| reason | impact".`;
+        if ((scFields.rationale ?? '').trim().length < 20) return 'Write the rationale (at least 20 characters).';
+        return '';
     }
     function mandateFormOpen(): boolean {
         return Boolean(hbCase?.objective) && (!hbCase?.mandate || MANDATE_REOPEN.includes(hbCase.mandate.status));
@@ -1511,9 +1624,10 @@
         } catch { /* the bar stays empty; the old input below still works */ }
     }
     function understandFields(extra: Record<string, string> = {}): Record<string, string> {
-        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId,
+        // The backend takes organization, framework, type and text from the approved case (S2); case_id binds the run.
+        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId, case_id: hbCase?.id ?? '',
             assessment_type: unType, custom_type: unCustomType.trim(),
-            purpose: unType === 'custom' ? unPurpose.trim() : '', ...extra };  // the box is shown only for "Write your own…"
+            purpose: unType === 'custom' ? unPurpose.trim() : '', ...extra };
     }
     async function runUnderstanding() {
         if (unBusy || !ssDomainId || !unFrameworkId) return;
@@ -1524,19 +1638,19 @@
             const assets = (context?.understand?.assets ?? []) as Record<string, any>[];
             // Whole organization: the profile is made per department, then merged by code (no model call).
             const departments = (context?.understand?.departments ?? []) as Record<string, any>[];
-            const jobs: [string, string][] = [['objective', ''], ['profile', ''], ['scope', ''], ...assets.map((a) => ['asset', String(a.cite)] as [string, string])];
+            const jobs: [string, string][] = [['profile', ''], ['scope', ''], ...assets.map((a) => ['asset', String(a.cite)] as [string, string])];
             const total = jobs.length + Math.max(0, departments.length - 1);
             let step = 0;
             unTotal = total; unStep = 0;
             for (const [kind, cite] of jobs) {
                 step += 1;
-                unProgress = `Draft ${step} of ${total} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · nothing is saved`;
+                unProgress = `Draft ${step} of ${total} (${kind}${cite ? ' ' + cite : ''}) · one request at a time · stored in the case`;
                 unStep = step - 1;
                 if (kind === 'profile' && departments.length) {
                     const collected: Record<string, any>[] = [];
                     for (const [i, dept] of departments.entries()) {
                         if (i) step += 1;
-                        unProgress = `Draft ${step} of ${total} (profile: ${dept.department}) · one request at a time · nothing is saved`;
+                        unProgress = `Draft ${step} of ${total} (profile: ${dept.department}) · one request at a time · stored in the case`;
                         unStep = step - 1;
                         try {
                             const response = await sicoPostAction('understand', { ...understandFields({ action: 'draft', kind: 'profile' }), perimeter_id: String(dept.id) });
@@ -1566,7 +1680,8 @@
                 }
             }
             unStep = total;
-            unProgress = `${unDrafts.filter((d) => !d.failed).length} drafts in ${Math.round((Date.now() - started) / 1000)}s · not saved`;
+            unProgress = `${unDrafts.filter((d) => !d.failed).length} drafts in ${Math.round((Date.now() - started) / 1000)}s · stored in the case (no platform record written)`;
+            void loadHandbookCaseQuietly();  // step 3 preview reads the stored run
         } catch (error) {
             unError = error instanceof Error ? error.message : 'The drafts could not be prepared.';
         } finally {
@@ -1583,7 +1698,7 @@
 
     // ---- Step 2: Checks & discovered issues (drafts only) ----------------------------------------
     function discoverFields(extra: Record<string, string> = {}): Record<string, string> {
-        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId, ...extra };
+        return { domain_id: ssDomainId, perimeter_id: ssPerimeterId, framework_id: unFrameworkId, case_id: hbCase?.id ?? '', ...extra };
     }
     async function discoverCall(fields: Record<string, string>) {
         return ((await sicoPostAction('discover', fields)).data as Record<string, any>)?.discover ?? null;
@@ -1618,16 +1733,22 @@
             dsBusy = false;
         }
     }
-    // The reviewer edits an assumption: the code runs the same checks again (no AI call).
+    // The code runs the case's STORED plans with the confirmed criteria and the scope's reference date (R3, R4).
     async function rerunChecks(): Promise<Record<string, any> | null> {
-        const data = await discoverCall(discoverFields({ action: 'run', plans: JSON.stringify(dsPlans),
-            assumptions: JSON.stringify(dsEdits) }));
+        const data = await discoverCall(discoverFields({ action: 'run', plans: '[]', assumptions: '{}' }));
         dsResult = data;
         if (data?.assumptions) dsAssumptions = data.assumptions;
         return data;
     }
+    function whyDiscover(): string {
+        if (dsBusy) return 'Checks are running…';
+        if (unBusy) return 'Wait until the drafts above are ready.';
+        if (!hbCase?.scope_in_force) return `Checks run on the approved scope (step 5), which fixes the reference date: ${hbCase?.scope_reason ?? ''}`;
+        if (!hbCase?.criteria) return 'Confirm the assessment criteria first (step 5).';
+        return '';
+    }
     async function rerunWithAssumptions() {
-        if (dsBusy || !dsPlans.length) return;
+        if (dsBusy || !dsPlans.length || whyDiscover()) return;
         dsBusy = true; dsError = '';
         try { await rerunChecks(); } catch (error) {
             dsError = error instanceof Error ? error.message : 'The checks could not run.';
@@ -2187,6 +2308,7 @@
                         <div class="hb-mandate">
                             <p><strong>{hbCase.mandate.ref_id}</strong> <span class="status-pill">{hbCase.mandate.status}</span> · requester {hbCase.mandate.requester} · approver {hbCase.mandate.approver} · period {hbCase.mandate.valid_from} to {hbCase.mandate.valid_until}</p>
                             <ol class="hb-events">{#each hbCase.mandate.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                            {#if hbCase.mandate.change_note}<p class="cs-new" role="status">Changes requested by {hbCase.mandate.change_note.by} on {personDate(hbCase.mandate.change_note.at)}: “{hbCase.mandate.change_note.notes}”. The form below holds your previous request: change it and submit it again.</p>{/if}
                             <p class="cs-note">Also in the platform's Validation flows ({hbCase.mandate.native_url}) for users with access.</p>
                             {#if ['submitted', 'change_requested'].includes(hbCase.mandate.status)}
                                 <div class="hb-actions">
@@ -2235,10 +2357,10 @@
                 </div>
             {/if}
             {#if (hbChoices.approvals ?? []).length}
-                <h2>Mandates you approve</h2>
+                <h2>Requests you approve <span class="footnote">mandates (step 2) and scopes (step 5)</span></h2>
                 {#each hbChoices.approvals as a (a.flow_id)}
                     <div class="hb-mandate">
-                        <p><strong>{a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
+                        <p><strong>{a.kind === 'scope' ? 'Scope' : 'Mandate'} {a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
                         <pre class="hb-request">{a.request_notes}</pre>
                         <ol class="hb-events">{#each a.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
                         {#if ['submitted', 'accepted'].includes(a.status)}
@@ -2247,12 +2369,12 @@
                             </label>
                             <div class="hb-actions">
                                 {#if a.status === 'submitted'}
-                                    <button type="button" class="hb-btn" disabled={Boolean(whyDecide(a.flow_id, 'accept'))} title={whyDecide(a.flow_id, 'accept')} onclick={() => decideHandbookMandate(a.flow_id, 'accept')}>Accept the mandate</button>
+                                    <button type="button" class="hb-btn" disabled={Boolean(whyDecide(a.flow_id, 'accept'))} title={whyDecide(a.flow_id, 'accept')} onclick={() => decideHandbookMandate(a.flow_id, 'accept')}>Accept the {a.kind === 'scope' ? 'scope' : 'mandate'}</button>
                                     <button type="button" class="hb-btn hb-btn-secondary" disabled={Boolean(whyDecide(a.flow_id, 'request_change'))} title={whyDecide(a.flow_id, 'request_change')} onclick={() => decideHandbookMandate(a.flow_id, 'request_change')}>Request changes</button>
                                     <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'reject'))} title={whyDecide(a.flow_id, 'reject')} onclick={() => decideHandbookMandate(a.flow_id, 'reject')}>Reject</button>
                                     {#if whyDecide(a.flow_id, 'reject')}<span class="hb-why">{hbBusy ? 'Working…' : 'Request changes and Reject: write the reason in "Your notes" (at least 5 characters).'}</span>{/if}
                                 {:else}
-                                    <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'revoke'))} title={whyDecide(a.flow_id, 'revoke')} onclick={() => decideHandbookMandate(a.flow_id, 'revoke')}>Revoke the mandate</button>
+                                    <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'revoke'))} title={whyDecide(a.flow_id, 'revoke')} onclick={() => decideHandbookMandate(a.flow_id, 'revoke')}>Revoke the {a.kind === 'scope' ? 'scope' : 'mandate'}</button>
                                     {#if whyDecide(a.flow_id, 'revoke')}<span class="hb-why">{whyDecide(a.flow_id, 'revoke')}</span>{/if}
                                 {/if}
                             </div>
@@ -2269,11 +2391,8 @@
             {:else}
             <p class="report-intro">Read-only. Choose an organization and a scope to see the records and files SICO will read. Files are read by code, not by AI; their content is treated as data, and nothing written inside a file is followed.</p>
             <div class="framework-actions ss-actions">
-                <button type="button" disabled={unBusy || dsBusy || ssBusy} onclick={startNewAssessment}>Start new assessment</button>
                 <button type="button" onclick={downloadQualityCheckpoint}>Download checkpoint</button>
-                <label class="checkpoint-upload">Restore from a JSON checkpoint
-                    <input type="file" accept=".json,application/json" disabled={unBusy || dsBusy} onchange={(event) => { void importScopeCheckpoint(event); }} />
-                </label>
+                <span class="cs-note">Results are stored in the case (server side) and shown again after a reload; a checkpoint file is a copy, never restored into a case.</span>
             </div>
             {#if ssNotice}<p class="footnote" role="status">{ssNotice}</p>{/if}
             <p class="hb-from-case">From the case (Step 1): <strong>{hbCase?.inputs?.organization?.name}</strong> · {hbCase?.inputs?.framework?.name}{hbCase?.inputs?.framework?.ref_id ? ` — ${hbCase.inputs.framework.ref_id}` : ''} · {hbCase?.inputs?.assessment_type?.label}</p>
@@ -2285,6 +2404,37 @@
                     </select>
                 </label>
             </div>
+            {#if s2Error}<p class="message error" role="alert">{s2Error}</p>{/if}
+            {#if s2Notice}<p class="footnote" role="status">{s2Notice}</p>{/if}
+            <details class="cs-skipped hb-bounds" open={(hbCase?.boundaries ?? []).some((b: Record<string, any>) => b.held)}>
+                <summary>Mandate boundaries vs sources ({(hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.flagged).length} flagged · {(hbCase?.boundaries ?? []).filter((b: Record<string, any>) => b.held).length} waiting for your decision)</summary>
+                <p class="cs-note">Every file and record category the assessment would read, compared by words (names and labels only, no file content) with the mandate's Out of bounds text: “{hbCase?.out_of_bounds}”. A match is only a flag: you decide. A flagged item is not read until you decide.</p>
+                <table class="ss-files">
+                    <thead><tr><th>Source</th><th>Words shared with Out of bounds</th><th>Decision</th></tr></thead>
+                    <tbody>
+                        {#each hbCase?.boundaries ?? [] as b (b.key)}
+                            <tr>
+                                <td><strong>{b.name}</strong>{#if b.kind === 'category'}<span class="cs-note">{b.count} records{b.matched_in?.length ? ` · matched in: ${b.matched_in.join(', ')}` : ''}</span>{:else if b.record}<span class="cs-note">{b.record}</span>{/if}</td>
+                                <td>{b.matched_words.length ? b.matched_words.join(', ') : '—'}</td>
+                                <td>
+                                    {#if b.decision}
+                                        <span class={b.decision.decision === 'read' ? 'ss-read' : 'cs-new'}>{b.decision.decision === 'read' ? 'Read' : 'Not read'}</span><span class="cs-note">by {b.decision.by_email} · {personDate(b.decision.at)} — {b.decision.note}</span>
+                                    {:else if b.flagged}
+                                        <span class="cs-new">Held: decide</span>
+                                    {:else}
+                                        <span class="cs-note">No conflict found</span>
+                                    {/if}
+                                    {#if b.flagged && !hbCase?.profile}
+                                        <input type="text" maxlength="300" placeholder="Your reason (at least 5 characters)" value={bdNotes[b.key] ?? ''} disabled={hbBusy} oninput={(event) => { bdNotes = { ...bdNotes, [b.key]: (event.currentTarget as HTMLInputElement).value }; }} />
+                                        <button type="button" class="ss-preview-btn" disabled={hbBusy || (bdNotes[b.key] ?? '').trim().length < 5} title={(bdNotes[b.key] ?? '').trim().length < 5 ? 'Write your reason first.' : ''} onclick={() => decideBoundary(b.key, 'read')}>Read it</button>
+                                        <button type="button" class="ss-preview-btn" disabled={hbBusy || (bdNotes[b.key] ?? '').trim().length < 5} title={(bdNotes[b.key] ?? '').trim().length < 5 ? 'Write your reason first.' : ''} onclick={() => decideBoundary(b.key, 'do_not_read')}>Do not read</button>
+                                    {/if}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </details>
             <div class="hb-actions">
                 <button type="button" class="hb-btn" disabled={Boolean(whyUnderstand())} title={whyUnderstand()} onclick={() => void runUnderstanding()}>
                     {unBusy ? 'Preparing drafts…' : 'Understand the organization (AI drafts)'}
@@ -2373,37 +2523,210 @@
                     {/each}
                 </div>
             {/if}
+            {#if hbCase?.mandate_in_force}
+                <div class="hb-step" aria-label="Step 3 organization profile">
+                    <h3>Step 3 · Organization profile {#if hbCase.profile}<span class="status-pill">Confirmed v{hbCase.profile.version}</span>{/if} <span class="footnote">HB p.5 · from the stored “Understand the organization” run (Whole organization) and the platform records</span></h3>
+                    {#if hbCase.profile}
+                        <p class="cs-note">Confirmed by {hbCase.profile.confirmed_by_email} on {personDate(hbCase.profile.confirmed_at)} · {hbCase.profile.facts.length} facts · {hbCase.profile.context_requests.length} context requests · {hbCase.profile.assumptions.length} assumptions · SHA-256 {String(hbCase.profile.sha256).slice(0, 12)}…</p>
+                        <ul class="un-list">{#each hbCase.profile.facts as f (f.n)}<li><strong>{f.topic ?? 'Fact'}</strong> — {f.text}{#if f.sources?.length}<span class="cs-note">{f.sources.map(sourceText).join(' | ')}</span>{/if}</li>{/each}</ul>
+                        {#if hbCase.profile.assumptions.length}<p><strong>Assumptions (stated by you)</strong></p><ul class="un-list">{#each hbCase.profile.assumptions as a, i (i)}<li>{a}</li>{/each}</ul>{/if}
+                    {/if}
+                    {#if hbCase.profile_preview}
+                        {@const pv = hbCase.profile_preview}
+                        <details class="cs-skipped" open={!hbCase.profile}>
+                            <summary>Business processes → systems → owner role ({pv.process_overview.rows.length} processes / information assets, by code)</summary>
+                            <table class="ss-files">
+                                <thead><tr><th>Business process / information</th><th>Supporting systems (linked in the platform)</th><th>Owner role</th></tr></thead>
+                                <tbody>{#each pv.process_overview.rows as r, i (i)}<tr><td>{r.process}</td><td>{r.dependencies.join(', ') || '—'}</td><td>{r.owner_role ?? 'Not recorded'}</td></tr>{/each}</tbody>
+                            </table>
+                            {#if pv.process_overview.systems_without_process_link.length}<p class="cs-note">Systems not linked to any process: {pv.process_overview.systems_without_process_link.join(', ')}</p>{/if}
+                        </details>
+                        {#if !hbCase.profile}
+                            <p class="cs-note">{pv.understand_run.whole_organization ? `Stored whole-organization run of ${personDate(pv.understand_run.updated_at)}.` : 'No stored whole-organization run yet: choose Scope = Whole organization above and run “Understand the organization”.'}</p>
+                            {#if pv.facts.length}
+                                <p><strong>Facts to confirm</strong> <span class="footnote">untick a fact you do not accept</span></p>
+                                <ul class="un-list">
+                                    {#each pv.facts as f (f.n)}
+                                        <li><label><input type="checkbox" checked={!pfDrop.includes(f.n)} disabled={hbBusy || hbCase.steps_3_4_locked}
+                                            onchange={(event) => { pfDrop = (event.currentTarget as HTMLInputElement).checked ? pfDrop.filter((x) => x !== f.n) : [...pfDrop, f.n]; }} />
+                                            <strong>{f.topic ?? 'Fact'}</strong> — {f.text}</label>{#if f.sources?.length}<span class="cs-note">{f.sources.map(sourceText).join(' | ')}</span>{/if}</li>
+                                    {/each}
+                                </ul>
+                            {/if}
+                            {#if pv.context_requests.length}
+                                <p><strong>Context requests</strong> <span class="footnote">questions for the organization; recorded with the profile</span></p>
+                                <ul class="un-list">{#each pv.context_requests as q, i (i)}<li>{q.text}{#if q.by_code}<span class="cs-new">from the records</span>{/if}</li>{/each}</ul>
+                            {/if}
+                            <label class="hb-field">Assumptions you make (one per line, optional)
+                                <textarea rows="3" maxlength="3000" bind:value={pfAssumptions} disabled={hbBusy}></textarea>
+                            </label>
+                        {/if}
+                    {/if}
+                    <div class="hb-actions">
+                        <button type="button" class="hb-btn" disabled={Boolean(whyConfirmProfile())} title={whyConfirmProfile()} onclick={confirmProfile}>{hbCase.profile ? 'Confirm the profile again (new version)' : 'Confirm the organization profile'}</button>
+                        {#if whyConfirmProfile()}<span class="hb-why">{whyConfirmProfile()}</span>{/if}
+                    </div>
+                </div>
+
+                <div class="hb-step" aria-label="Step 4 regulatory applicability register">
+                    <h3>Step 4 · Framework and regulatory applicability register {#if hbCase.register}<span class="status-pill">Confirmed v{hbCase.register.version}</span>{/if} <span class="footnote">HB p.5</span></h3>
+                    <p class="cs-note">Selected in step 1: <strong>{hbCase.inputs.framework.name}</strong>. Its official edition, as loaded in the platform, is recorded with the register (edition, requirement count and a digest of its requirements).</p>
+                    {#if hbCase.register}
+                        <table class="ss-files">
+                            <thead><tr><th>Obligation</th><th>Status</th><th>Why / decision</th></tr></thead>
+                            <tbody>
+                                {#each hbCase.register.entries as e, i (i)}
+                                    <tr><td><strong>{e.obligation}</strong><span class="cs-note">{e.kind}{e.edition ? ` · ${e.edition.edition} · ${e.edition.assessable_requirements}/${e.edition.requirement_nodes} assessable · SHA-256 ${String(e.edition.requirements_sha256).slice(0, 12)}…` : ''}</span></td>
+                                        <td>{e.status.replaceAll('_', ' ')}</td>
+                                        <td>{e.rationale ?? e.why}{#if e.owner}<span class="cs-note">Owner: {e.owner}</span>{/if}{#if e.decision_note}<span class="cs-note">Decision: {e.decision_note}</span>{/if}</td></tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                        {#if hbCase.register.questions.length}<p><strong>Questions for legal / regulatory experts</strong></p><ul class="un-list">{#each hbCase.register.questions as q, i (i)}<li>{q}</li>{/each}</ul>{/if}
+                        <p class="cs-note">Confirmed by {hbCase.register.confirmed_by_email} on {personDate(hbCase.register.confirmed_at)}.</p>
+                    {/if}
+                    {#if hbCase.profile && !hbCase.steps_3_4_locked}
+                        <label class="hb-field">Rationale for the selected framework (at least 20 characters)
+                            <textarea rows="2" maxlength="2000" bind:value={rgRationale} disabled={hbBusy}></textarea>
+                        </label>
+                        <label class="hb-field">Owner of the register (role or team)
+                            <input type="text" maxlength="200" bind:value={rgOwner} disabled={hbBusy} />
+                        </label>
+                        <label class="hb-field">Questions for legal or regulatory experts (one per line, optional)
+                            <textarea rows="2" maxlength="3000" bind:value={rgQuestions} disabled={hbBusy}></textarea>
+                        </label>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={proposeObligations}>{hbBusy ? 'Working…' : 'Propose other obligations (AI, for review only)'}</button>
+                            <span class="cs-note">Optional. The AI only proposes; you decide each one.</span>
+                        </div>
+                        {#if hbCase.register_draft}
+                            {@const rd = hbCase.register_draft}
+                            <p class="cs-note">{rd.note} · {rd.model} · {personDate(rd.drafted_at)}</p>
+                            {#if !rd.proposals.length}<p class="footnote">No other obligation proposed.</p>{/if}
+                            {#each rd.proposals as pr, i (i)}
+                                <div class="hb-mandate">
+                                    <p><strong>{pr.obligation}</strong> <span class="status-pill">for review only</span> <span class="cs-note">{pr.kind}{pr.in_platform_library ? ' · loaded in the platform library' : ''}</span></p>
+                                    <p>{pr.why}{#if pr.sources?.length}<span class="cs-note">{pr.sources.map(sourceText).join(' | ')}</span>{/if}</p>
+                                    <select value={rgDecisions[String(i)]?.decision ?? ''} disabled={hbBusy} aria-label="Your decision"
+                                        onchange={(event) => { rgDecisions = { ...rgDecisions, [String(i)]: { decision: (event.currentTarget as HTMLSelectElement).value, note: rgDecisions[String(i)]?.note ?? '' } }; }}>
+                                        <option value="">Your decision…</option>
+                                        <option value="applicable">Applies</option>
+                                        <option value="not_applicable">Does not apply</option>
+                                        <option value="needs_review">Needs legal / regulatory review</option>
+                                    </select>
+                                    <input type="text" maxlength="500" placeholder="Your reason (at least 10 characters; optional for review)" value={rgDecisions[String(i)]?.note ?? ''} disabled={hbBusy}
+                                        oninput={(event) => { rgDecisions = { ...rgDecisions, [String(i)]: { decision: rgDecisions[String(i)]?.decision ?? '', note: (event.currentTarget as HTMLInputElement).value } }; }} />
+                                </div>
+                            {/each}
+                            {#if rd.removed?.length}
+                                <details class="cs-skipped"><summary>Removed by the checks ({rd.removed.length})</summary>
+                                    <ul>{#each rd.removed as r, i (i)}<li>{r.reason}: {r.sentence}</li>{/each}</ul>
+                                </details>
+                            {/if}
+                        {/if}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn" disabled={Boolean(whyConfirmRegister())} title={whyConfirmRegister()} onclick={confirmRegister}>{hbCase.register ? 'Confirm the register again (new version)' : 'Confirm the register'}</button>
+                            {#if whyConfirmRegister()}<span class="hb-why">{whyConfirmRegister()}</span>{/if}
+                        </div>
+                    {/if}
+                </div>
+
+                <div class="hb-step" aria-label="Step 5 scope">
+                    <h3>Step 5 · Scope {#if hbCase.scope}<span class="status-pill">{hbCase.scope.ref_id} · {hbCase.scope.status}</span>{/if} <span class="footnote">HB p.5 · approved by management</span></h3>
+                    <p class="cs-note">Approver: <strong>{hbCase.mandate?.approver ?? '—'}</strong>, the sponsor who accepted the mandate (HB p.5: management approves the scope; Table 2: the sponsor is the CEO / authorized management). Same native approval flow as the mandate; the scope ends when the mandate ends ({hbCase.mandate?.valid_until}). An exclusion means an area is not included; a limitation means the ability to assess it is constrained. Out of scope is not “not applicable”.</p>
+                    {#if hbCase.scope}
+                        <p class="cs-note">{hbCase.scope_reason}{hbCase.reference_date ? ` · Reference date ${hbCase.reference_date}` : ''} · <a href={hbCase.scope.native_url}>Open in Validation flows</a></p>
+                        <ol class="hb-events">{#each hbCase.scope.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                        {#if hbCase.scope.change_note}<p class="cs-new" role="status">Changes requested by {hbCase.scope.change_note.by} on {personDate(hbCase.scope.change_note.at)}: “{hbCase.scope.change_note.notes}”. The form below holds your previous scope: change it and submit it again.</p>{/if}
+                    {/if}
+                    {#if hbCase.register && !['submitted', 'accepted'].includes(hbCase.scope?.status)}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftScope}>Prepare the scope proposal (code, from the records)</button>
+                        </div>
+                        {#if hbCase.scope_draft?.notes}<p class="cs-note">{hbCase.scope_draft.notes.locations} {hbCase.scope_draft.notes.information}</p>{/if}
+                        <div class="hb-grid">
+                            {#each SCOPE_LISTS as name (name)}
+                                <label class="hb-field">{name.replaceAll('_', ' ')} (one per line{name === 'locations' || name === 'departments' ? ', at least one' : ''})
+                                    <textarea rows="4" maxlength="6000" value={scFields[name] ?? ''} disabled={hbBusy}
+                                        oninput={(event) => { scFields = { ...scFields, [name]: (event.currentTarget as HTMLTextAreaElement).value }; }}></textarea>
+                                </label>
+                            {/each}
+                        </div>
+                        <div class="hb-grid">
+                            <label class="hb-field">Evidence period from
+                                <input type="date" value={scFields.evidence_from ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_from: (event.currentTarget as HTMLInputElement).value }; }} />
+                            </label>
+                            <label class="hb-field">Evidence period to
+                                <input type="date" value={scFields.evidence_to ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_to: (event.currentTarget as HTMLInputElement).value }; }} />
+                            </label>
+                            <label class="hb-field">Assessment reference date (every date-based check uses it, never today's date)
+                                <input type="date" value={scFields.reference_date ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, reference_date: (event.currentTarget as HTMLInputElement).value }; }} />
+                            </label>
+                        </div>
+                        <label class="hb-field">Limitations (one per line: what is constrained | its impact on the conclusions)
+                            <textarea rows="3" maxlength="6000" value={scFields.limitations ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, limitations: (event.currentTarget as HTMLTextAreaElement).value }; }}></textarea>
+                        </label>
+                        <label class="hb-field">Exclusions (one per line: what is not included | why | its impact)
+                            <textarea rows="3" maxlength="6000" value={scFields.exclusions ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, exclusions: (event.currentTarget as HTMLTextAreaElement).value }; }}></textarea>
+                        </label>
+                        <label class="hb-field">Rationale for this scope (at least 20 characters)
+                            <textarea rows="2" maxlength="2000" value={scFields.rationale ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, rationale: (event.currentTarget as HTMLTextAreaElement).value }; }}></textarea>
+                        </label>
+                        <label class="hb-field">Note to the approver (optional)
+                            <input type="text" maxlength="500" bind:value={scNotes} disabled={hbBusy} />
+                        </label>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn" disabled={Boolean(whySubmitScope())} title={whySubmitScope()} onclick={submitScope}>{hbCase.scope?.status === 'change_requested' ? 'Submit the changed scope again' : 'Submit the scope for approval'}</button>
+                            {#if whySubmitScope()}<span class="hb-why">{whySubmitScope()}</span>{/if}
+                        </div>
+                    {:else if hbCase.scope}
+                        {@const f = hbCase.scope.fields}
+                        <dl class="cs-rating">
+                            {#each SCOPE_LISTS as name (name)}<dt>{name.replaceAll('_', ' ')}</dt><dd>{(f[name] ?? []).join(', ') || '—'}</dd>{/each}
+                            <dt>Evidence period</dt><dd>{f.evidence_from} → {f.evidence_to}</dd>
+                            <dt>Reference date</dt><dd>{f.reference_date}</dd>
+                            <dt>Limitations</dt><dd>{#each f.limitations ?? [] as l, i (i)}<span class="cs-note">{l.text} — impact: {l.impact}</span>{:else}—{/each}</dd>
+                            <dt>Exclusions</dt><dd>{#each f.exclusions ?? [] as e, i (i)}<span class="cs-note">{e.text} — why: {e.reason} — impact: {e.impact}</span>{:else}—{/each}</dd>
+                            <dt>Rationale</dt><dd>{f.rationale}</dd>
+                        </dl>
+                    {/if}
+                </div>
+
+                <div class="hb-step" aria-label="Assessment criteria">
+                    <h3>Assessment criteria {#if hbCase.criteria}<span class="status-pill">Confirmed v{hbCase.criteria.version}</span>{/if} <span class="footnote">thresholds every check uses · a change is a new version</span></h3>
+                    {#if hbCase.criteria}<p class="cs-note">Confirmed by {hbCase.criteria.confirmed_by_email} on {personDate(hbCase.criteria.confirmed_at)}.</p>{/if}
+                    <table class="ss-files ds-table">
+                        <thead><tr><th>Criterion</th><th>Value</th><th>Basis</th></tr></thead>
+                        <tbody>
+                            {#each hbCase.criteria?.items ?? hbCase.criteria_defaults ?? [] as a (a.id)}
+                                <tr>
+                                    <td>{a.label}</td>
+                                    <td><input class="ds-value" type="number" min="1" value={crEdits[a.id] ?? String(a.value)} aria-label={a.label} disabled={hbBusy}
+                                        oninput={(e) => { crEdits = { ...crEdits, [a.id]: (e.currentTarget as HTMLInputElement).value }; }} /> {a.unit}{#if a.edited}<span class="cs-new">changed (default {a.default})</span>{/if}</td>
+                                    <td class="cs-note">{a.basis}</td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                    <div class="hb-actions">
+                        <button type="button" class="hb-btn" disabled={hbBusy} onclick={confirmCriteria}>{hbCase.criteria ? 'Confirm the changed criteria (new version)' : 'Confirm the assessment criteria'}</button>
+                    </div>
+                </div>
+            {/if}
             {#if ssDomainId && unFrameworkId}
                 <div class="ds-part" aria-label="Checks and discovered issues">
                     <h3>Checks &amp; discovered issues <span class="status-pill">Preview</span> <span class="footnote">drafts only · not saved · these checks move to their handbook steps later</span></h3>
-                    <p class="cs-note">The AI chooses which check fits a file and a requirement; the code runs every check exactly and returns the exact rows. Thresholds are assessment assumptions you can edit. A person decides: nothing here is a compliance decision.</p>
+                    <p class="cs-note">The AI chooses which check fits a file and a requirement; the code runs every check exactly and returns the exact rows. Thresholds are the confirmed assessment criteria above; every date-based check uses the scope's reference date{hbCase?.reference_date ? ` (${hbCase.reference_date})` : ''}, never today's date. A person decides: nothing here is a compliance decision.</p>
                     <div class="hb-actions">
-                        <button type="button" class="hb-btn" disabled={dsBusy || unBusy} title={dsBusy ? 'Checks are running…' : unBusy ? 'Wait until the drafts above are ready.' : ''} onclick={() => void runDiscovery()}>
+                        <button type="button" class="hb-btn" disabled={Boolean(whyDiscover())} title={whyDiscover()} onclick={() => void runDiscovery()}>
                             {dsBusy ? 'Running checks…' : 'Discover issues from the data (AI chooses, code checks)'}
                         </button>
-                        {#if dsBusy || unBusy}<span class="hb-why">{dsBusy ? 'Checks are running…' : 'Wait until the drafts above are ready.'}</span>{/if}
+                        {#if dsPlans.length}<button type="button" class="hb-btn hb-btn-secondary" disabled={Boolean(whyDiscover())} title={whyDiscover()} onclick={() => void rerunWithAssumptions()}>Run the stored checks again (no AI)</button>{/if}
+                        {#if whyDiscover()}<span class="hb-why">{whyDiscover()}</span>{/if}
                     </div>
                     {#if dsTotal && (dsBusy || dsStep)}<progress class="sico-progress" max={dsTotal} value={dsStep} aria-label="Discovery progress">{dsStep} of {dsTotal}</progress>{/if}
                     {#if dsProgress}<p class="footnote" role="status">{dsProgress}</p>{/if}
                     {#if dsError}<p class="message error" role="alert">{dsError}</p>{/if}
-                    {#if dsAssumptions.length && dsResult}
-                        <details class="cs-skipped" open><summary>Assessment assumptions — editable ({dsAssumptions.length})</summary>
-                            <table class="ss-files ds-table">
-                                <thead><tr><th>Assumption</th><th>Value</th><th>Basis</th></tr></thead>
-                                <tbody>
-                                    {#each dsAssumptions as a (a.id)}
-                                        <tr>
-                                            <td>{a.label}</td>
-                                            <td><input class="ds-value" type="number" min="1" value={dsEdits[a.id] ?? String(a.value)} aria-label={a.label}
-                                                oninput={(e) => { dsEdits = { ...dsEdits, [a.id]: (e.currentTarget as HTMLInputElement).value }; }} /> {a.unit}{#if a.edited}<span class="cs-new">edited (default {a.default})</span>{/if}</td>
-                                            <td class="cs-note">{a.basis}</td>
-                                        </tr>
-                                    {/each}
-                                </tbody>
-                            </table>
-                            <button type="button" class="pa-result-open" disabled={dsBusy || !dsPlans.length} onclick={() => void rerunWithAssumptions()}>Re-run the checks with these assumptions (no AI)</button>
-                        </details>
-                    {/if}
                     {#if dsResult}
                         <ul class="pa-result-counts ss-counts">
                             <li class="pa-count pa-tbc"><strong>{dsResult.counts.checks}</strong><span>Checks run</span></li>
@@ -2906,6 +3229,11 @@
     .hb-approved p, .hb-mandate p { margin:0; }
     .hb-events { margin:0; padding-left:18px; font-size:.85rem; }
     .hb-request { white-space:pre-wrap; font-size:.85rem; margin:0; }
+    .hb-step { border:1px solid #2f4a61; border-radius:10px; padding:12px 14px; display:grid; gap:8px; margin:10px 0; }
+    .hb-step h3 { margin:0; font-size:15px; }
+    .hb-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px 12px; }
+    .hb-field { display:grid; gap:4px; font-size:13px; text-transform:none; }
+    .hb-bounds input[type="text"] { min-width:220px; margin:4px 6px 4px 0; }
     .ss-counts { margin-top:4px; }
     .ss-files { width:100%; border-collapse:collapse; font-size:13px; color:#dbe8f2; }
     .ss-files th { text-align:left; font-size:12px; color:#9eb4c9; font-weight:600; padding:6px 8px; border-bottom:1px solid #355166; }

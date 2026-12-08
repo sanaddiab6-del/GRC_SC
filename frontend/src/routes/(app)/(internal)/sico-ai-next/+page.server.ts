@@ -709,7 +709,7 @@ export const actions = {
         const action = String(form.get('action') ?? '');
         if (!['inputs', 'context', 'draft', 'merge_profile'].includes(action)) return fail(400, { understand_error: 'Unknown request.' });
         const payload: Record<string, unknown> = { action };
-        for (const key of ['domain_id', 'perimeter_id', 'framework_id']) {
+        for (const key of ['domain_id', 'perimeter_id', 'framework_id', 'case_id']) {
             const value = String(form.get(key) ?? '');
             if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
         }
@@ -764,7 +764,7 @@ export const actions = {
         const action = String(form.get('action') ?? '');
         if (!['assumptions', 'files', 'plan', 'run'].includes(action)) return fail(400, { discover_error: 'Unknown request.' });
         const payload: Record<string, unknown> = { action };
-        for (const key of ['domain_id', 'perimeter_id', 'framework_id']) {
+        for (const key of ['domain_id', 'perimeter_id', 'framework_id', 'case_id']) {
             const value = String(form.get(key) ?? '');
             if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
         }
@@ -800,7 +800,7 @@ export const actions = {
             return fail(400, { scope_sources_error: 'Unknown request.' });
         }
         const payload: Record<string, unknown> = { action };
-        for (const key of ['domain_id', 'perimeter_id', 'evidence_id']) {
+        for (const key of ['domain_id', 'perimeter_id', 'evidence_id', 'case_id']) {
             const value = String(form.get(key) ?? '');
             if (PRE_ASSESSMENT_UUID.test(value)) payload[key] = value;
         }
@@ -821,7 +821,7 @@ export const actions = {
         let raw: Record<string, unknown>;
         try {
             const text = String(form.get('payload') ?? '{}');
-            if (text.length > 20000) throw new Error('too long');
+            if (text.length > 60000) throw new Error('too long');
             raw = JSON.parse(text);
             if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid');
         } catch {
@@ -845,6 +845,8 @@ export const actions = {
             const fields = raw.fields as Record<string, unknown>;
             payload.fields = Object.fromEntries(HANDBOOK_MANDATE_FIELDS.map((k) => [k, String(fields[k] ?? '').slice(0, 800)]));
         }
+        // Steps 3-5 (S2): the fields of one action as an object; the backend validates every value.
+        if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) payload.data = raw.data;
         try {
             const response = await fetchAiOnboardingBackend(event, '/ai/workforce/handbook-case/', payload);
             const data = await response.json().catch(() => ({}));
@@ -1065,7 +1067,9 @@ function planWeaknesses(raw: unknown): { sentence: string; subject_words: string
 const PRE_ASSESSMENT_MAX_FACTS = 13;
 
 const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HANDBOOK_ACTIONS = ['get', 'start', 'draft_objective', 'approve_objective', 'draft_mandate', 'submit_mandate', 'decide'];
+const HANDBOOK_ACTIONS = ['get', 'start', 'draft_objective', 'approve_objective', 'draft_mandate', 'submit_mandate', 'decide',
+    'decide_boundary', 'confirm_profile', 'propose_obligations', 'confirm_register', 'scope_draft', 'confirm_criteria',
+    'submit_scope'];
 const HANDBOOK_MANDATE_FIELDS = ['sponsor', 'authority', 'confidentiality', 'access_boundaries', 'testing_permissions', 'escalation'];
 
 function preAssessmentMessage(data: Record<string, any>): string {
