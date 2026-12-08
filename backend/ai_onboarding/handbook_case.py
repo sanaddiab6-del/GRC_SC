@@ -237,10 +237,17 @@ _CONDITIONAL = re.compile(
 def _claims_approval(text: str) -> bool:
     return bool(_APPROVAL_CLAIM.search(_CONDITIONAL.sub(" ", text or "")))
 # The mandate is written before anything about the organization is read: it may not assume its facts.
+# S2 fix D (live S1 test): "the organization's governance structure" is an assumed fact too, and so is the
+# same phrase after the organization's own name ("<name>'s governance structure").
+_ORG_THINGS = (r"(?:polic(?:y|ies)|procedures?|standards?|classification|committees?|schemes?|guidelines?|"
+               r"frameworks?\s+of|governance(?:\s+(?:structures?|bodies|arrangements|model))?|"
+               r"(?:organi[sz]ational\s+|management\s+)?(?:structures?|hierarch(?:y|ies))|reporting\s+lines?|"
+               r"org(?:ani[sz]ation(?:al)?)?\s+charts?|management\s+system|isms)")
 _ORG_FACT = re.compile(
-    r"\b(?:existing|current|established|internal|its|their|the organi[sz]ation'?s?)\s+(?:\w+\s+){0,2}"
-    r"(?:polic(?:y|ies)|procedures?|standards?|classification|committees?|schemes?|guidelines?|frameworks?\s+of)\b"
-    r"|\bclassification\s+(?:scheme|policy|levels?|labels?)\b|\bcommittees?\b"
+    r"\b(?:existing|current|established|internal|its|their|the organi[sz]ation(?:'s|’s|s')?|[\w)]+(?:'s|’s))\s+"
+    r"(?:\w+\s+){0,2}" + _ORG_THINGS + r"\b"
+    r"|\bclassification\s+(?:scheme|policy|levels?|labels?)\b|\bcommittees?\b|\bgovernance\s+structures?\b"
+    r"|\borgani[sz]ational\s+(?:structures?|hierarch(?:y|ies)|charts?)\b"
     r"|\b(?:in\s+(?:accordance|line)\s+with|as\s+(?:defined|set\s+out|described)\s+in)\s+(?:the\s+|its\s+|our\s+)?"
     r"(?:organi[sz]ation'?s?\s+)?(?:\w+\s+){0,2}(?:polic(?:y|ies)|procedures?|standards?|schemes?)\b",
     re.IGNORECASE)
