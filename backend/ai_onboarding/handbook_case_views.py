@@ -7,7 +7,16 @@ action "draft_objective":   AI draft of the objective and expected outputs from 
 action "approve_objective": a person approves the objective (as drafted or edited).
 action "draft_mandate":     AI draft of the mandate request text (never an approval).
 action "submit_mandate":    the native ValidationFlow request (requester = user, approver = sponsor).
-action "decide":            the approver accepts / rejects / requests changes / revokes; the requester may drop.
+action "decide":            the approver accepts / rejects / requests changes / revokes; the requester may drop
+                            (mandate and scope requests alike).
+S2 (handbook steps 3-5, see handbook_scope.py), all under a mandate in force:
+action "decide_boundary":   a person decides a source flagged against the mandate's Out of bounds text.
+action "confirm_profile":   the person confirms the organization profile (step 3).
+action "propose_obligations": AI proposals of other obligations, for review only (step 4).
+action "confirm_register":  the person confirms the regulatory applicability register (step 4).
+action "scope_draft":       code proposal of the scope lists (step 5).
+action "confirm_criteria":  the person confirms the assessment criteria (rule R4).
+action "submit_scope":      the scope request: native ValidationFlow to the mandate's sponsor (step 5).
 """
 from __future__ import annotations
 
@@ -17,11 +26,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import handbook_case as hc
+from . import handbook_scope as hs
 from . import org_understanding as ou
 from .llm_errors import AiProviderError
 
 TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
-ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide"]
+ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide",
+           "decide_boundary", "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
+           "confirm_criteria", "submit_scope"]
+CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "decide_boundary", "confirm_profile",
+                "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope"]
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -45,12 +59,13 @@ class HandbookCaseInput(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["accept", "reject", "request_change", "revoke", "drop"],
                                        required=False)
     notes = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+    # S2 actions: their fields, validated by handbook_scope (lists, dates, decisions).
+    data = serializers.DictField(required=False, default=dict)
 
     def validate(self, attrs):
         action = attrs["action"]
-        need = {"start": ["domain_id", "framework_id"], "draft_objective": ["case_id"],
-                "approve_objective": ["case_id"], "draft_mandate": ["case_id"],
-                "submit_mandate": ["case_id", "approver_id", "valid_until"], "decide": ["flow_id", "decision"]}
+        need = {"start": ["domain_id", "framework_id"], "submit_mandate": ["case_id", "approver_id", "valid_until"],
+                "decide": ["flow_id", "decision"], **{a: ["case_id"] for a in CASE_ACTIONS}}
         missing = [name for name in need.get(action, []) if not attrs.get(name)]
         if missing:
             raise serializers.ValidationError({name: "This field is required." for name in missing})
@@ -119,10 +134,33 @@ class HandbookCaseView(APIView):
                 mandate = hc.decide_mandate(user, values["flow_id"], decision=values["decision"],
                                             notes=values["notes"])
                 return Response({"mandate": mandate, "approvals": hc.approvals_for(user)})
+            data, case_id = values["data"], values.get("case_id")
+            done = None
+            if action == "decide_boundary":
+                done = hs.decide_boundary(user, case_id, key=str(data.get("key") or ""),
+                                          decision=str(data.get("decision") or ""), note=str(data.get("note") or ""))
+            elif action == "confirm_profile":
+                done = hs.confirm_profile(user, case_id, assumptions=data.get("assumptions"), drop=data.get("drop"))
+            elif action == "confirm_register":
+                decisions = data.get("decisions") if isinstance(data.get("decisions"), dict) else {}
+                done = hs.confirm_register(user, case_id, rationale=data.get("rationale"), owner=data.get("owner"),
+                                           questions=data.get("questions"), decisions=decisions)
+            elif action == "scope_draft":
+                done = hs.scope_proposal(user, case_id)
+            elif action == "confirm_criteria":
+                done = hs.confirm_criteria(user, case_id, values=data.get("values") if isinstance(
+                    data.get("values"), dict) else {})
+            elif action == "submit_scope":
+                done = hs.submit_scope(user, case_id, fields=data.get("fields") if isinstance(
+                    data.get("fields"), dict) else {}, notes=values["notes"])
+            if action not in ("draft_objective", "draft_mandate", "propose_obligations"):
+                return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
 
             if action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
+            elif action == "propose_obligations":
+                draft = hs.propose_obligations(user, values["case_id"], provider_selection())
             else:
                 draft = hc.draft_mandate(user, values["case_id"], provider_selection(),
                                          approver_id=values.get("approver_id"), sponsor_role=values["sponsor_role"])

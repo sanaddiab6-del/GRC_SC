@@ -627,19 +627,29 @@ _TRANSITIONS = {  # (current status, decision) -> new status; the approver decid
 }
 
 
-def _case_of_flow(flow) -> Engagement | None:
-    return Engagement.objects.filter(plan__handbook__mandate__flow_id=str(flow.pk)).first()
+# The native approval flows of a case: the mandate (step 2) and the scope (step 5, S2). Same ValidationFlow,
+# same rules: the named approver decides, never the requester; every change is a FlowEvent.
+FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope"}
+
+
+def _case_of_flow(flow) -> tuple[Engagement | None, str | None]:
+    for kind in FLOW_KINDS:
+        case = Engagement.objects.filter(**{f"plan__handbook__{kind}__flow_id": str(flow.pk)}).first()
+        if case is not None:
+            return case, kind
+    return None, None
 
 
 def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
-    """The approver accepts, rejects, sends back or revokes. The requester can only withdraw ("drop")."""
+    """The approver accepts, rejects, sends back or revokes. The requester can only withdraw ("drop").
+    Works for every approval flow of a case (mandate, scope)."""
     from core.models import FlowEvent, ValidationFlow
 
     flow = ValidationFlow.objects.select_related("approver", "requester").filter(pk=flow_id).first()
-    case = _case_of_flow(flow) if flow else None
+    case, kind = _case_of_flow(flow) if flow else (None, None)
     if flow is None or case is None:
-        raise CaseError("Mandate not found.", http_status=404, code="not_found")
-    mandate = _hb(case)["mandate"]
+        raise CaseError("Request not found.", http_status=404, code="not_found")
+    mandate = _hb(case)[kind]
     refresh_expiry(flow, mandate)
     if decision == "drop":
         if user.pk != flow.requester_id or flow.status not in OPEN_STATUSES:
@@ -662,14 +672,18 @@ def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
         flow.save(update_fields=["status", "updated_at"])
         FlowEvent.objects.create(validation_flow=flow, event_type=new_status, event_actor=user,
                                  event_notes=notes.strip() or None, folder=flow.folder)
-        execution = _execution(case, flow)
+        execution = EngagementExecution.objects.filter(engagement=case, stage=FLOW_KINDS[kind],
+                                                       batch_key=flow.ref_id).first()
         if execution is not None and new_status == "accepted":
             execution.status = EngagementExecution.Status.COMMITTED
             execution.committed_digest = sha256(flow.request_notes or "")
             execution.committed_result = {"accepted_at": timezone.now().isoformat()}
             execution.approved_by_id = str(user.pk)
             execution.save()
-    return mandate_view(flow, mandate)
+    return {**mandate_view(flow, mandate), "kind": kind}
+
+
+decide_flow = decide_mandate
 
 
 def refresh_expiry(flow, mandate: dict) -> None:
@@ -738,6 +752,22 @@ def domains_in_force(user, domain_ids) -> set[str]:
     return {str(d) for d in domain_ids if case_in_force(user, d)[1]["in_force"]}
 
 
+def case_gate(user, domain_id, case_id=None):
+    """(case, None) when the user's case for this organization has a mandate in force, else (None, 403/409
+    Response). With case_id, the page's case must be that case (a page of an older case is refused)."""
+    from rest_framework import status
+    from rest_framework.response import Response
+
+    refused = mandate_gate(user, domain_id)
+    if refused is not None:
+        return None, refused
+    case, _state = case_in_force(user, str(domain_id))
+    if case_id and str(case_id) != str(case.pk):
+        return None, Response({"detail": "This page shows another case than the current one for this organization: "
+                                         "reload the page.", "code": "other_case"}, status=status.HTTP_409_CONFLICT)
+    return case, None
+
+
 def mandate_gate(user, domain_id):
     """None when the user's case for this organization has a mandate in force; else a 403 Response.
     Every endpoint that reads an organization file or record calls this first (rule R1)."""
@@ -759,16 +789,23 @@ def mandate_view(flow, mandate: dict) -> dict:
     events = [{"type": e.event_type, "actor": _person(e.event_actor) if e.event_actor_id else "system",
                "notes": e.event_notes or "", "at": e.created_at.isoformat()}
               for e in flow.events.select_related("event_actor").order_by("created_at")]
+    # S2 fix B: the approver's change note is shown to the requester (the latest "change_requested" event).
+    change = next((e for e in reversed(events) if e["type"] == "change_requested"), None)
     return {"flow_id": str(flow.pk), "ref_id": flow.ref_id, "status": flow.status,
             "requester": _person(flow.requester), "approver": _person(flow.approver),
             "approver_id": str(flow.approver_id) if flow.approver_id else None,
             "fields": mandate.get("fields", {}), "valid_from": mandate.get("valid_from"),
             "valid_until": mandate.get("valid_until"), "request_notes": flow.request_notes or "",
+            "change_note": ({"by": change["actor"], "notes": change["notes"], "at": change["at"]}
+                            if change and flow.status == "change_requested" else None),
             "events": events, "native_url": f"/validation-flows/{flow.pk}"}
 
 
-def case_view(user, case: Engagement) -> dict:
+def case_view(user, case: Engagement, *, full: bool = True) -> dict:
+    """The case as the page shows it. full=True adds the stored Understand / Discover results (large)."""
     from core.models import ValidationFlow
+
+    from . import handbook_scope as hs
 
     hb = _hb(case)
     state = mandate_state(case)
@@ -779,22 +816,24 @@ def case_view(user, case: Engagement) -> dict:
             "inputs": hb["inputs"], "objective": hb.get("objective"), "objective_draft": hb.get("objective_draft"),
             "mandate": mandate_view(flow, mandate) if flow else None, "mandate_draft": hb.get("mandate_draft"),
             "mandate_in_force": state["in_force"], "mandate_reason": state["reason"],
-            "previous_mandates": len(hb.get("previous_mandates", []))}
+            "previous_mandates": len(hb.get("previous_mandates", [])),
+            **hs.steps_view(user, case, mandate_in_force=state["in_force"], full=full)}
 
 
 def approvals_for(user) -> list[dict]:
-    """Mandates waiting for (or decided by) this user as approver: the objective and the request text only."""
+    """Requests waiting for (or decided by) this user as approver (mandates and scopes): the objective and
+    the request text only."""
     from core.models import ValidationFlow
 
     rows = []
     for flow in (ValidationFlow.objects.select_related("approver", "requester").filter(approver=user)
                  .order_by("-created_at")[:30]):
-        case = _case_of_flow(flow)
+        case, kind = _case_of_flow(flow)
         if case is None:
             continue
-        mandate = _hb(case)["mandate"]
-        refresh_expiry(flow, mandate)
-        rows.append({**mandate_view(flow, mandate), "case_id": str(case.pk),
+        record = _hb(case)[kind]
+        refresh_expiry(flow, record)
+        rows.append({**mandate_view(flow, record), "kind": kind, "case_id": str(case.pk),
                      "organization": _hb(case)["inputs"]["organization"]["name"],
                      "objective": (_hb(case).get("objective") or {}).get("text", "")})
     return rows
