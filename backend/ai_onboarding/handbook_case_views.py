@@ -16,6 +16,11 @@ action "confirm_register":  the person confirms the regulatory applicability reg
 action "scope_draft":       code proposal of the scope lists (step 5).
 action "confirm_criteria":  the person confirms the assessment criteria (rule R4).
 action "submit_scope":      the scope request: native ValidationFlow to the mandate's sponsor (step 5).
+S3 (handbook steps 6-7, see handbook_plan.py), after the scope is approved:
+action "raci_draft":        code proposal of the stakeholder register and RACI from Teams / users (step 6).
+action "confirm_raci":      the person confirms them; one accountable role per activity is checked by code.
+action "plan_draft":        code proposal of the project plan, initial DRL and kickoff agenda (step 7).
+action "confirm_plan":      the person confirms them; the kickoff stays planned and the minutes a template.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import handbook_case as hc
+from . import handbook_plan as hp
 from . import handbook_scope as hs
 from . import org_understanding as ou
 from .llm_errors import AiProviderError
@@ -32,9 +38,10 @@ from .llm_errors import AiProviderError
 TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide",
            "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
-           "confirm_criteria", "submit_scope"]
+           "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
-                "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope"]
+                "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
+                "raci_draft", "confirm_raci", "plan_draft", "confirm_plan"]
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -149,6 +156,15 @@ class HandbookCaseView(APIView):
             elif action == "submit_scope":
                 done = hs.submit_scope(user, case_id, fields=data.get("fields") if isinstance(
                     data.get("fields"), dict) else {}, notes=values["notes"])
+            elif action == "raci_draft":
+                done = hp.raci_proposal(user, case_id)
+            elif action == "confirm_raci":
+                done = hp.confirm_raci(user, case_id, stakeholders=data.get("stakeholders"),
+                                       activities=data.get("activities"))
+            elif action == "plan_draft":
+                done = hp.plan_proposal(user, case_id, start_date=data.get("start_date"))
+            elif action == "confirm_plan":
+                done = hp.confirm_plan(user, case_id, plan=data.get("plan") if isinstance(data.get("plan"), dict) else {})
             if action not in ("draft_objective", "draft_mandate", "propose_obligations"):
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
