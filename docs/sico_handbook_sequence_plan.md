@@ -457,8 +457,11 @@ Stage list:
 - **Reuse:** `Team` (leader, deputies), `Actor`, `TaskTemplate`; legacy `engagement_plan.py` (verify first).
 - **Acceptance:**
   - no person name that is not in the platform;
-  - a meeting is never marked as held (Plan p.10).
-- **Tests:** a RACI with two accountable roles is refused.
+  - a meeting is never marked as held (Plan p.10);
+  - **mandate approver (decided 2026-12-07):** from S3 on, a mandate is submitted only to the sponsor named in the case's RACI; any other approver is refused by the backend. Until S3, any active user except the requester may approve (S1).
+- **Tests:**
+  - a RACI with two accountable roles is refused;
+  - a mandate submitted to someone other than the RACI sponsor is refused.
 - **Restore:** `before-hb-s03`.
 
 ### S4: Current situation (steps 8, 9, 10, 11)
@@ -540,10 +543,11 @@ Stage list:
   - all four strategies can be represented;
   - "accept" creates no `RiskAcceptance` by itself;
   - RA-01 shows: **"acceptance valid (until 2027-02-10) but its justification is contradicted by evidence (#2)"**. It is not shown as expired; the approver must decide again;
-  - acceptance follows the Q6 appetite. Low and Medium are acceptable with risk-owner approval. High is accepted only by executive management. Critical can never be accepted.
+  - acceptance follows the Q6 appetite. Low and Medium are acceptable with risk-owner approval. High is accepted only by executive management. Critical can never be accepted;
+  - **executive authority (Q19, decided 2026-12-07):** the executive sponsor, U-05 Nadia Azzam (DUMMY), is the executive authority who accepts High risks in the dummy case.
 - **Tests:**
   - an acceptance without an authorized approver is refused;
-  - **mandatory (Q19):** a High risk acceptance without executive approval is refused (test DB; the dummy has no executive account yet);
+  - **mandatory (Q19):** a High risk acceptance without executive approval is refused, and is allowed when U-05 (the executive sponsor) approves it (test DB);
   - a Critical acceptance is refused;
   - RA-01 is reported as valid with a contradicted justification.
 - **Restore:** `before-hb-s07`.
@@ -902,15 +906,19 @@ Expected effect on the answer key:
 |---|---|---|
 | Q18 matrix levels vs appetite | **Confirmed.** "1 - very low" and "2 - low" → Low; "3 - medium" → Medium; "4 - high" → High; "5 - very high" → Critical | §4 S5, S7; §5d |
 | Q19 executive account | **Deferred.** No "(DUMMY)" executive account for now. A test-DB test that refuses a High risk acceptance without executive approval is **mandatory in S7** | §4 S7 |
+| Q19 (revised, 2026-12-07) | **Decided.** U-05 Nadia Azzam (DUMMY), the executive sponsor added in S1, is also the executive authority for accepting High risks | §4 S7; §5.1 |
+| Q20 mandate approver | Any active user except the requester for now (S1). From S3, the approver must be the sponsor named in the RACI | §4 S3 |
+| Q21 older pages | `/sico-ai` and `quick-start` are behind `SICO_LEGACY_PAGES_ENABLED`, off by default: the backend answers 403 (`legacy_disabled`). Only the endpoints that no native page calls are behind it: `onboarding/case-intake/`, `onboarding/case-setup/`, `onboarding/risk-scenarios/full-context/`, `workforce/discover/`, `workforce/new-case-plan/`, `workforce/engagements/…`. Not deleted. Note (S1 fix): the AI assist panels on the platform's own pages stay on: they act on a record the user is already viewing with their own permissions, so they are normal platform use, not an assessment. Their endpoints are outside the flag: `onboarding/<x>/suggest/` and `onboarding/<x>/commit/` for x = assets, applied-controls, evidence-findings, remediation-actions, framework-control-mappings, risk-scenarios, control-effectiveness, audit-readiness, audit-report, final-review (list pages, compliance assessment / audit page, third-party page; `risk-scenarios/suggest|commit` is shared with `/sico-ai` and stays on), and `onboarding/risk-scenarios/relationship-preview/` (no caller on the old pages). The risk scenario "AI Treatment Suggestion" is a core route (`risk-scenarios/<id>/ai-treatment-suggestion/`), not touched. Test: a native panel endpoint still reaches its view with the flag off | §4 R1; S1 fix |
 
 ### 7c. Implementation notes and open points after S1 (2026-12-07)
 
 | Item | What S1 did | Open? |
 |---|---|---|
 | Mandate period | The period end is the flow's `validation_deadline` (and is in the request text). Past it, the flow becomes `expired` with a `FlowEvent` whose actor is empty (system). An edited deadline voids the mandate; it never extends it | No |
-| Who may approve | Any active, non-third-party user other than the requester. The platform's own approver filter (`approve_riskacceptance` permission) is not used, because U-05 has no group | Confirm |
+| Who may approve | Any active, non-third-party user other than the requester (Q20). The platform's own approver filter (`approve_riskacceptance` permission) is not used, because U-05 has no group. From S3: the RACI sponsor only | Decided (Q20) |
 | In force | `accepted`; approver and requester unchanged and different; request text digest unchanged; the acceptance `FlowEvent` is by the approver; inside the period. Checked by the backend on every read | No |
 | Native screens | The flow is a native `ValidationFlow` in the DUMMY domain. U-05 has no role, so U-05 decides on the case page, not in the native Validation flows list | Confirm |
 | Notifications | The case endpoint writes the flow and its events directly; no e-mail is sent (the `.invalid` accounts could not receive one) | No |
-| Q19 and U-05 | Q19 (executive approval of a High risk acceptance) stays an S7 decision. Whether U-05 is that executive is not decided by S1 | **Open (S7)** |
-| R1 outside the case page | `/sico-ai` (older page) and `quick-start` use `onboarding/*`, `workforce/discover/`, `workforce/new-case-plan/` and `workforce/engagements/`. They are not part of the handbook case and are **not** gated by S1 | **Open** |
+| Q19 and U-05 | U-05 is the executive authority for High risk acceptance (Q19 revised); applied in S7 | Decided |
+| R1 outside the case page | `/sico-ai` and `quick-start` endpoints are behind `SICO_LEGACY_PAGES_ENABLED` (Q21), off by default. The AI assist panels of the native pages (list pages, risk scenario, audit page) stay on: normal platform use on a record the user already sees with their own permissions, not an assessment; their endpoints are listed in Q21 | Decided (Q21) |
+| Drafts of steps 1-2 (S1 fix) | Repair by deletion is per sentence. Numbers and dates may come from the framework metadata, the organization's name, the assessment type and the user's own text. A sentence that claims an approval event happened ("has approved", "was approved by", "has authorized", "signed off", "has accepted") is removed unless a native approval record matches it; ordinary words stay ("authorized personnel", "only authorized staff", "requires approval", "must be approved by the sponsor"). The mandate draft may not assume organization facts; "Access boundaries" (In scope / Out of bounds) and "Testing permissions" (Allowed tests / Needs further approval) must have every part. A text with a check note cannot be approved or submitted | No |
