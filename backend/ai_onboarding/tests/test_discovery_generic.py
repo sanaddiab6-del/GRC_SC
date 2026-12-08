@@ -14,7 +14,9 @@ MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py",
            # S1: the case, objective and mandate, and the endpoints that now call the R1 gate
            "handbook_case.py", "handbook_case_views.py", "scope_sources_views.py", "understand_views.py",
            # S2: steps 3-5, criteria, stored results
-           "handbook_scope.py", "scope_sources.py", "org_understanding.py")
+           "handbook_scope.py", "scope_sources.py", "org_understanding.py",
+           # S3: steps 6-7
+           "handbook_plan.py")
 # Modules that read file contents: no fixture column name may appear as a literal. The S1 modules read no
 # file; their literals are platform field names (status, title, notes ...), checked for company names only.
 FILE_READING = ("discovery_checks.py", "discovery.py", "discovery_views.py")
