@@ -14,7 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding import scope_sources as ss
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
-from ai_onboarding.tests.handbook_fixtures import grant_mandate
+from ai_onboarding.tests.handbook_fixtures import grant_mandate, read_flagged
 from ai_onboarding.scope_sources_views import ScopeSourcesView
 from ai_onboarding.tests.test_native_capability_check import _Context
 from ai_onboarding.tests.test_risk_rating import iso_matrix
@@ -39,7 +39,8 @@ class ScopeSourcesTests(TestCase):
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
         # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
-        grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
+        case, _flow = grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
+        read_flagged(cls.c.admin, case)  # S2 fix C: a person decided the flagged sources
 
     @classmethod
     def tearDownClass(cls):

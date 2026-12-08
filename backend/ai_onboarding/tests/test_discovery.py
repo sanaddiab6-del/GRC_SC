@@ -16,7 +16,7 @@ from ai_onboarding import discovery as dv
 from ai_onboarding import discovery_checks as dc
 from ai_onboarding.discovery_views import DiscoverView
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
-from ai_onboarding.tests.handbook_fixtures import grant_mandate
+from ai_onboarding.tests.handbook_fixtures import approve_scope, grant_mandate
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
 from ai_onboarding.tests.test_risk_rating import iso_matrix
 
@@ -82,7 +82,10 @@ class DiscoveryTests(TestCase):
         cls.it = Perimeter.objects.get(folder=cls.domain, name="IT (DUMMY)")
         cls.framework = load_iso27001()
         # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
-        grant_mandate(cls.c.admin, cls.domain, cls.framework, User.objects.get(email=ds.SPONSOR[3]))
+        sponsor = User.objects.get(email=ds.SPONSOR[3])
+        cls.case, _flow = grant_mandate(cls.c.admin, cls.domain, cls.framework, sponsor)
+        # S2: checks run on the approved scope (reference date, R3) with confirmed criteria (R4).
+        approve_scope(cls.c.admin, cls.case, sponsor)
 
     @classmethod
     def tearDownClass(cls):
@@ -700,6 +703,8 @@ class DiscoveryTests(TestCase):
             planned = self.post(action="plan", file_id=backup, **common)
         self.assertEqual(planned.status_code, 200, planned.data)
         plans = planned.data["planned"]["plans"]
+        from ai_onboarding import handbook_scope as hs
+        hs.confirm_criteria(self.c.admin, self.case.pk, values={"log_review_max_age_days": "45"})  # R4
         run = self.post(action="run", plans=plans, assumptions={"log_review_max_age_days": "45"}, **common)
         self.assertEqual(run.status_code, 200, run.data)
         draft = run.data["drafts"][0]

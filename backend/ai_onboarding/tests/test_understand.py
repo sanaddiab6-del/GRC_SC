@@ -3,6 +3,7 @@ import io
 import json
 import shutil
 import tempfile
+import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ai_onboarding import org_understanding as ou
 from ai_onboarding.fixtures.dummy_nawras import dataset as ds
-from ai_onboarding.tests.handbook_fixtures import grant_mandate
+from ai_onboarding.tests.handbook_fixtures import grant_mandate, read_flagged
 from ai_onboarding.tests.test_native_capability_check import _Context, grc_state
 from ai_onboarding.tests.test_risk_rating import iso_matrix
 from ai_onboarding.understand_views import UnderstandView
@@ -46,7 +47,8 @@ class UnderstandTests(TestCase):
         call_command("seed_dummy_nawras", stdout=io.StringIO())
         cls.domain = Folder.objects.get(name=ds.DOMAIN)
         # Rule R1: the reading endpoints need the case mandate accepted by another user (the sponsor).
-        grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
+        case, _flow = grant_mandate(cls.c.admin, cls.domain, cls.c.framework, User.objects.get(email=ds.SPONSOR[3]))
+        read_flagged(cls.c.admin, case)  # S2 fix C: a person decided the flagged sources
 
     @classmethod
     def tearDownClass(cls):
@@ -82,8 +84,10 @@ class UnderstandTests(TestCase):
         self.assertEqual([t["name"] for t in data["assessment_types"]],
                          ["Compliance gap assessment", "Certification readiness", "Post-incident review",
                           "New system assessment", "Write your own…"])
-        refused = self.post(action="context", domain_id=str(self.domain.pk))
-        self.assertEqual(refused.status_code, 400)  # a framework must be chosen
+        # S2 fix A: the framework, type and purpose come from the case; a result is bound to the current case.
+        refused = self.post(action="context", domain_id=str(self.domain.pk), case_id=str(uuid.uuid4()))
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.data["code"], "other_case")
 
     # -- context --------------------------------------------------------------------------------
 
