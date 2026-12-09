@@ -157,6 +157,7 @@ urlpatterns = [
     path("", include(router.urls)),
     path("ai/", include("ai_onboarding.urls")),
     path("iam/", include("iam.urls")),
+    path("tenancy/", include("tenancy.urls")),
     path("serdes/", include("serdes.urls")),
     path("data-wizard/", include("data_wizard.urls")),
     path("settings/", include("global_settings.urls")),

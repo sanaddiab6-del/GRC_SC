@@ -1,0 +1,133 @@
+"""Tenancy API (design §4.5). Backend only; the administration UI is Phase 5.
+
+Reads reuse BaseModelViewSet: the queryset is scoped by the existing RBAC engine through each
+row's folder, and object permissions use RBACPermissions (deny by default). Writes never use the
+generic ModelViewSet create/update paths. They go through tenancy.services, which check the
+actor's permission again, run in one transaction and keep RoleAssignments in step.
+"""
+
+from __future__ import annotations
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status as http
+from rest_framework.decorators import action
+from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.response import Response
+
+from core.views import BaseModelViewSet
+
+from . import services
+from .models import Tenant, TenantEntity, TenantMembership
+from .serializers import (
+    MembershipCreateInputSerializer,
+    MembershipUpdateInputSerializer,
+    ProvisionInputSerializer,
+    StatusInputSerializer,
+    TenantEntityReadSerializer,
+    TenantMembershipReadSerializer,
+    TenantReadSerializer,
+    TenantUpdateInputSerializer,
+)
+
+
+def _call(fn, *args, **kwargs):
+    """Run a service; its Django validation errors become HTTP 400 (PermissionDenied → 403)."""
+    try:
+        return fn(*args, **kwargs)
+    except DjangoValidationError as exc:
+        raise ValidationError(getattr(exc, "message_dict", None) or {"detail": exc.messages})
+
+
+def _parse(serializer_class, request, **kwargs):
+    serializer = serializer_class(data=request.data, **kwargs)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+class _TenancyViewSet(BaseModelViewSet):
+    read_serializer = None
+    search_fields = ["name"]
+
+    def get_serializer_class(self, **kwargs):
+        return self.read_serializer
+
+
+class TenantViewSet(_TenancyViewSet):
+    model = Tenant
+    read_serializer = TenantReadSerializer
+    search_fields = ["name", "identifier"]
+    http_method_names = ["get", "post", "patch", "head", "options"]
+    permission_overrides = {"status": "change_tenant", "provision": "add_tenant"}
+
+    def create(self, request, *args, **kwargs):
+        raise MethodNotAllowed("POST", detail="Use provision/ to create a tenant.")
+
+    @action(detail=False, methods=["post"])
+    def provision(self, request):
+        data = _parse(ProvisionInputSerializer, request)
+        tenant = _call(services.provision_tenant, request.user, **data)
+        return Response(TenantReadSerializer(tenant).data, status=http.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        tenant = self.get_object()
+        data = _parse(TenantUpdateInputSerializer, request)
+        tenant = _call(services.update_tenant, request.user, tenant, **data)
+        return Response(TenantReadSerializer(tenant).data)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return self.partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def status(self, request, pk=None):
+        tenant = self.get_object()
+        data = _parse(StatusInputSerializer, request)
+        tenant = _call(services.set_tenant_status, request.user, tenant, data["status"])
+        return Response(TenantReadSerializer(tenant).data)
+
+
+class TenantEntityViewSet(_TenancyViewSet):
+    """Read only in Phase 2: entity management beyond the default entity is Phase 4/5."""
+
+    model = TenantEntity
+    read_serializer = TenantEntityReadSerializer
+    http_method_names = ["get", "head", "options"]
+
+
+class TenantMembershipViewSet(_TenancyViewSet):
+    model = TenantMembership
+    read_serializer = TenantMembershipReadSerializer
+    search_fields = []
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    permission_overrides = {"status": "change_tenantmembership"}
+
+    def create(self, request, *args, **kwargs):
+        data = _parse(MembershipCreateInputSerializer, request)
+        membership = _call(services.create_membership, request.user, **data)
+        return Response(
+            TenantMembershipReadSerializer(membership).data, status=http.HTTP_201_CREATED
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        membership = self.get_object()
+        data = _parse(MembershipUpdateInputSerializer, request)
+        membership = _call(services.update_membership, request.user, membership, **data)
+        return Response(TenantMembershipReadSerializer(membership).data)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return self.partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        membership = self.get_object()
+        _call(services.delete_membership, request.user, membership)
+        return Response(status=http.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"])
+    def status(self, request, pk=None):
+        membership = self.get_object()
+        data = _parse(StatusInputSerializer, request)
+        membership = _call(services.set_membership_status, request.user, membership, data["status"])
+        return Response(TenantMembershipReadSerializer(membership).data)
