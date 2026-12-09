@@ -51,6 +51,9 @@ class RoleCodename(Enum):
     READER = "BI-RL-AUD"
     THIRD_PARTY_RESPONDENT = "BI-RL-TPR"
     AUDITEE = "BI-RL-ADE"
+    # multi-tenancy (spec v1.0 §6 example roles); permissions based on Domain manager
+    TENANT_ADMINISTRATOR = "BI-RL-TAD"
+    ENTITY_ADMINISTRATOR = "BI-RL-EAD"
 
     def __str__(self) -> str:
         return self.value
@@ -80,6 +83,8 @@ BUILTIN_ROLE_CODENAMES = {
     str(RoleCodename.READER): _("Reader"),
     str(RoleCodename.THIRD_PARTY_RESPONDENT): _("Third-party respondent"),
     str(RoleCodename.AUDITEE): _("Auditee"),
+    str(RoleCodename.TENANT_ADMINISTRATOR): _("Tenant Administrator"),
+    str(RoleCodename.ENTITY_ADMINISTRATOR): _("Entity Administrator"),
 }
 
 BUILTIN_USERGROUP_CODENAMES = {

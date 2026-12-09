@@ -55,6 +55,9 @@ ROLE_TIER_MAP: dict[str, int] = {
     "BI-RL-AUD": 5,  # Reader                — read-only visibility
     "BI-RL-ADE": 6,  # Auditee               — respond to compliance tasks
     "BI-RL-TPR": 7,  # Third-Party           — scoped external access
+    # multi-tenancy roles: permissions based on Domain manager, so the same tier
+    "BI-RL-TAD": 2,  # Tenant Administrator  — whole tenant, through a membership
+    "BI-RL-EAD": 2,  # Entity Administrator  — selected entities, through a membership
 }
 
 #: Full hierarchy descriptor returned by the public /jwt/roles/ endpoint.

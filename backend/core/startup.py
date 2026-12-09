@@ -1136,6 +1136,15 @@ ADMINISTRATOR_PERMISSIONS_LIST = [
     "delete_presetjourney",
     "view_presetjourneystep",
     "change_presetjourneystep",
+    # multi-tenancy (platform level: provisioning, status, memberships)
+    "add_tenant",
+    "view_tenant",
+    "change_tenant",
+    "view_tenantentity",
+    "add_tenantmembership",
+    "view_tenantmembership",
+    "change_tenantmembership",
+    "delete_tenantmembership",
 ]
 
 THIRD_PARTY_RESPONDENT_PERMISSIONS_LIST = [
@@ -1178,6 +1187,20 @@ AUDITEE_PERMISSIONS_LIST = [
     "view_comment",
     "change_comment",
     "delete_comment",
+]
+
+# Multi-tenancy roles (spec v1.0 §6, design §9.2): permissions based on Domain manager. They are
+# granted only through tenant memberships, whose scope decides tenant-wide or selected entities.
+ENTITY_ADMINISTRATOR_PERMISSIONS_LIST = DOMAIN_MANAGER_PERMISSIONS_LIST + [
+    "view_tenant",
+    "view_tenantentity",
+]
+
+TENANT_ADMINISTRATOR_PERMISSIONS_LIST = ENTITY_ADMINISTRATOR_PERMISSIONS_LIST + [
+    "add_tenantmembership",
+    "view_tenantmembership",
+    "change_tenantmembership",
+    "delete_tenantmembership",
 ]
 
 
@@ -1322,6 +1345,20 @@ def startup(sender: AppConfig, **kwargs):
         name=RoleCodename.AUDITEE.value, builtin=True
     )
     auditee.permissions.set(auditee_permissions)
+
+    # multi-tenancy roles; same privilege tier as Domain manager (iam/jwt_auth.py ROLE_TIER_MAP)
+    tenant_administrator, created = Role.objects.get_or_create(
+        name=RoleCodename.TENANT_ADMINISTRATOR.value, builtin=True, defaults={"tier": 2}
+    )
+    tenant_administrator.permissions.set(
+        Permission.objects.filter(codename__in=TENANT_ADMINISTRATOR_PERMISSIONS_LIST)
+    )
+    entity_administrator, created = Role.objects.get_or_create(
+        name=RoleCodename.ENTITY_ADMINISTRATOR.value, builtin=True, defaults={"tier": 2}
+    )
+    entity_administrator.permissions.set(
+        Permission.objects.filter(codename__in=ENTITY_ADMINISTRATOR_PERMISSIONS_LIST)
+    )
 
     # if global auditees user group does not exist, then create it
     if not UserGroup.objects.filter(
