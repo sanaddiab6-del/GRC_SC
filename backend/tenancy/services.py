@@ -256,3 +256,216 @@ def delete_membership(actor, membership: TenantMembership) -> None:
     except Exception:
         clear_local_rbac_caches()
         raise
+
+
+# ---------------------------------------------------------------- provisioning (spec §3)
+
+
+class _Provisioning:
+    """Values carried through the provisioning steps."""
+
+    def __init__(self, *, name, identifier, status, initial_admin, default_entity_name, modules):
+        self.name = name
+        self.identifier = identifier
+        self.status = status
+        self.initial_admin = initial_admin
+        self.default_entity_name = default_entity_name
+        self.modules = modules
+        self.tenant_folder = None
+        self.tenant = None
+        self.entity_folder = None
+        self.entity = None
+        self.membership = None
+
+
+def _validate_provisioning(p: _Provisioning) -> None:
+    from .models import IDENTIFIER_VALIDATOR
+
+    errors: dict = {}
+    if not isinstance(p.identifier, str):
+        errors["identifier"] = "Give a tenant identifier."
+    else:
+        try:
+            IDENTIFIER_VALIDATOR(p.identifier)
+        except ValidationError as exc:
+            errors["identifier"] = exc.messages[0]
+        else:
+            if Tenant.objects.filter(identifier__iexact=p.identifier).exists():
+                errors["identifier"] = "This identifier is already used."
+    name = p.name.strip() if isinstance(p.name, str) else ""
+    if not name or len(name) > 200:
+        errors["name"] = "Give a tenant name (at most 200 characters)."
+    elif Folder.objects.filter(
+        parent_folder=Folder.get_root_folder(), name__iexact=name
+    ).exists():
+        # the tenant folder is a child of the root: the existing folder rule forbids the same name
+        errors["name"] = "This name is already used by a tenant or a domain."
+    p.name = name
+    if p.status not in (Tenant.Status.ACTIVE, Tenant.Status.SUSPENDED):
+        errors["status"] = "A new tenant is active or suspended."
+    entity_name = p.default_entity_name.strip() if isinstance(p.default_entity_name, str) else ""
+    if not entity_name or len(entity_name) > 200:  # X2: required, no fallback
+        errors["default_entity_name"] = "Give the default entity's name (at most 200 characters)."
+    p.default_entity_name = entity_name
+    if not (  # X1: an existing (saved) user; an unsaved User already carries a UUID
+        isinstance(p.initial_admin, User)
+        and User.objects.filter(pk=p.initial_admin.pk).exists()
+    ):
+        errors["initial_admin"] = "Choose an existing user as the initial administrator."
+    try:
+        p.modules = validate_modules(p.modules)
+    except ValidationError as exc:
+        errors.update(exc.message_dict)
+    if errors:
+        raise ValidationError(errors)
+
+
+def _step_tenant_folder(p: _Provisioning) -> None:
+    p.tenant_folder = Folder.objects.create(
+        name=p.name,
+        parent_folder=Folder.get_root_folder(),
+        content_type=Folder.ContentType.DOMAIN,
+        create_iam_groups=False,  # Q-P2-6: no default groups; access comes from memberships
+    )
+
+
+def _step_tenant(p: _Provisioning) -> None:
+    p.tenant = Tenant.objects.create(
+        identifier=p.identifier,
+        name=p.name,
+        status=p.status,
+        folder=p.tenant_folder,
+        modules=p.modules,
+    )
+
+
+def _step_entity_folder(p: _Provisioning) -> None:
+    p.entity_folder = Folder.objects.create(
+        name=p.default_entity_name,
+        parent_folder=p.tenant_folder,
+        content_type=Folder.ContentType.DOMAIN,
+        create_iam_groups=False,
+    )
+
+
+def _step_default_entity(p: _Provisioning) -> None:
+    p.entity = TenantEntity.objects.create(
+        tenant=p.tenant, name=p.default_entity_name, folder=p.entity_folder
+    )
+    p.tenant.default_entity = p.entity
+    p.tenant.save(update_fields=["default_entity", "updated_at"])
+
+
+def _step_admin_membership(p: _Provisioning) -> None:
+    p.membership = TenantMembership.objects.create(
+        tenant=p.tenant,
+        user=p.initial_admin,
+        folder=p.tenant_folder,
+        all_entities=True,
+        modules=list(p.modules),
+    )
+    p.membership.roles.set([Role.objects.get(name=RoleCodename.TENANT_ADMINISTRATOR.value)])
+
+
+def _step_admin_assignments(p: _Provisioning) -> None:
+    sync_membership(p.membership)
+
+
+# Order matters; each name is looked up at call time (tests inject failures between steps).
+PROVISIONING_STEPS = (
+    "_step_tenant_folder",
+    "_step_tenant",
+    "_step_entity_folder",
+    "_step_default_entity",
+    "_step_admin_membership",
+    "_step_admin_assignments",
+)
+
+
+def provision_tenant(
+    actor,
+    *,
+    name: str,
+    identifier: str,
+    initial_admin: User,
+    default_entity_name: str,
+    modules,
+    status: str = Tenant.Status.ACTIVE,
+) -> Tenant:
+    """Create a tenant, its default entity and its initial administrator in ONE transaction
+    (spec §3, design §3.1). On any failure nothing is left behind and the local RBAC caches
+    are dropped (design §3.2). Only a platform administrator (add_tenant on the root) may call it.
+    """
+    require_permission(actor, "add_tenant", Folder.get_root_folder())
+    p = _Provisioning(
+        name=name,
+        identifier=identifier,
+        status=status,
+        initial_admin=initial_admin,
+        default_entity_name=default_entity_name,
+        modules=modules,
+    )
+    _validate_provisioning(p)
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            for step in PROVISIONING_STEPS:
+                globals()[step](p)
+    except Exception:
+        clear_local_rbac_caches()
+        raise
+    return p.tenant
+
+
+# ---------------------------------------------------------------- tenant changes (spec §2)
+
+
+def set_tenant_status(actor, tenant: Tenant, status: str) -> Tenant:
+    """Activate, suspend or archive a tenant (platform administrators only: change_tenant on the
+    root). Suspended and archived tenants give no access; reactivation restores the members'
+    access (design §2.2, §9.1 Q-P2-4). Each change is in the audit history."""
+    require_permission(actor, "change_tenant", Folder.get_root_folder())
+    if status not in Tenant.Status.values:
+        raise ValidationError({"status": "Use active, suspended or archived."})
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            tenant = Tenant.objects.select_for_update().get(pk=tenant.pk)
+            if tenant.status != status:
+                tenant.status = status
+                tenant.save(update_fields=["status", "updated_at"])
+            for membership in tenant.memberships.all():
+                sync_membership(membership)
+            return tenant
+    except Exception:
+        clear_local_rbac_caches()
+        raise
+
+
+def update_tenant(actor, tenant: Tenant, *, name: str | None = None, modules=None) -> Tenant:
+    """Rename a tenant or change its modules (platform administrators only). The identifier is
+    immutable. Removing a module that a membership still uses is refused."""
+    require_permission(actor, "change_tenant", Folder.get_root_folder())
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            tenant = Tenant.objects.select_for_update().get(pk=tenant.pk)
+            if modules is not None:
+                modules = validate_modules(modules)
+                for membership in tenant.memberships.all():
+                    still_used = sorted(set(membership.modules) - set(modules))
+                    if still_used:
+                        raise ValidationError(
+                            {"modules": f"Still used by a membership: {', '.join(still_used)}."}
+                        )
+                tenant.modules = modules
+            if name is not None:
+                name = name.strip()
+                if not name or len(name) > 200:
+                    raise ValidationError({"name": "Give a tenant name (at most 200 characters)."})
+                folder = tenant.folder
+                folder.name = name
+                folder.save()  # the existing folder rule refuses a name used by a sibling
+                tenant.name = name
+            tenant.save()
+            return tenant
+    except Exception:
+        clear_local_rbac_caches()
+        raise
