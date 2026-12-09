@@ -7,7 +7,7 @@
 | Inputs | Phase 1 report `docs/multi_tenant_phase1_inventory.md` (commit 8f6ba3e) |
 | Decisions applied | D1 on-premises installation, local AI · D2 multi-tenancy is the priority · D3 this proposal · D4 domain→tenant mapping deferred to Phase 9 |
 | Branch / environment | `feature/multi-tenant`, local only. Test database only. No push, no deployment. |
-| Status | **Design only, waiting for approval. No code has been written.** |
+| Status | **Design approved 2026-12-09 with the answers in §9. Implementation on hold: two defaults add behaviour not in the specification (§9.4). No code has been written.** |
 
 Rule used throughout: anything the specification does not state is marked **Not specified** and listed in §8 of this document. Each "proposed" choice below needs approval. The rest of Phase 2 scope is left to the phases §17 assigns it to:
 - entity management beyond the default entity: Phase 4/5;
@@ -121,7 +121,7 @@ The rule "entity folder's parent = tenant folder" cannot be a plain CHECK constr
 
 This uses only the existing RBAC engine. The access effect is real in Phase 2, with no change to `iam`. The full test matrix ("Membership suspension and permission revocation") stays in Phase 3.
 
-### 2.3 Module registry
+### 2.3 Module registry (decided in §9.3: the §10 modules)
 
 - §2/§3 require "available modules" per tenant but do not list them. The only existing module switch is the platform `feature-flags` row (Phase 1).
 - Proposed: the registry is the set of existing feature-flag keys. No invented module names.
@@ -216,7 +216,7 @@ Known limit (to Phase 3/5): an existing admin screen for role assignments could 
 - Admin in tenant A ≠ admin in tenant B. The generated perimeters are limited to each tenant's own folder, so no RoleAssignment ever spans two tenant folders.
 - Suspending the membership in A removes only A's generated rows. The user's memberships elsewhere and their legacy domain assignments are untouched.
 
-### 4.4 Tenant administrator in Phase 2 (proposed)
+### 4.4 Tenant administrator in Phase 2 (superseded by §9.2: dedicated roles)
 
 - §6 lists "Tenant Administrator" and "Entity Administrator" as example roles; no such built-in role exists.
 - Proposed for Phase 2, reusing the existing role: the built-in **Domain manager** role in a membership with `all_entities = true` acts as the tenant administrator; with selected entities it acts as the entity administrator.
@@ -338,3 +338,80 @@ Estimate after approval: **5–7 working days** (as in Phase 1 §9), STOP for re
 | Q-P2-13 | Initial administrator: allow creating a new user during provisioning, or only existing users? | Both; mail only after commit |
 | Q-P2-14 | Default entity name when not given: the tenant name? | Yes |
 | Q-P2-15 | Is the tenant name unique across tenants (case-insensitive), beyond the folder sibling rule? | Yes (it is the tenant folder name) |
+
+---
+
+## 9. Decisions recorded on 2026-12-09 (design approval)
+
+### 9.1 Answers
+
+| # | Decision |
+|---|---|
+| Q-P2-1 | Accepted for now (test DB only). The platform-administrator restriction belongs to Phase 3 (§2, §17). |
+| Q-P2-2 | Create **dedicated built-in roles** named as in §6: **"Tenant Administrator"** and **"Entity Administrator"**. Their permissions are based on Domain manager. Domain manager is not reused under its own name. Details in §9.2. |
+| Q-P2-4 | An archived tenant can be reactivated **only by a platform administrator**. Every status change is written to the administrative audit history (§2). |
+| Q-P2-5 | Tenant modules = the modules listed in §10, mapped to the existing feature flags (§9.3). |
+| Other questions | Proposed defaults, except a default that adds something not in the specification (§9.4). |
+
+### 9.2 Dedicated roles (Q-P2-2)
+
+| Role (display name, §6) | Built-in | Permissions | Scope given by the membership |
+|---|---|---|---|
+| Tenant Administrator | yes, created by the startup sync on every installation | The Domain manager permission list, plus the tenancy membership permissions (`add/change/delete/view_tenantmembership`, `view_tenant`, `view_tenantentity`) | `all_entities = true` (tenant folder, recursive) |
+| Entity Administrator | yes | The Domain manager permission list, plus `view_tenant`, `view_tenantentity` | Selected entities (entity folders, recursive) |
+
+Consequences, recorded so they are not surprises:
+- Membership permissions act on the tenant folder. An Entity Administrator therefore cannot create or change memberships in Phase 2. "Assign authorized users" per entity (§4) comes with Phases 4/5.
+- Built-in roles appear in the existing roles list. They are excluded from `create_default_ug_and_ra` because it only creates groups for non-built-in roles.
+- The membership role rule (Q-P2-8) becomes: the two new roles plus the built-in Analyst, Approver, Reader and Auditee. Administrator, Domain manager and Third-party respondent are not allowed.
+
+### 9.3 Tenant modules = §10 modules, mapped to existing feature flags (Q-P2-5)
+
+The registry keys are the §10 modules. "Mapped flags" are the existing feature-flag keys whose features belong to that module. A module with no flag today has none: nothing is invented. Storing a tenant's modules is Phase 2; enforcing them (§6 factor 5) is Phase 3.
+
+| Module key | §10 module | Mapped existing feature flags |
+|---|---|---|
+| `compliance` | Compliance management, framework libraries and compliance assessments | `compliance` |
+| `risk_management` | Risk management | `risk_acceptances`, `inherent_risk`, `ebiosrm`, `quantitative_risk_studies`, `scoring_assistant`, `vulnerabilities` |
+| `asset_management` | Asset management | none |
+| `policy_management` | Policy and procedure management | none |
+| `control_management` | Control management | `exceptions` (security exceptions to controls) |
+| `evidence_management` | Evidence management | none |
+| `findings_remediation` | Findings and remediation | `follow_up` |
+| `audits` | Audits | `auditee_mode` (audits run on compliance assessments; that flag stays under `compliance`) |
+| `tasks_projects` | Tasks and projects | `tasks`, `project_management` |
+| `business_continuity` | Business continuity | `bia` |
+| `third_party_risk` | Third-party risk management | `tprm`, `contracts` |
+| `dashboards_reports` | Dashboards and reports | `metrology`, `reports`, `advanced_analytics` |
+| `ai_assisted_grc` | AI-assisted GRC functionality | none (the SICO AI module is switched by environment settings, not by a feature flag) |
+
+Existing flags **not** mapped to any §10 module stay platform-wide only, because §10 does not list them as modules:
+- `privacy`, `personal_data`, `purposes`, `right_requests`, `data_breaches`;
+- `incidents`, `xrays`, `organisation_issues`, `organisation_objectives`;
+- `validation_flows`, `terminologies`, `outgoing_webhooks`, `comments`, `experimental`;
+- `focus_mode`, `campaigns`.
+
+Whether some of them belong to a §10 module (e.g. `incidents` to business continuity, `validation_flows` to audits) is not stated in the specification. They are left unmapped.
+
+Six §10 modules have no flag today: asset, policy, evidence and AI, plus control and audits apart from their sub-feature flags. Phase 3 must decide how "module disabled" is enforced for them.
+
+### 9.4 Defaults that add something not in the specification: STOP
+
+As instructed, these defaults are **not** applied, and implementation has not started. For each, the strict alternative adds nothing.
+
+| # | Proposed default | What it adds beyond the specification | Strict alternative |
+|---|---|---|---|
+| X1 (Q-P2-13) | Provisioning may **create a new user** as initial administrator, and sends the platform's **welcome mail** after commit | §3 only says the initial administrator is configured. Creating accounts during provisioning and sending mail are not stated. | The initial administrator must be an **existing user**; no mail is sent by provisioning |
+| X2 (Q-P2-14) | When no default-entity name is given, use the **tenant name** | An automatic fallback value | The default-entity name is a **required** provisioning input |
+| X3 (design §1.4, §4.1) | `created_by` fields on Tenant and TenantMembership | Not listed in §2/§3/§5. The audit history (django-auditlog) already records who created each row. | Drop the fields; rely on the audit history |
+
+Defaults applied because they add nothing (restrictions or existing behaviour only):
+- Q-P2-3: no `archived` at creation.
+- Q-P2-6: no default groups.
+- Q-P2-7: membership status active/suspended only.
+- Q-P2-8: allowed roles as in §9.2.
+- Q-P2-9: the DB trigger in Phase 3.
+- Q-P2-10: permissions through roles only.
+- Q-P2-11: engagement/project scope deferred.
+- Q-P2-12: tenant and entity folders visible in existing screens in the test DB.
+- Q-P2-15: name uniqueness comes from the existing folder rule (case-insensitive among the root's children, `core/base_models.py:34-70`). No new constraint is added.
