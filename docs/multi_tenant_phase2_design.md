@@ -7,7 +7,7 @@
 | Inputs | Phase 1 report `docs/multi_tenant_phase1_inventory.md` (commit 8f6ba3e) |
 | Decisions applied | D1 on-premises installation, local AI · D2 multi-tenancy is the priority · D3 this proposal · D4 domain→tenant mapping deferred to Phase 9 |
 | Branch / environment | `feature/multi-tenant`, local only. Test database only. No push, no deployment. |
-| Status | **Design approved 2026-12-09 with the answers in §9. Implementation on hold: two defaults add behaviour not in the specification (§9.4). No code has been written.** |
+| Status | **Design approved 2026-12-09 with the answers in §9; strict alternatives X1–X3 approved (§9.5). Implementation in progress.** |
 
 Rule used throughout: anything the specification does not state is marked **Not specified** and listed in §8 of this document. Each "proposed" choice below needs approval. The rest of Phase 2 scope is left to the phases §17 assigns it to:
 - entity management beyond the default entity: Phase 4/5;
@@ -415,3 +415,11 @@ Defaults applied because they add nothing (restrictions or existing behaviour on
 - Q-P2-11: engagement/project scope deferred.
 - Q-P2-12: tenant and entity folders visible in existing screens in the test DB.
 - Q-P2-15: name uniqueness comes from the existing folder rule (case-insensitive among the root's children, `core/base_models.py:34-70`). No new constraint is added.
+
+### 9.5 Strict alternatives approved (2026-12-09)
+
+| # | Decision |
+|---|---|
+| X1 | The initial administrator must be an **existing user**. Provisioning creates no user and sends no mail. Design §2.1 step 6 and §3.1 step 10 do not apply. |
+| X2 | The default-entity name is a **required** provisioning input. There is no fallback. |
+| X3 | No `created_by` fields. The audit history (django-auditlog) records who created or changed each row. |
