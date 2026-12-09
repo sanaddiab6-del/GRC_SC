@@ -249,6 +249,7 @@ INSTALLED_APPS = [
     "tailwind",
     "ai_onboarding.apps.AiOnboardingConfig",
     "iam",
+    "tenancy",  # multi-tenancy foundation; before core so its permissions exist when startup syncs roles
     "global_settings",
     "pmbok",
     "ebios_rm",
