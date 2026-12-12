@@ -61,13 +61,13 @@ def _name(user_obj) -> str:
     return " ".join(p for p in (user_obj.first_name, user_obj.last_name) if p) or user_obj.email
 
 
-def _user(user_id):
-    from iam.models import User
-
+def _user(user_id, actor):
+    """An active user by id, re-checked against the tenant boundary for `actor` (multi-tenancy
+    Phase 3, B6: ids from the stored plan or the request)."""
     if not user_id:
         return None
     try:
-        return User.objects.filter(pk=user_id, is_active=True).first()
+        return hc.boundary_user(actor, user_id)
     except (ValueError, Exception):  # noqa: BLE001 - a malformed id is "no such user"
         return None
 
@@ -139,7 +139,7 @@ def raci_proposal(user, case_id) -> dict:
     case = hc._owned_case(user, case_id)
     hb = hc._hb(case)
     _require_scope(case)
-    sponsor = _user(hb["mandate"]["approver_id"])
+    sponsor = _user(hb["mandate"]["approver_id"], user)
     stakeholders = [
         {"key": "S1", "kind": "sponsor", "role": "Executive sponsor (approves the mandate and the scope)",
          "user_id": str(sponsor.pk) if sponsor else None, "person": _name(sponsor) if sponsor else None,
@@ -188,7 +188,7 @@ def clean_raci(user, case, hb, stakeholders, activities) -> dict:
         if kind not in KINDS:
             raise hc.CaseError(f"Stakeholder {key}: unknown kind.", code="stakeholders")
         keys.add(key)
-        person = _user(raw.get("user_id")) if raw.get("user_id") else None
+        person = _user(raw.get("user_id"), user) if raw.get("user_id") else None
         if raw.get("user_id") and person is None:
             raise hc.CaseError(f"Stakeholder {key}: the person is not an active platform user.", code="person")
         row = {"key": key, "kind": kind, "role": _short(raw.get("role"), f"Stakeholder {key} role", 3, 200),

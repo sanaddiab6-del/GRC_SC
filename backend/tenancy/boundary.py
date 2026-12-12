@@ -460,3 +460,31 @@ def exclude_disabled_modules(user, folder, objects: dict) -> dict:
         elif scope.module_enabled(tenant):
             kept[name] = queryset
     return kept
+
+
+# --- people chosen by id (B6 for approvers, reviewers and stakeholders; P3-T14, step 10) ----
+
+
+def user_in_boundary(caller, user_id) -> bool:
+    """Rule B6's tenant boundary for a person chosen by id (an approver, a reviewer, a
+    stakeholder), independent of the caller's view_user permission: with a tenant selected, an
+    active member of that tenant (or the caller); with none selected, not a user who belongs
+    only to tenants. No tenants: unchanged (True)."""
+    from core.context import selected_tenant_var
+
+    state = get_tenancy_state()
+    if not state.tenant_folder_tenant:
+        return True
+    caller_id = getattr(caller, "pk", None)
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (TypeError, ValueError):
+        return False
+    if uid == caller_id:
+        return True
+    selected = selected_tenant_var.get()
+    if selected is not None:
+        return uid in state.tenant_members.get(selected, ()) and state.membership_status.get(
+            (uid, selected)
+        ) == "active"
+    return uid not in _tenant_only_user_ids(state)

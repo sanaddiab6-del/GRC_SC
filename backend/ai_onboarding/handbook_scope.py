@@ -101,14 +101,14 @@ def _text(value, name: str, minimum: int) -> str:
     return text
 
 
-def _scope_open(hb) -> bool:
+def _scope_open(hb, case) -> bool:
     """A scope request is open or accepted: steps 3 and 4 are locked (the scope text names their digests)."""
     from core.models import ValidationFlow
 
     scope = hb.get("scope")
     if not scope:
         return False
-    flow = ValidationFlow.objects.filter(pk=scope["flow_id"]).first()
+    flow = hc.case_flow(case, scope["flow_id"])
     return flow is not None and flow.status in ("submitted", "accepted")
 
 
@@ -212,7 +212,7 @@ def confirm_profile(user, case_id, *, assumptions, drop) -> dict:
     with transaction.atomic():
         case, hb = _locked(user, case_id)
         _require_mandate(case)
-        if _scope_open(hb):
+        if _scope_open(hb, case):
             raise hc.CaseError("The scope request is open or approved: the profile it rests on is locked.",
                                http_status=409, code="scope_open")
         preview = profile_preview(user, case)
@@ -355,7 +355,7 @@ def confirm_register(user, case_id, *, rationale, owner, questions, decisions) -
         if not hb.get("profile"):
             raise hc.CaseError("Confirm the organization profile first (step 3).", http_status=409,
                                code="profile_required")
-        if _scope_open(hb):
+        if _scope_open(hb, case):
             raise hc.CaseError("The scope request is open or approved: the register it rests on is locked.",
                                http_status=409, code="scope_open")
         entries = [{"obligation": hb["inputs"]["framework"]["name"], "kind": "framework", "status": "selected",
@@ -571,7 +571,7 @@ def submit_scope(user, case_id, *, fields: dict, notes: str = "") -> dict:
         if not hb.get("profile") or not hb.get("register"):
             raise hc.CaseError("Confirm the organization profile (step 3) and the register (step 4) first.",
                                http_status=409, code="register_required")
-        approver = User.objects.filter(pk=hb["mandate"]["approver_id"], is_active=True).first()
+        approver = hc.boundary_user(user, hb["mandate"]["approver_id"])
         if approver is None or approver.pk == user.pk:
             raise hc.CaseError("The sponsor who accepted the mandate approves the scope; that account is not "
                                "available.", http_status=409, code="approver")
@@ -579,7 +579,7 @@ def submit_scope(user, case_id, *, fields: dict, notes: str = "") -> dict:
 
         hp.check_approver(hb, approver.pk, "scope request")  # Q20: from a confirmed RACI on, its sponsor only
         current = hb.get("scope")
-        flow = ValidationFlow.objects.filter(pk=current["flow_id"]).first() if current else None
+        flow = hc.case_flow(case, current["flow_id"]) if current else None
         if flow is not None:
             hc.refresh_expiry(flow, current)
             if flow.status in ("submitted", "accepted"):
@@ -635,7 +635,7 @@ def scope_state(case) -> dict:
         return {"in_force": False, "reason": "The mandate is not in force: " + mandate["reason"]}
     if not scope:
         return {"in_force": False, "reason": "No scope has been submitted for approval yet (step 5)."}
-    flow = ValidationFlow.objects.filter(pk=scope["flow_id"]).first()
+    flow = hc.case_flow(case, scope["flow_id"])
     if flow is None:
         return {"in_force": False, "reason": "The scope approval record no longer exists."}
     hc.refresh_expiry(flow, scope)
@@ -690,7 +690,7 @@ def steps_view(user, case, *, mandate_in_force: bool, full: bool = True) -> dict
            "scope_in_force": state["in_force"], "scope_reason": state["reason"],
            "reference_date": state.get("reference_date"), "previous_scopes": len(hb.get("previous_scopes", [])),
            "criteria": hb.get("criteria"), "criteria_defaults": list(dv.resolve_assumptions().values()),
-           "steps_3_4_locked": _scope_open(hb)}
+           "steps_3_4_locked": _scope_open(hb, case)}
     if mandate_in_force:  # organization records are read only under a mandate in force (R1)
         out["profile_preview"] = profile_preview(user, case)
         if full:

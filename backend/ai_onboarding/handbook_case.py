@@ -455,13 +455,39 @@ def approver_choices(user) -> list[dict]:
     """People who may approve a mandate: active platform users other than the requester (not third-party)."""
     from iam.models import User
 
+    from tenancy.boundary import user_in_boundary
+
     rows = []
     for u in User.objects.filter(is_active=True).exclude(pk=user.pk).order_by("last_name", "first_name", "email"):
         if getattr(u, "is_third_party", False):
             continue
+        if not user_in_boundary(user, u.pk):  # multi-tenancy Phase 3, B6 / P3-T14
+            continue
         rows.append({"id": str(u.pk), "name": " ".join(p for p in (u.first_name, u.last_name) if p) or u.email,
                      "email": u.email})
     return rows
+
+
+def boundary_user(actor, user_id, *, active_only: bool = True):
+    """A person chosen by id (request or stored plan), re-checked against the tenant boundary
+    (multi-tenancy Phase 3, rule B6, P3-T14): None when out of scope."""
+    from iam.models import User
+    from tenancy.boundary import user_in_boundary
+
+    if not user_id or not user_in_boundary(actor, user_id):
+        return None
+    users = User.objects.filter(pk=user_id)
+    return (users.filter(is_active=True) if active_only else users).first()
+
+
+def case_flow(case: Engagement, flow_id):
+    """A validation flow id stored in the plan, re-checked: only a flow of the case's own
+    organization (multi-tenancy Phase 3, plan ids)."""
+    from core.models import ValidationFlow
+
+    if not flow_id:
+        return None
+    return ValidationFlow.objects.filter(pk=flow_id, folder_id=case.folder_id).first()
 
 
 def _person(user_obj) -> str:
@@ -481,7 +507,7 @@ def draft_mandate(user, case_id, selection, *, approver_id=None, sponsor_role: s
     hb = _hb(case)
     if not hb.get("objective"):
         raise CaseError("Approve the objective first (step 1).", http_status=409, code="objective_required")
-    sponsor = User.objects.filter(pk=approver_id, is_active=True).first() if approver_id else None
+    sponsor = boundary_user(user, approver_id)
     ctx = typed_context(hb)
     sponsor_text = (_person(sponsor) + (f", {sponsor_role.strip()}" if sponsor_role.strip() else "")) if sponsor else ""
     inputs = {**ctx.view, "approved_objective": hb["objective"]["text"],
@@ -491,7 +517,7 @@ def draft_mandate(user, case_id, selection, *, approver_id=None, sponsor_role: s
     ctx.scope_words |= {w.casefold() for w in re.findall(r"[A-Za-z0-9]+", words)}
     ctx.number_sources += " " + words
     # The one native approval that exists at this point: the objective, approved by its approver.
-    approved = User.objects.filter(pk=hb["objective"]["approved_by"]).first()
+    approved = boundary_user(user, hb["objective"]["approved_by"], active_only=False)
     records = [{"subject": "objective", "names": [hb["objective"].get("approved_by_email", "")]
                 + ([approved.first_name, approved.last_name] if approved else [])}]
     schema = _mandate_schema()
@@ -566,7 +592,7 @@ def submit_mandate(user, case_id, *, fields: dict, approver_id, valid_until: dat
     if claimed:
         raise CaseError("A request cannot state that it is already approved: " + ", ".join(claimed) + ".",
                         code="approval_claimed")
-    approver = User.objects.filter(pk=approver_id, is_active=True).first()
+    approver = boundary_user(user, approver_id)
     if approver is None:
         raise CaseError("Choose the approver (the sponsor's account).", code="approver")
     if approver.pk == user.pk:
@@ -579,7 +605,7 @@ def submit_mandate(user, case_id, *, fields: dict, approver_id, valid_until: dat
         raise CaseError(f"The mandate period must end after today and within {MAX_VALIDITY_DAYS} days.",
                         code="valid_until")
     current = hb.get("mandate")
-    flow = ValidationFlow.objects.filter(pk=current["flow_id"]).first() if current else None
+    flow = case_flow(case, current["flow_id"]) if current else None
     if flow is not None:
         refresh_expiry(flow, current)
         if flow.status in ("submitted", "accepted"):
@@ -717,7 +743,7 @@ def mandate_state(case: Engagement) -> dict:
         return {"in_force": False, "reason": "The objective is not approved yet (step 1)."}
     if not mandate:
         return {"in_force": False, "reason": "No mandate has been requested yet (step 2)."}
-    flow = ValidationFlow.objects.filter(pk=mandate["flow_id"]).first()
+    flow = case_flow(case, mandate["flow_id"])
     if flow is None:
         return {"in_force": False, "reason": "The mandate record no longer exists."}
     refresh_expiry(flow, mandate)
