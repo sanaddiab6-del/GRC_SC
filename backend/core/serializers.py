@@ -91,11 +91,19 @@ class BaseModelSerializer(serializers.ModelSerializer):
         """Check that the requesting user has *action* permission on the resolved folder."""
         if folder is None:
             folder = Folder.get_folder(instance_or_data)
-        if folder is None:
-            return
         request = self.context.get("request")
         if request is None:
             return
+        if folder is None:
+            # F1 (multi-tenancy Phase 3): no folder => deny, except a platform catalogue
+            # (Q-P3-14), which is checked on the root folder.
+            from tenancy.boundary import is_platform_catalogue
+
+            if not is_platform_catalogue(self.Meta.model):
+                raise PermissionDenied(
+                    {"folder": "The folder of this object cannot be resolved"}
+                )
+            folder = Folder.get_root_folder()
         if not RoleAssignment.is_access_allowed(
             user=request.user,
             perm=_get_permission_cached(
@@ -177,6 +185,16 @@ class BaseModelSerializer(serializers.ModelSerializer):
                     )[0]
                     accessible_cache[related_model] = {str(i) for i in ids}
                 except (NotImplementedError, Permission.DoesNotExist):
+                    # F7 (multi-tenancy Phase 3): deny instead of skip, except a
+                    # folderless platform catalogue (Q-P3-14).
+                    from tenancy.boundary import is_platform_catalogue
+
+                    if not is_platform_catalogue(related_model):
+                        raise PermissionDenied(
+                            {
+                                field_name: f"You do not have permission to link to this {related_model._meta.model_name}"
+                            }
+                        )
                     accessible_cache[related_model] = None
             accessible_ids = accessible_cache[related_model]
             if accessible_ids is None:

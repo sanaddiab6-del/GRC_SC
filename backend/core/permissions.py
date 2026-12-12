@@ -54,10 +54,19 @@ class RBACPermissions(permissions.DjangoObjectPermissions):
         ):
             return RoleAssignment.is_object_readable(request.user, type(obj), obj.id)
 
+        folder = Folder.get_folder(obj)
+        if folder is None:
+            # F1 (multi-tenancy Phase 3): no folder => deny, except a platform
+            # catalogue (Q-P3-14), which is checked on the root folder.
+            from tenancy.boundary import is_platform_catalogue
+
+            if not is_platform_catalogue(type(obj)):
+                return False
+            folder = Folder.get_root_folder()
         return RoleAssignment.is_access_allowed(
             user=request.user,
             perm=perm,
-            folder=Folder.get_folder(obj),
+            folder=folder,
         )
 
 

@@ -159,6 +159,15 @@ def selected_tenant(tenant_id: Optional[uuid.UUID]):
 # their memberships. B1/B3 do not apply to them; B2 still does.
 EXEMPT_MODEL_LABELS = frozenset({"tenancy.tenant", "tenancy.tenantentity", "tenancy.tenantmembership"})
 
+# Folderless platform catalogues (Q-P3-14): no folder, no tenant data. The only models for
+# which a missing folder or an unsupported engine lookup does not deny (F1, F7). A write
+# check on one of them is made on the root folder.
+PLATFORM_CATALOGUE_LABELS = frozenset({"auth.permission", "webhooks.webhookeventtype"})
+
+
+def is_platform_catalogue(model) -> bool:
+    return model._meta.label_lower in PLATFORM_CATALOGUE_LABELS
+
 
 class Scope:
     """The tenant boundary for one engine call: one user (or group), one model.

@@ -115,6 +115,56 @@ def _get_root_folder() -> Folder | None:
         return None
 
 
+
+def _builtin_metric_sample_folders(sample_model, folder_ids) -> list[tuple]:
+    """(sample id, folder id) for builtin metric samples whose measured object is in
+    folder_ids (F1/F7: the sample follows its object's folder)."""
+    from django.contrib.contenttypes.models import ContentType
+
+    pairs: list[tuple] = []
+    ct_ids = sample_model.objects.values_list("content_type_id", flat=True).distinct()
+    for ct_id in ct_ids:
+        model = ContentType.objects.get_for_id(ct_id).model_class()
+        if model is None:
+            continue
+        if model is Folder:
+            object_folder = {fid: fid for fid in folder_ids}
+        elif any(f.name == "folder" for f in model._meta.get_fields()):
+            object_folder = dict(
+                model.objects.filter(folder_id__in=folder_ids).values_list(
+                    "id", "folder_id"
+                )
+            )
+        else:
+            continue  # unknown target: no folder, nothing granted
+        for sample_id, object_id in sample_model.objects.filter(
+            content_type_id=ct_id, object_id__in=list(object_folder)
+        ).values_list("id", "object_id"):
+            pairs.append((sample_id, object_folder[object_id]))
+    return pairs
+
+
+def _label_of(obj: Any) -> str | None:
+    meta = getattr(obj, "_meta", None)
+    return getattr(meta, "label_lower", None)
+
+
+def _generic_target(obj: Any):
+    """The object a generic relation (content_type, object_id) points to, for an
+    instance or for validated data."""
+    if isinstance(obj, dict):
+        content_type, object_id = obj.get("content_type"), obj.get("object_id")
+    else:
+        content_type = getattr(obj, "content_type", None)
+        object_id = getattr(obj, "object_id", None)
+    if content_type is None or object_id is None:
+        return None
+    model = content_type.model_class()
+    if model is None:
+        return None
+    return model.objects.filter(id=object_id).first()
+
+
 class Folder(NameDescriptionMixin):
     """A folder is a container for other folders or any object
     Folders are organized in a tree structure, with a single root folder
@@ -271,6 +321,10 @@ class Folder(NameDescriptionMixin):
             folder = Folder._navigate_structure(obj, path)
             if folder is not None:
                 return folder
+
+        # A builtin metric sample belongs to the folder of the object it measures (F1).
+        if _label_of(obj) == "metrology.builtinmetricsample":
+            return Folder.get_folder(_generic_target(obj))
 
         # If no folder is found after trying all paths, gracefully fall back
         return None
@@ -1233,6 +1287,8 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                 objects_iter = object_type.objects.filter(
                     journey__folder_id__in=folder_ids
                 ).values_list("id", "journey__folder_id")
+            elif object_type._meta.label_lower == "metrology.builtinmetricsample":
+                objects_iter = _builtin_metric_sample_folders(object_type, folder_ids)
             else:
                 raise NotImplementedError("type not supported")
 
