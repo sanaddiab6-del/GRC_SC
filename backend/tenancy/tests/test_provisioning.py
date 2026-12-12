@@ -152,10 +152,13 @@ def test_only_platform_administrators_may_provision():  # T4 (service level)
     ra = RoleAssignment.objects.create(user_group=group, role=role(RC.DOMAIN_MANAGER), folder=legacy, is_recursive=True)
     ra.perimeter_folders.add(legacy)
     group.user_set.add(domain_manager)
+    reader = make_user()
+    reader_ra = RoleAssignment.objects.create(user=reader, role=role(RC.READER), folder=Folder.get_root_folder(), is_recursive=True)
+    reader_ra.perimeter_folders.add(Folder.get_root_folder())  # a Reader of the whole platform
     tenant_admin = make_user()
     _provision(make_platform_admin(), initial_admin=tenant_admin)
     before = _counts()
-    for actor in (domain_manager, tenant_admin, make_user(), None):
+    for actor in (domain_manager, reader, tenant_admin, make_user(), None):
         with pytest.raises(PermissionDenied):
             _provision(actor, identifier="other", name="Other")
     assert _counts()["tenant"] == before["tenant"]
