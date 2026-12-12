@@ -1137,6 +1137,9 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
         from tenancy.boundary import Scope
 
         scope = Scope(user, object_type._meta.label_lower)
+        # folders where the user may view this type, before the module rule B4: published
+        # inheritance from their ancestors (shared catalogues in the root) does not depend on it
+        inherit_view_folders: set[uuid.UUID] = set()
 
         # Compute folder permissions using caches only
         for a in _iter_assignment_lites_for_user(user):
@@ -1157,7 +1160,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                     )
                 ra_perimeter = expanded
 
-            target_folders = scope.filter(a, perimeter_ids & ra_perimeter)
+            in_scope = scope.filter(a, perimeter_ids & ra_perimeter, modules=False)
+            target_folders = scope.filter(a, in_scope)
+            if view_code in role_perm_codenames:
+                inherit_view_folders.update(in_scope)
             if not target_folders:
                 continue
 
@@ -1246,17 +1252,16 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
         ):
             ancestor_ids: set[uuid.UUID] = set()
 
-            for folder_id, perms in folder_perm_codes.items():
-                if view_code not in perms:
-                    continue
-
+            for folder_id in inherit_view_folders:
                 folder_obj = state.folders[folder_id]
                 if folder_obj.content_type == Folder.ContentType.ENCLAVE:
                     continue
 
                 parent_id = state.parent_map.get(folder_id)
                 while parent_id:
-                    ancestor_ids.add(parent_id)
+                    # published records in a tenant ancestor are tenant records: B4 applies
+                    if scope.inherit_ok(parent_id):
+                        ancestor_ids.add(parent_id)
                     parent_id = state.parent_map.get(parent_id)
 
             if ancestor_ids:
@@ -1279,7 +1284,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
             return restrict_users(
                 scope, user, (list(result_view), list(result_change), list(result_delete))
             )
-        return (list(result_view), list(result_change), list(result_delete))
+        # tenant boundary, rule B4 per row (policy / control share AppliedControl)
+        return scope.filter_applied_controls(
+            (list(result_view), list(result_change), list(result_delete))
+        )
 
     @staticmethod
     def _get_actor_accessible_ids(

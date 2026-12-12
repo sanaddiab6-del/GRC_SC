@@ -33,10 +33,10 @@ def world():
     mof = ncsc.default_entity
     moh = TenantEntity.objects.create(tenant=ncsc, name="Ministry of Health", folder=make_folder("Ministry of Health", ncsc.folder))
     mof_user = make_user("mof")
-    services.create_membership(admin, tenant=ncsc, user=mof_user, roles=[role(RC.ANALYST)], entities=[mof])
+    services.create_membership(admin, tenant=ncsc, user=mof_user, roles=[role(RC.ANALYST)], entities=[mof], modules=["asset_management"])
     both = make_user("both")
-    services.create_membership(admin, tenant=ncsc, user=both, roles=[role(RC.READER)], all_entities=True)
-    services.create_membership(admin, tenant=bank, user=both, roles=[role(RC.READER)], entities=[bank.default_entity])
+    services.create_membership(admin, tenant=ncsc, user=both, roles=[role(RC.READER)], all_entities=True, modules=["asset_management"])
+    services.create_membership(admin, tenant=bank, user=both, roles=[role(RC.READER)], entities=[bank.default_entity], modules=["asset_management"])
     legacy = make_folder("Legacy domain")
     legacy_user = make_user("legacy")
     group = UserGroup.objects.create(name="legacy-dm", folder=legacy)
@@ -125,7 +125,7 @@ def test_b2_inactive_membership_counts_for_nothing_even_if_rows_remain(world):
 
 
 def test_b5_shared_catalogue_in_the_root_stays_visible(world):
-    w = world
+    w = world  # mof_user has no risk_management module: shared threats stay visible (Q-P3-5)
     threat = Threat.objects.create(name="Phishing", folder=Folder.get_root_folder())
     with selected_tenant(w["ncsc"].pk):
         ids = RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), w["mof_user"], Threat)[0]

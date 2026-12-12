@@ -131,8 +131,22 @@ class BaseModelSerializer(serializers.ModelSerializer):
             self._check_object_perm(self.instance, "add", folder=folder)
         return folder
 
+    def _check_row_module(self, category, folder) -> None:
+        """Multi-tenancy Phase 3, rule B4 per row: a policy needs policy_management, another
+        AppliedControl category needs control_management, in a tenant folder."""
+        request = self.context.get("request")
+        if request is None or not hasattr(self.Meta.model, "category"):
+            return
+        from tenancy.boundary import check_row_module
+
+        check_row_module(request.user, self.Meta.model, category, folder)
+
     def update(self, instance: models.Model, validated_data: Any) -> models.Model:
         self._check_object_perm(instance, "change")
+        self._check_row_module(
+            validated_data.get("category", getattr(instance, "category", None)),
+            validated_data.get("folder", getattr(instance, "folder", None)),
+        )
         if hasattr(instance, "urn") and getattr(instance, "urn"):
             raise PermissionDenied({"urn": "Imported objects cannot be modified"})
         try:
@@ -190,6 +204,7 @@ class BaseModelSerializer(serializers.ModelSerializer):
         folder = Folder.get_folder(validated_data)
         folder = folder if folder else Folder.get_root_folder()
         self._check_object_perm(validated_data, "add", folder=folder)
+        self._check_row_module(validated_data.get("category"), folder)
         try:
             object_created = super().create(validated_data)
             return object_created

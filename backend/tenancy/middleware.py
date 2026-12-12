@@ -74,6 +74,11 @@ class TenantContextMiddleware:
         request.selected_tenant_id = tenant_id
         token = selected_tenant_var.set(tenant_id)
         try:
+            if tenant_id is not None:
+                from tenancy.boundary import module_allowed_for_request
+
+                if not module_allowed_for_request(user, request.path):  # B4, design §5.2
+                    return _refuse("This module is not enabled for you in this tenant.")
             return self.get_response(request)
         finally:
             selected_tenant_var.reset(token)

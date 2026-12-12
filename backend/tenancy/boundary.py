@@ -169,7 +169,9 @@ class Scope:
     B7 (tenancy administration models). With no tenant in the database nothing changes.
     """
 
-    __slots__ = ("state", "active", "selected", "exempt", "user_id", "root_id", "_tenant_cache")
+    __slots__ = (
+        "state", "active", "selected", "exempt", "user_id", "root_id", "module", "_tenant_cache"
+    )
 
     def __init__(self, principal, model_label: Optional[str] = None):
         from core.context import selected_tenant_var
@@ -180,6 +182,9 @@ class Scope:
         self.exempt = model_label in EXEMPT_MODEL_LABELS
         self.user_id = getattr(principal, "pk", None) if not _is_group(principal) else None
         self.root_id = None
+        from tenancy.modules import module_of
+
+        self.module = module_of(model_label)
         self._tenant_cache: dict = {}
 
     def tenant_of(self, folder_id) -> Optional[uuid.UUID]:
@@ -198,7 +203,9 @@ class Scope:
             and self.state.membership_status.get((self.user_id, tenant)) == "active"
         )
 
-    def allows(self, assignment, folder_id) -> bool:
+    def allows(self, assignment, folder_id, *, modules: bool = True) -> bool:
+        """`modules=False` skips B4: used only for published inheritance, so that shared
+        catalogues in the root stay visible whatever the modules (§10, Q-P3-5)."""
         if not self.active:
             return True
         if not self.assignment_live(assignment):
@@ -215,12 +222,60 @@ class Scope:
                 self.root_id = get_folder_state().root_folder_id
             return folder_id == self.root_id
         assignment_tenant = self.state.assignment_tenant.get(getattr(assignment, "id", None))
-        return assignment_tenant == folder_tenant and self.selected == folder_tenant
+        if assignment_tenant != folder_tenant or self.selected != folder_tenant:
+            return False
+        return self.module_enabled(folder_tenant) if modules else True  # B4
 
-    def filter(self, assignment, folder_ids) -> set:
+    def inherit_ok(self, ancestor_id) -> bool:
+        """Published inheritance from `ancestor_id`: the root and legacy ancestors as before; a
+        tenant ancestor only with the model's module enabled (B4)."""
+        if not self.active:
+            return True
+        tenant = self.tenant_of(ancestor_id)
+        return tenant is None or self.module_enabled(tenant)
+
+    def enabled(self, module: str, tenant_id) -> bool:
+        """B4 (Q-P3-13): module in the tenant's modules AND in the caller's membership modules."""
+        return module in self.state.tenant_modules.get(tenant_id, ()) and module in (
+            self.state.membership_modules.get((self.user_id, tenant_id), ())
+        )
+
+    def module_enabled(self, tenant_id) -> bool:
+        from tenancy.modules import APPLIED_CONTROL
+
+        if self.module is None:
+            return True
+        if self.module == APPLIED_CONTROL:  # some rows may be visible; rows are checked later
+            return self.enabled("policy_management", tenant_id) or self.enabled(
+                "control_management", tenant_id
+            )
+        return self.enabled(self.module, tenant_id)
+
+    def filter_applied_controls(self, id_lists):
+        """B4 per row for AppliedControl: a policy needs policy_management, any other category
+        needs control_management (design §5.3)."""
+        from tenancy.modules import APPLIED_CONTROL, module_of_applied_control
+
+        if not self.active or self.module != APPLIED_CONTROL or self.selected is None:
+            return id_lists
+        from core.models import AppliedControl
+
+        all_ids = set().union(*map(set, id_lists))
+        hidden = set()
+        for pk, folder_id, category in AppliedControl.objects.filter(id__in=all_ids).values_list(
+            "id", "folder_id", "category"
+        ):
+            tenant = self.tenant_of(folder_id)
+            if tenant is not None and not self.enabled(module_of_applied_control(category), tenant):
+                hidden.add(pk)
+        if not hidden:
+            return id_lists
+        return tuple([i for i in ids if i not in hidden] for ids in id_lists)
+
+    def filter(self, assignment, folder_ids, *, modules: bool = True) -> set:
         if not self.active:
             return set(folder_ids)
-        return {f for f in folder_ids if self.allows(assignment, f)}
+        return {f for f in folder_ids if self.allows(assignment, f, modules=modules)}
 
 
 def _is_group(principal) -> bool:
@@ -289,3 +344,35 @@ def _holds_on_root(user, codename: str) -> bool:
         root_id in a.perimeter_folder_ids and codename in roles.role_permissions.get(a.role_id, ())
         for a in _iter_assignment_lites_for_user(user)
     )
+
+
+# ---------------------------------------------------------------- B4 outside the engine
+
+
+def check_row_module(user, model, category, folder) -> None:
+    """Writes of an AppliedControl in a tenant folder: the category's module must be enabled for
+    the caller (a policy needs policy_management, other categories control_management)."""
+    from django.core.exceptions import PermissionDenied
+
+    from tenancy.modules import APPLIED_CONTROL, module_of_applied_control
+
+    if model._meta.label_lower != APPLIED_CONTROL or folder is None:
+        return
+    scope = Scope(user, APPLIED_CONTROL)
+    tenant = scope.tenant_of(folder.pk) if scope.active else None
+    if tenant is not None and not scope.enabled(module_of_applied_control(category), tenant):
+        raise PermissionDenied({"category": "This module is not enabled for you in this tenant."})
+
+
+def module_allowed_for_request(user, path: str) -> bool:
+    """§5.2: endpoints without a model (AI, dashboards). With a tenant selected, the module of
+    the path must be enabled for the caller in that tenant. Without one: legacy, unchanged."""
+    from tenancy.modules import module_of_path
+
+    module = module_of_path(path)
+    if module is None:
+        return True
+    scope = Scope(user)
+    if not scope.active or scope.selected is None:
+        return True
+    return scope.enabled(module, scope.selected)
