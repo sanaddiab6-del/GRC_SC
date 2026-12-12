@@ -1273,6 +1273,12 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                         ).values_list("id", flat=True)
                     )
 
+        if object_type is User:  # tenant boundary, rule B6 (user directory)
+            from tenancy.boundary import restrict_users
+
+            return restrict_users(
+                scope, user, (list(result_view), list(result_change), list(result_delete))
+            )
         return (list(result_view), list(result_change), list(result_delete))
 
     @staticmethod

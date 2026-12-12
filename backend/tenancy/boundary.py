@@ -236,3 +236,56 @@ def model_label_for_permission(perm) -> Optional[str]:
         return None
     ct = ContentType.objects.get_for_id(ct_id)
     return f"{ct.app_label}.{ct.model}"
+
+
+# ---------------------------------------------------------------- B6: user directory (F5)
+
+
+def _tenant_only_user_ids(state: TenancyCacheState) -> set:
+    """Users who hold a tenant membership and no assignment outside the tenancy services."""
+    from iam.cache_builders import get_assignments_state, get_groups_state
+
+    members = set().union(*state.tenant_members.values()) if state.tenant_members else set()
+    if not members:
+        return set()
+    assignments, groups = get_assignments_state(), get_groups_state()
+    tenant_only = set()
+    for uid in members:
+        lites = list(assignments.by_user.get(uid, ()))
+        for gid in groups.user_group_ids.get(uid, ()):
+            lites.extend(assignments.by_group.get(gid, ()))
+        if all(state.assignment_tenant.get(a.id) is not None for a in lites):
+            tenant_only.add(uid)
+    return tenant_only
+
+
+def restrict_users(scope: Scope, caller, id_lists):
+    """Rule B6, applied to the (view, change, delete) user id lists of the engine.
+
+    - A tenant selected: only members of that tenant, plus the caller.
+    - No tenant selected: as before, except that users who belong only to tenants are listed
+      only to callers who hold view_user on the root itself (the platform administrator, who
+      needs the directory to choose an existing user as initial administrator, X1).
+    """
+    if not scope.active:
+        return id_lists
+    caller_id = getattr(caller, "pk", None)
+    if scope.selected is not None:
+        allowed = set(scope.state.tenant_members.get(scope.selected, ())) | {caller_id}
+        return tuple([i for i in ids if i in allowed] for ids in id_lists)
+    hidden = _tenant_only_user_ids(scope.state) - {caller_id}
+    if not hidden or _holds_on_root(caller, "view_user"):
+        return id_lists
+    return tuple([i for i in ids if i not in hidden] for ids in id_lists)
+
+
+def _holds_on_root(user, codename: str) -> bool:
+    from iam.cache_builders import get_folder_state, get_roles_state
+    from iam.models import _iter_assignment_lites_for_user
+
+    root_id = get_folder_state().root_folder_id
+    roles = get_roles_state()
+    return any(
+        root_id in a.perimeter_folder_ids and codename in roles.role_permissions.get(a.role_id, ())
+        for a in _iter_assignment_lites_for_user(user)
+    )

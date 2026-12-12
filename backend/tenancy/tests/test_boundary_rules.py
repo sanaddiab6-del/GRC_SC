@@ -163,3 +163,34 @@ def test_b7_tenancy_administration_models_stay_reachable(world):
     assert set(ids) == {w["ncsc"].pk, w["bank"].pk}
     ids = RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), w["ncsc_admin"], T)[0]
     assert set(ids) == {w["ncsc"].pk}
+
+
+def _users(caller, tenant=None, model=None):
+    from core.models import Actor
+    from iam.models import User
+
+    model = model or User
+    with selected_tenant(getattr(tenant, "pk", tenant)):
+        ids = RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), caller, model)[0]
+    if model is Actor:
+        return set(Actor.objects.filter(id__in=ids, user__isnull=False).values_list("user_id", flat=True))
+    return set(ids)
+
+
+def test_b6_user_directory(world):  # F5
+    w = world
+    ncsc_members = {w["ncsc_admin"].pk, w["mof_user"].pk, w["both"].pk}
+    tenant_only = ncsc_members | {w["bank_admin"].pk}
+    # a tenant selected: that tenant's members (and the caller) only
+    assert _users(w["ncsc_admin"], w["ncsc"]) == ncsc_members
+    assert _users(w["bank_admin"], w["bank"]) == {w["bank_admin"].pk, w["both"].pk}
+    # no tenant selected: a legacy user no longer sees users who belong only to tenants
+    legacy_view = _users(w["legacy_user"])
+    assert legacy_view.isdisjoint(tenant_only) and w["admin"].pk in legacy_view
+    # the platform administrator keeps the whole directory (initial administrator, X1)
+    assert tenant_only <= _users(w["admin"])
+    # actors follow the same rule
+    from core.models import Actor
+
+    assert _users(w["ncsc_admin"], w["ncsc"], Actor) <= ncsc_members
+    assert _users(w["legacy_user"], None, Actor).isdisjoint(tenant_only)
