@@ -70,7 +70,6 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page
-from django.views.decorators.vary import vary_on_cookie
 from django.core.cache import cache
 from ctypes.util import find_library
 
@@ -1520,7 +1519,11 @@ class PerimeterViewSet(BaseModelViewSet):
     @action(detail=False, methods=["get"])
     def names(self, request):
         uuid_list = request.query_params.getlist("id[]", [])
-        queryset = Perimeter.objects.filter(id__in=uuid_list)
+        # F12 (multi-tenancy Phase 3, Q-P3-15): only perimeters the caller may view
+        viewable_ids, _, _ = RoleAssignment.get_accessible_object_ids(
+            Folder.get_root_folder(), request.user, Perimeter
+        )
+        queryset = Perimeter.objects.filter(id__in=uuid_list).filter(id__in=viewable_ids)
 
         return Response({str(perimeter.id): perimeter.name for perimeter in queryset})
 
@@ -6147,7 +6150,8 @@ class RiskScenarioViewSet(ExportMixin, BaseModelViewSet):
             {"results": qualifications_count_per_name(request.user, folder_id)}
         )
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=True, name="Get probability choices")
     def probability(self, request, pk):
         undefined = {-1: "--"}
@@ -6160,7 +6164,8 @@ class RiskScenarioViewSet(ExportMixin, BaseModelViewSet):
         choices = undefined | _choices
         return Response(choices)
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=True, name="Get impact choices")
     def impact(self, request, pk):
         undefined = dict([(-1, "--")])
@@ -6173,7 +6178,8 @@ class RiskScenarioViewSet(ExportMixin, BaseModelViewSet):
         choices = undefined | _choices
         return Response(choices)
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=True, name="Get strength of knowledge choices")
     def strength_of_knowledge(self, request, pk):
         undefined = {-1: RiskScenario.DEFAULT_SOK_OPTIONS[-1]}
@@ -8665,8 +8671,8 @@ class UserPreferencesView(APIView):
         return Response({}, status=status.HTTP_200_OK)
 
 
-@cache_page(60 * SHORT_CACHE_TTL)
-@vary_on_cookie
+# F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the counters depend on the user and the
+# selected tenant, and the cache varied only on the cookie (the API authenticates by token)
 @api_view(["GET"])
 @permission_classes([permissions.IsAuthenticated])
 def get_counters_view(request):
@@ -8723,8 +8729,8 @@ def get_governance_calendar_data_view(request):
 # TODO: Add all the proper docstrings for the following list of functions
 
 
-@cache_page(60 * SHORT_CACHE_TTL)
-@vary_on_cookie
+# F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the data depend on the user and the
+# selected tenant
 @api_view(["GET"])
 @permission_classes([permissions.IsAuthenticated])
 def get_agg_data(request):
@@ -8837,8 +8843,8 @@ class FrameworkViewSet(BaseModelViewSet):
     def get_queryset(self):
         return super().get_queryset()
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
-    @method_decorator(vary_on_cookie)
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=False, methods=["get"])
     def names(self, request):
         uuid_list = request.query_params.getlist("id[]", [])

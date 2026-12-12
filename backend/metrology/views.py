@@ -139,6 +139,21 @@ class DashboardWidgetViewSet(BaseModelViewSet):
         return Response(dict(DashboardWidget.Aggregation.choices))
 
 
+
+def _object_viewable(user, content_type, object_id) -> bool:
+    """F14 (multi-tenancy Phase 3): the RBAC engine lets `user` view the measured object."""
+    import uuid
+
+    from iam.models import RoleAssignment
+
+    model_class = content_type.model_class() if content_type else None
+    if model_class is None:
+        return False
+    try:
+        return RoleAssignment.is_object_readable(user, model_class, uuid.UUID(str(object_id)))
+    except Exception:  # unknown id format or a type the engine does not support: not viewable
+        return False
+
 class BuiltinMetricSampleViewSet(BaseModelViewSet):
     """
     API endpoint that allows builtin metric samples to be viewed.
@@ -227,6 +242,13 @@ class BuiltinMetricSampleViewSet(BaseModelViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        # F14 (multi-tenancy Phase 3, Q-P3-15): only for an object the caller may view
+        if not _object_viewable(request.user, content_type, object_id):
+            return Response(
+                {"error": "Object not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
         samples = BuiltinMetricSample.objects.filter(
             content_type=content_type, object_id=object_id
         ).order_by("-date")
@@ -273,9 +295,11 @@ class BuiltinMetricSampleViewSet(BaseModelViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Get the actual object
+        # Get the actual object (F14, multi-tenancy Phase 3: only one the caller may view)
         model_class = content_type.model_class()
         try:
+            if not _object_viewable(request.user, content_type, object_id):
+                raise model_class.DoesNotExist
             obj = model_class.objects.get(id=object_id)
         except model_class.DoesNotExist:
             return Response(

@@ -432,7 +432,8 @@ class AssetAssessmentViewSet(BaseModelViewSet):
         aa = self.get_object()
         return Response(RiskMatrixReadSerializer(aa.bia.risk_matrix).data)
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=True, name="Get impact choices")
     def quali_impact(self, request, pk):
         aa = self.get_object()

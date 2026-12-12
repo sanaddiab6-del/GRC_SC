@@ -1084,7 +1084,8 @@ class OperatingModeViewSet(BaseModelViewSet):
 
     filterset_fields = ["operational_scenario"]
 
-    @method_decorator(cache_page(60 * LONG_CACHE_TTL))
+    # F13 (multi-tenancy Phase 3, Q-P3-15): not cached; the answer depends on the object and its
+    # permission check, which a cache hit would skip
     @action(detail=True, name="Get likelihood choices")
     def likelihood(self, request, pk):
         instance: OperatingMode = self.get_object()
