@@ -7,7 +7,7 @@
 | Inputs | Phase 1 report `docs/multi_tenant_phase1_inventory.md` (commit 8f6ba3e) |
 | Decisions applied | D1 on-premises installation, local AI · D2 multi-tenancy is the priority · D3 this proposal · D4 domain→tenant mapping deferred to Phase 9 |
 | Branch / environment | `feature/multi-tenant`, local only. Test database only. No push, no deployment. |
-| Status | **Design approved 2026-12-09 with the answers in §9; strict alternatives X1–X3 approved (§9.5). Implementation in progress.** |
+| Status | **Design approved 2026-12-09 with the answers in §9; strict alternatives X1–X3 approved (§9.5). Implemented (commits 818032d..ea88840) and accepted 2026-12-12; differences from this design in §10.** |
 
 Rule used throughout: anything the specification does not state is marked **Not specified** and listed in §8 of this document. Each "proposed" choice below needs approval. The rest of Phase 2 scope is left to the phases §17 assigns it to:
 - entity management beyond the default entity: Phase 4/5;
@@ -423,3 +423,19 @@ Defaults applied because they add nothing (restrictions or existing behaviour on
 | X1 | The initial administrator must be an **existing user**. Provisioning creates no user and sends no mail. Design §2.1 step 6 and §3.1 step 10 do not apply. |
 | X2 | The default-entity name is a **required** provisioning input. There is no fallback. |
 | X3 | No `created_by` fields. The audit history (django-auditlog) records who created or changed each row. |
+
+---
+
+## 10. Implementation: differences from this design (accepted 2026-12-12)
+
+Phase 2 was implemented in commits `818032d`..`ea88840` on `feature/multi-tenant` and accepted on 2026-12-12. Results: T1–T13 pass. T14 (full suite) found no regression: the same 488 failing test ids with and without Phase 2. They come from the environment (library imports, network, sandbox), and the extra 50 passes are the tenancy tests. Three points differ from the text above.
+
+| # | Design text | What was implemented or measured | Decision |
+|---|---|---|---|
+| 1 | §6.2 T13: after `migrate tenancy zero` the database returns to "identical counts". | T13 on a restored copy of `before-mt-phase1.dump`. Nothing that existed before the migration was removed or changed. These rows remain after the rollback: `auditlog_logentry` +9 (the audit history of the test tenant), `auth_permission` +20, `django_content_type` +5, `iam_role` +2 (the two built-in roles), `iam_role_permissions` +608. Django and the startup sync create them, not the tenancy migrations. | **Keep them as they are.** §12 requires the audit log to stay. A cleanup step is not in this design. |
+| 2 | §6.1 migration 0003: the reverse deletes the generated RoleAssignments "per object, with cache invalidation". | The reverse is plain SQL. It deletes the generated RoleAssignments, the tenancy rows and the tenant/entity folders, then bumps the `folders` and `iam.assignments` cache versions in `iam_cacheversion`. The ORM version failed inside a migration state ("Must be Folder instance", found by T13). The effect on running processes is the same: every process rebuilds its RBAC snapshots. The refusal rule is unchanged. The reverse refuses, and changes nothing, while any non-tenancy row still references a tenant or entity folder (every FK to `iam_folder` found in `pg_constraint`). | Accepted. |
+| 3 | §5: rows added to four existing tables (`django_content_type` +6, `auth_permission` +~24, `django_migrations` +n, `iam_role_permissions`). | Measured by T13: `django_content_type` +5 (the M2M table `tenantmembership_roles` has no content type), `auth_permission` +20, `django_migrations` +3, `iam_role_permissions` +608. Also `iam_role` +2: the Tenant Administrator and Entity Administrator roles decided in §9.2. Also an updated version counter in `iam_cacheversion`. All of these are additions; no existing row is changed. | Accepted. |
+
+Also measured, not a difference: the platform startup sync rewrites rows in `core_assetcapability`, `core_terminology`, `metrology_builtinmetricsample` and `privacy_processingnature` on every start. A control run without the Phase 2 code shows the same changes.
+
+T4 was extended (commit `e9f38f6`). The service-level test now also refuses provisioning by a platform-wide Reader, as §6.2 T4 names it.
