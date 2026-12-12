@@ -57,3 +57,18 @@ def can(user, codename: str, folder: Folder) -> bool:
     from iam.models import RoleAssignment
 
     return RoleAssignment.is_access_allowed(user, Permission.objects.get(codename=codename), folder)
+
+
+def token_client(user=None, tenant=None):
+    """An APIClient that authenticates like the real frontend (Knox token in the header), so the
+    tenant middleware sees the user. `tenant` sets the X-Tenant-Id header."""
+    from knox.models import AuthToken
+    from rest_framework.test import APIClient
+
+    client = APIClient()
+    if user is not None:
+        _, token = AuthToken.objects.create(user=user)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+    if tenant is not None:
+        client.defaults["HTTP_X_TENANT_ID"] = str(getattr(tenant, "pk", tenant))
+    return client

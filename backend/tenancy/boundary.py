@@ -16,6 +16,7 @@ module changes reach every process through the version row, as for the other cac
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import FrozenSet, Mapping, Optional, Tuple, cast
@@ -136,3 +137,16 @@ def tenant_of(folder_id: Optional[uuid.UUID], state: TenancyCacheState | None = 
             return tid
         current = parent_map.get(current)
     return None
+
+
+@contextmanager
+def selected_tenant(tenant_id: Optional[uuid.UUID]):
+    """Run code with `tenant_id` as the selected tenant (background jobs, services, tests).
+    The caller is responsible for having checked that the work belongs to that tenant."""
+    from core.context import selected_tenant_var
+
+    token = selected_tenant_var.set(tenant_id)
+    try:
+        yield
+    finally:
+        selected_tenant_var.reset(token)
