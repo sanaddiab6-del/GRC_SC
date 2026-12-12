@@ -35,3 +35,17 @@ class TenancyConfig(AppConfig):
             label = model._meta.label_lower
             post_save.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.save.tenancy_cache")
             post_delete.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.delete.tenancy_cache")
+
+        # Tenant id on audit entries (Phase 3 Q-P3-7): tenancy writes and records in tenant folders.
+        from auditlog.signals import post_log
+
+        from .delivery import on_audit_log_written
+
+        post_log.connect(on_audit_log_written, weak=False, dispatch_uid="tenancy.audit_tenant_id")
+        from auditlog.models import LogEntry
+
+        from .delivery import on_log_entry_saved
+
+        post_save.connect(
+            on_log_entry_saved, sender=LogEntry, weak=False, dispatch_uid="tenancy.audit_tenant_id.m2m"
+        )

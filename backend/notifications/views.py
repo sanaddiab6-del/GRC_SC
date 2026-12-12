@@ -31,6 +31,8 @@ from .serializers import (
 logger = structlog.get_logger(__name__)
 
 
+from tenancy.delivery import visible_notifications
+
 class NotificationPagination(PageNumberPagination):
     page_size = 25
     page_size_query_param = "page_size"
@@ -62,11 +64,15 @@ class NotificationListView(APIView):
         status_filter = request.query_params.get("status")
         if status_filter in (Notification.Status.UNREAD, Notification.Status.READ):
             qs = qs.filter(status=status_filter)
+        qs = visible_notifications(qs, request.user)  # multi-tenancy Phase 3 (§6 b)
 
         paginator = NotificationPagination()
         page = paginator.paginate_queryset(qs, request)
-        unread_count = Notification.objects.filter(
-            user=request.user, status=Notification.Status.UNREAD
+        unread_count = visible_notifications(
+            Notification.objects.filter(
+                user=request.user, status=Notification.Status.UNREAD
+            ),
+            request.user,
         ).count()
 
         serializer = NotificationSerializer(page, many=True)
@@ -126,9 +132,12 @@ class UnreadCountView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request) -> Response:
-        count = Notification.objects.filter(
-            user=request.user,
-            status=Notification.Status.UNREAD,
+        count = visible_notifications(
+            Notification.objects.filter(
+                user=request.user,
+                status=Notification.Status.UNREAD,
+            ),
+            request.user,
         ).count()
         serializer = UnreadCountSerializer({"unread_count": count})
         return Response(serializer.data)

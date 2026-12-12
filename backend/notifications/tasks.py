@@ -61,13 +61,15 @@ def fan_out_notifications(event_id: str) -> None:
     # We walk RoleAssignment records: any user whose role assignment covers this
     # folder (directly or via an ancestor with is_recursive=True) is eligible.
     # -----------------------------------------------------------------------
-    if event.folder is not None:
-        eligible_user_ids = _get_users_for_folder(event.folder)
-    else:
-        # System-level event with no folder → notify all active users.
-        eligible_user_ids = set(
-            User.objects.filter(is_active=True).values_list("id", flat=True)
-        )
+    # Multi-tenancy Phase 3 (§6 a, Q-P3-17 b): the candidates are then narrowed to the users
+    # the RBAC engine allows to view the record's type in that folder, with the folder's tenant
+    # selected. An event with no folder has no recipient.
+    from tenancy.delivery import event_recipients
+
+    candidates = (
+        _get_users_for_folder(event.folder) if event.folder is not None else set()
+    )
+    eligible_user_ids = event_recipients(event, candidates)
 
     if not eligible_user_ids:
         return
@@ -226,6 +228,17 @@ def deliver_in_app_notification(notification_id: str) -> None:
         logger.warning("deliver_in_app: notification not found", id=notification_id)
         return
 
+    # Multi-tenancy Phase 3 (§6 d, e): re-checked when the task runs
+    from tenancy.delivery import notification_deliverable
+
+    if not notification_deliverable(notif):
+        NotificationDeliveryLog.objects.create(
+            notification=notif,
+            channel=NotificationDeliveryLog.Channel.IN_APP,
+            status=NotificationDeliveryLog.DeliveryStatus.SKIPPED,
+        )
+        return
+
     NotificationDeliveryLog.objects.create(
         notification=notif,
         channel=NotificationDeliveryLog.Channel.IN_APP,
@@ -250,6 +263,17 @@ def deliver_email_notification(notification_id: str) -> None:
         )
     except Notification.DoesNotExist:
         logger.warning("deliver_email: notification not found", id=notification_id)
+        return
+
+    # Multi-tenancy Phase 3 (§6 d, e): re-checked when the task runs
+    from tenancy.delivery import notification_deliverable
+
+    if not notification_deliverable(notif):
+        NotificationDeliveryLog.objects.create(
+            notification=notif,
+            channel=NotificationDeliveryLog.Channel.EMAIL,
+            status=NotificationDeliveryLog.DeliveryStatus.SKIPPED,
+        )
         return
 
     email_address = getattr(notif.user, "email", None)
@@ -319,6 +343,17 @@ def deliver_slack_notification(notification_id: str) -> None:
         )
     except Notification.DoesNotExist:
         logger.warning("deliver_slack: notification not found", id=notification_id)
+        return
+
+    # Multi-tenancy Phase 3 (§6 d, e): re-checked when the task runs
+    from tenancy.delivery import notification_deliverable
+
+    if not notification_deliverable(notif):
+        NotificationDeliveryLog.objects.create(
+            notification=notif,
+            channel=NotificationDeliveryLog.Channel.SLACK,
+            status=NotificationDeliveryLog.DeliveryStatus.SKIPPED,
+        )
         return
 
     try:
@@ -393,6 +428,17 @@ def deliver_teams_notification(notification_id: str) -> None:
         )
     except Notification.DoesNotExist:
         logger.warning("deliver_teams: notification not found", id=notification_id)
+        return
+
+    # Multi-tenancy Phase 3 (§6 d, e): re-checked when the task runs
+    from tenancy.delivery import notification_deliverable
+
+    if not notification_deliverable(notif):
+        NotificationDeliveryLog.objects.create(
+            notification=notif,
+            channel=NotificationDeliveryLog.Channel.TEAMS,
+            status=NotificationDeliveryLog.DeliveryStatus.SKIPPED,
+        )
         return
 
     try:

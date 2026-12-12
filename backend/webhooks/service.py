@@ -36,7 +36,13 @@ def dispatch_webhook_event(instance, action, serializer=None):
             event_types__name=event_type,
         )
         .distinct()
+        .select_related("owner")
     )
+    # Multi-tenancy Phase 3 (§6 integrations, F6): only endpoints whose owner may view the
+    # record now, with the record's tenant selected, with or without target folders.
+    from tenancy.delivery import webhook_owner_may_view
+
+    endpoints = [e for e in endpoints if webhook_owner_may_view(e, instance, folder)]
 
     payloads = {}
     for endpoint in endpoints:

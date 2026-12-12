@@ -600,6 +600,19 @@ def check_email_configuration(owner_email, controls):
         logger.error("Cannot send email notification: No recipient email provided")
         return False
 
+    # Multi-tenancy Phase 3 (§6 c, d; Q-P3-6, Q-P3-17 a): checked when the task runs. Records
+    # in a tenant folder reach only an address of an active user who may view them now; the
+    # list is narrowed in place so the message holds only those records.
+    if controls:
+        from tenancy.delivery import records_for_recipient
+
+        kept = records_for_recipient(owner_email, controls)
+        if not kept:
+            logger.info("Email notification skipped: no record the recipient may view")
+            return False
+        if isinstance(controls, list):
+            controls[:] = kept
+
     return True
 
 
@@ -920,13 +933,13 @@ def send_validation_flow_updated_notification(
     validation_flow_id, recipient_email, new_status, actor_name, event_notes
 ):
     """Send notification when a validation flow status changes."""
-    if not check_email_configuration(recipient_email, [validation_flow_id]):
-        return
-
     try:
         validation_flow = ValidationFlow.objects.get(id=validation_flow_id)
     except ValidationFlow.DoesNotExist:
         logger.error(f"ValidationFlow with id {validation_flow_id} not found")
+        return
+
+    if not check_email_configuration(recipient_email, [validation_flow]):
         return
 
     from .email_utils import render_email_template

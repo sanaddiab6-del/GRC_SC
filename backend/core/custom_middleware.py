@@ -45,13 +45,17 @@ def add_user_info_to_log_entry(sender, instance, created, **kwargs):
             else None
         )
 
-        LogEntry.objects.filter(pk=instance.pk).update(
-            additional_data={
+        # merged with what other hooks stored (multi-tenancy Phase 3 adds the tenant id)
+        entries = LogEntry.objects.filter(pk=instance.pk)
+        data = dict(entries.values_list("additional_data", flat=True).first() or {})
+        data.update(
+            {
                 "user_uuid": user_uuid,
                 "user_email": user_email,
                 "folder": folder,
             }
         )
+        entries.update(additional_data=data)
     except Exception:
         # Fail silently if there's any issue
         logger.debug("audit log enrichment with actor failed.")
