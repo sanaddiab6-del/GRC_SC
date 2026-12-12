@@ -95,18 +95,50 @@ import enum
 logger = logging.getLogger(__name__)
 
 
-def get_accessible_folders_map(user: User) -> dict[str, UUID]:
+class AmbiguousFolderError(ValueError):
+    """A folder reference that cannot be resolved to exactly one folder in scope (F10)."""
+
+
+class FolderLookup(dict):
+    """Multi-tenancy Phase 3, F10: folders in scope (the engine's viewable folders, so the
+    selected tenant and the root, or legacy domains when none is selected), resolved by id when
+    an id is given, else by lower-cased name. A name shared by two folders in scope, or an id
+    out of scope, is refused with an error, never guessed."""
+
+    def __init__(self, folders):
+        by_name: dict[str, list] = {}
+        for folder in folders:
+            by_name.setdefault(folder.name.lower(), []).append(folder.id)
+        super().__init__({name: ids[0] for name, ids in by_name.items() if len(ids) == 1})
+        self.ambiguous = {name for name, ids in by_name.items() if len(ids) > 1}
+        self.ids = {str(fid): fid for ids in by_name.values() for fid in ids}
+
+    def get(self, key, default=None):
+        text = str(key).strip().lower()
+        try:
+            as_id = str(UUID(text))
+        except ValueError:
+            as_id = None
+        if as_id is not None:
+            if as_id in self.ids:
+                return self.ids[as_id]
+            raise AmbiguousFolderError(f"Folder {key} is not in scope")
+        if text in self.ambiguous:
+            raise AmbiguousFolderError(
+                f"Folder name '{key}' matches several folders; use the folder id"
+            )
+        return super().get(text, default)
+
+
+def get_accessible_folders_map(user: User) -> FolderLookup:
     """
-    Build a map of folder names to IDs that the provided user can access.
+    Build the lookup of folders that the provided user can access.
     Used by the data wizard import flow to validate targets.
     """
     (viewable_folders_ids, _, _) = RoleAssignment.get_accessible_object_ids(
         Folder.get_root_folder(), user, Folder
     )
-    folders_map = {
-        f.name.lower(): f.id for f in Folder.objects.filter(id__in=viewable_folders_ids)
-    }
-    return folders_map
+    return FolderLookup(Folder.objects.filter(id__in=viewable_folders_ids))
 
 
 ZIP_MAGIC_NUMBER: Final[bytes] = bytes([0x50, 0x4B, 0x03, 0x04])

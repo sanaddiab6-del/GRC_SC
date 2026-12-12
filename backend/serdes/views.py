@@ -35,8 +35,29 @@ logger = structlog.get_logger(__name__)
 GZIP_MAGIC_NUMBER = b"\x1f\x8b"
 
 
+
+def _refused_while_tenants_exist(request):
+    """Multi-tenancy Phase 3, Q-P3-2 option B (F3): while any tenant exists, the application's
+    whole-database export, restore and attachment batch endpoints are disabled; the
+    installation's IT staff back up with pg_dump (D1)."""
+    from tenancy.models import Tenant
+
+    if not Tenant.objects.exists():
+        return None
+    logger.warning("Whole-database endpoint refused: tenants exist", user=request.user)
+    body = (
+        {"error": "wholeDatabaseOperationsDisabledWhileTenantsExist"}
+        if request.user.has_backup_permission
+        else {}
+    )
+    return Response(body, status=status.HTTP_403_FORBIDDEN)
+
+
 class ExportBackupView(APIView):
     def get(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             return Response(status=status.HTTP_403_FORBIDDEN)
         response = HttpResponse(content_type="application/json")
@@ -208,6 +229,9 @@ class LoadBackupView(APIView):
         return Response({}, status=status.HTTP_200_OK)
 
     def post(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             logger.error("Unauthorized user tried to load a backup", user=request.user)
             return Response({}, status=status.HTTP_403_FORBIDDEN)
@@ -293,6 +317,9 @@ class FullRestoreView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             logger.error("Unauthorized full restore attempt", user=request.user)
             return Response(status=status.HTTP_403_FORBIDDEN)
@@ -607,6 +634,9 @@ class AttachmentMetadataView(APIView):
     """
 
     def get(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             logger.warning(
                 "Unauthorized attachment metadata request",
@@ -698,6 +728,9 @@ class BatchDownloadAttachmentsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             logger.warning(
                 "Unauthorized batch download attempt",
@@ -822,6 +855,9 @@ class BatchUploadAttachmentsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
+        refused = _refused_while_tenants_exist(request)
+        if refused is not None:
+            return refused
         if not request.user.has_backup_permission:
             logger.warning(
                 "Unauthorized batch upload attempt",

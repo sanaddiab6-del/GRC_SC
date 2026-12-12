@@ -90,6 +90,7 @@ from django.utils.functional import Promise
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from iam.models import Folder, RoleAssignment, User, UserGroup
+from core.context import selected_tenant_var
 from rest_framework import filters, generics, permissions, status, viewsets
 from django.utils.translation import gettext_lazy as _, get_language
 from rest_framework.decorators import (
@@ -7482,6 +7483,11 @@ class FolderViewSet(BaseModelViewSet):
         )
 
         objects = get_domain_export_objects(instance)
+        # Multi-tenancy Phase 3 (§6 imports/exports): inside a tenant, records of modules that
+        # are disabled for the caller are left out (the folder itself is in scope: get_object).
+        from tenancy.boundary import exclude_disabled_modules
+
+        objects = exclude_disabled_modules(request.user, instance, objects)
 
         for model in objects.keys():
             if not RoleAssignment.is_access_allowed(
@@ -7578,6 +7584,13 @@ class FolderViewSet(BaseModelViewSet):
         parser_classes=(FileUploadParser,),
     )
     def import_domain(self, request):
+        # Multi-tenancy Phase 3 (§6): a domain import creates a top-level domain, which is not
+        # entity creation; refused while a tenant is selected.
+        if selected_tenant_var.get() is not None:
+            return Response(
+                {"error": "domainImportNotAllowedInTenant"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         """Handle file upload and initiate import process."""
         load_missing_libraries = (
             request.query_params.get("load_missing_libraries", "false").lower()
@@ -7628,6 +7641,13 @@ class FolderViewSet(BaseModelViewSet):
         url_path="import-dummy",
     )
     def import_dummy_domain(self, request):
+        # Multi-tenancy Phase 3 (§6): a domain import creates a top-level domain, which is not
+        # entity creation; refused while a tenant is selected.
+        if selected_tenant_var.get() is not None:
+            return Response(
+                {"error": "domainImportNotAllowedInTenant"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         domain_name = "DEMO"
         try:
             PROJECT_DIR = Path(__file__).resolve().parent.parent

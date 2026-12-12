@@ -433,3 +433,30 @@ def is_generated_assignment(role_assignment) -> bool:
     from tenancy.models import MembershipRoleAssignment
 
     return MembershipRoleAssignment.objects.filter(role_assignment_id=role_assignment.pk).exists()
+
+
+# --- imports and exports (design §6, step 9) ------------------------------------------------
+
+
+def exclude_disabled_modules(user, folder, objects: dict) -> dict:
+    """Domain export of a tenant or entity folder: records of modules disabled for `user` in that
+    tenant are left out (B4; AppliedControl per row: policy / other categories). Legacy folders:
+    unchanged."""
+    from tenancy.modules import APPLIED_CONTROL, POLICY_CATEGORY
+
+    tenant = tenant_of(folder.id)
+    if tenant is None:
+        return objects
+    kept = {}
+    for name, queryset in objects.items():
+        label = queryset.model._meta.label_lower
+        scope = Scope(user, label)
+        if label == APPLIED_CONTROL:
+            if not scope.enabled("policy_management", tenant):
+                queryset = queryset.exclude(category=POLICY_CATEGORY)
+            if not scope.enabled("control_management", tenant):
+                queryset = queryset.filter(category=POLICY_CATEGORY)
+            kept[name] = queryset
+        elif scope.module_enabled(tenant):
+            kept[name] = queryset
+    return kept
