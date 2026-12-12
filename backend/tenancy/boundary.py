@@ -150,3 +150,89 @@ def selected_tenant(tenant_id: Optional[uuid.UUID]):
         yield
     finally:
         selected_tenant_var.reset(token)
+
+
+# ---------------------------------------------------------------- boundary rules (design §3)
+
+# B7: tenancy administration models. They hold tenant metadata, not business records, and are
+# reached by platform administrators from the root and by tenant/entity administrators through
+# their memberships. B1/B3 do not apply to them; B2 still does.
+EXEMPT_MODEL_LABELS = frozenset({"tenancy.tenant", "tenancy.tenantentity", "tenancy.tenantmembership"})
+
+
+class Scope:
+    """The tenant boundary for one engine call: one user (or group), one model.
+
+    `allows(assignment, folder_id)` answers whether `assignment` may act in `folder_id` under
+    rules B1 (tenant folders only through that tenant's memberships), B2 (membership and tenant
+    active), B3 (selected tenant: its folders and the root; none selected: no tenant folder) and
+    B7 (tenancy administration models). With no tenant in the database nothing changes.
+    """
+
+    __slots__ = ("state", "active", "selected", "exempt", "user_id", "root_id", "_tenant_cache")
+
+    def __init__(self, principal, model_label: Optional[str] = None):
+        from core.context import selected_tenant_var
+
+        self.state = get_tenancy_state()
+        self.active = self.state.has_tenants
+        self.selected = selected_tenant_var.get()
+        self.exempt = model_label in EXEMPT_MODEL_LABELS
+        self.user_id = getattr(principal, "pk", None) if not _is_group(principal) else None
+        self.root_id = None
+        self._tenant_cache: dict = {}
+
+    def tenant_of(self, folder_id) -> Optional[uuid.UUID]:
+        if folder_id not in self._tenant_cache:
+            self._tenant_cache[folder_id] = tenant_of(folder_id, self.state)
+        return self._tenant_cache[folder_id]
+
+    def assignment_live(self, assignment) -> bool:
+        """B2: a membership-generated assignment counts only while its membership and tenant are
+        active. Other assignments are not membership-bound."""
+        tenant = self.state.assignment_tenant.get(getattr(assignment, "id", None))
+        if tenant is None:
+            return True
+        return (
+            self.state.tenant_status.get(tenant) == "active"
+            and self.state.membership_status.get((self.user_id, tenant)) == "active"
+        )
+
+    def allows(self, assignment, folder_id) -> bool:
+        if not self.active:
+            return True
+        if not self.assignment_live(assignment):
+            return False
+        if self.exempt:
+            return True
+        folder_tenant = self.tenant_of(folder_id)
+        if folder_tenant is None:  # root or legacy domain
+            if self.selected is None:
+                return True
+            if self.root_id is None:
+                from iam.cache_builders import get_folder_state
+
+                self.root_id = get_folder_state().root_folder_id
+            return folder_id == self.root_id
+        assignment_tenant = self.state.assignment_tenant.get(getattr(assignment, "id", None))
+        return assignment_tenant == folder_tenant and self.selected == folder_tenant
+
+    def filter(self, assignment, folder_ids) -> set:
+        if not self.active:
+            return set(folder_ids)
+        return {f for f in folder_ids if self.allows(assignment, f)}
+
+
+def _is_group(principal) -> bool:
+    return type(principal).__name__ == "UserGroup"
+
+
+def model_label_for_permission(perm) -> Optional[str]:
+    """`app_label.model` of a Permission's content type (cached by Django's ContentType cache)."""
+    from django.contrib.contenttypes.models import ContentType
+
+    ct_id = getattr(perm, "content_type_id", None)
+    if ct_id is None:
+        return None
+    ct = ContentType.objects.get_for_id(ct_id)
+    return f"{ct.app_label}.{ct.model}"

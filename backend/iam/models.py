@@ -982,6 +982,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
             if folder.id not in focus_ids:
                 return False
         roles_state = get_roles_state()
+        # tenant boundary (multi-tenancy Phase 3, rules B1-B3, B7)
+        from tenancy.boundary import Scope, model_label_for_permission
+
+        scope = Scope(user, model_label_for_permission(perm))
 
         for a in _iter_assignment_lites_for_user(user):
             role_perms = roles_state.role_permissions.get(a.role_id, frozenset())
@@ -989,7 +993,11 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
             if perm_codename not in role_perms:
                 continue
 
-            # allow any folder if user has add_filteringlabel in role
+            if not scope.allows(a, folder.id):
+                continue
+
+            # allow any folder if user has add_filteringlabel in role; F11: only folders inside
+            # the caller's tenant scope (checked just above)
             if perm_codename == "add_filteringlabel":
                 return True
 
@@ -1046,6 +1054,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
             perimeter_ids &= focus_ids
 
         accessible_ids: Set[uuid.UUID] = set()
+        # tenant boundary (multi-tenancy Phase 3, rules B1-B3)
+        from tenancy.boundary import Scope
+
+        scope = Scope(user, "iam.folder")
 
         for a in _iter_assignment_lites_for_user(user):
             role_perms = roles_state.role_permissions.get(a.role_id, frozenset())
@@ -1063,7 +1075,7 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                     )
                 ra_perimeter_ids = expanded
 
-            accessible_ids.update(perimeter_ids & ra_perimeter_ids)
+            accessible_ids.update(scope.filter(a, perimeter_ids & ra_perimeter_ids))
 
         # Filter by content_type and keep only within perimeter_ids
         result: list[uuid.UUID] = []
@@ -1121,6 +1133,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
 
         # folder_id -> set of granted permission codenames ("view_x", "change_x", "delete_x")
         folder_perm_codes: dict[uuid.UUID, set[str]] = defaultdict(set)
+        # tenant boundary (multi-tenancy Phase 3, rules B1-B3, B7)
+        from tenancy.boundary import Scope
+
+        scope = Scope(user, object_type._meta.label_lower)
 
         # Compute folder permissions using caches only
         for a in _iter_assignment_lites_for_user(user):
@@ -1141,7 +1157,7 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                     )
                 ra_perimeter = expanded
 
-            target_folders = perimeter_ids & ra_perimeter
+            target_folders = scope.filter(a, perimeter_ids & ra_perimeter)
             if not target_folders:
                 continue
 
@@ -1393,6 +1409,10 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
         state = get_folder_state()
         roles_state = get_roles_state()
         perms_by_folder: dict[str, set[str]] = defaultdict(set)
+        # tenant boundary (multi-tenancy Phase 3, rules B1-B3): no folder outside the scope
+        from tenancy.boundary import Scope
+
+        scope = Scope(principal, "iam.folder")
 
         def apply_assignment(a):
             role_perm_codenames = roles_state.role_permissions.get(
@@ -1402,13 +1422,17 @@ class RoleAssignment(NameDescriptionMixin, FolderMixin):
                 return
 
             for folder_id in a.perimeter_folder_ids:
-                perms_by_folder[str(folder_id)].update(role_perm_codenames)
+                if scope.allows(a, folder_id):
+                    perms_by_folder[str(folder_id)].update(role_perm_codenames)
 
                 if recursive and a.is_recursive:
                     for descendant_id in iter_descendant_ids(
                         state, folder_id, include_start=False
                     ):
-                        perms_by_folder[str(descendant_id)].update(role_perm_codenames)
+                        if scope.allows(a, descendant_id):
+                            perms_by_folder[str(descendant_id)].update(
+                                role_perm_codenames
+                            )
 
         # --- UserGroup principal
         if isinstance(principal, UserGroup):

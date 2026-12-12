@@ -51,12 +51,21 @@ def role(codename) -> "Role":
     return Role.objects.get(name=str(codename))
 
 
-def can(user, codename: str, folder: Folder) -> bool:
+AUTO = object()
+
+
+def can(user, codename: str, folder: Folder, tenant=AUTO) -> bool:
+    """Engine check as the user would see it while working in `folder`'s tenant (Phase 3 rule B3:
+    a tenant folder is in scope only when its tenant is selected). Pass `tenant` to choose the
+    selected tenant explicitly (None = no tenant selected)."""
     from django.contrib.auth.models import Permission
 
     from iam.models import RoleAssignment
+    from tenancy.boundary import selected_tenant, tenant_of
 
-    return RoleAssignment.is_access_allowed(user, Permission.objects.get(codename=codename), folder)
+    selected = tenant_of(folder.pk) if tenant is AUTO else getattr(tenant, "pk", tenant)
+    with selected_tenant(selected):
+        return RoleAssignment.is_access_allowed(user, Permission.objects.get(codename=codename), folder)
 
 
 def token_client(user=None, tenant=None):
