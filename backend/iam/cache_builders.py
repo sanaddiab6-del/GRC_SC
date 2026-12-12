@@ -308,6 +308,8 @@ class AssignmentLite:
     role_id: uuid.UUID
     is_recursive: bool
     perimeter_folder_ids: FrozenSet[uuid.UUID]
+    # RoleAssignment id: lets the tenancy boundary find the membership that generated it
+    id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +341,7 @@ def build_assignments_cache_state() -> AssignmentsCacheState:
             role_id=ra.role_id,
             is_recursive=ra.is_recursive,
             perimeter_folder_ids=frozenset(pf.id for pf in ra.perimeter_folders.all()),
+            id=ra.id,
         )
         if ra.user_id:
             by_user.setdefault(ra.user_id, []).append(lite)

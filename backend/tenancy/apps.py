@@ -20,3 +20,18 @@ class TenancyConfig(AppConfig):
         auditlog.register(
             TenantMembership, m2m_fields={"roles"}, exclude_fields=["created_at", "updated_at"]
         )
+
+        # Tenant boundary cache (Phase 3 design §3): registered at import, bumped on every write of
+        # the rows it is built from, whoever writes them.
+        from django.db.models.signals import post_delete, post_save
+
+        from .boundary import invalidate_tenancy_cache
+        from .models import MembershipRoleAssignment
+
+        def _bump(sender, **kwargs):
+            invalidate_tenancy_cache()
+
+        for model in (Tenant, TenantMembership, MembershipRoleAssignment):
+            label = model._meta.label_lower
+            post_save.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.save.tenancy_cache")
+            post_delete.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.delete.tenancy_cache")
