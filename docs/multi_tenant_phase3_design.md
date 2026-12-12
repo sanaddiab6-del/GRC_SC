@@ -5,7 +5,7 @@
 | Specification | "Multi-Tenant Architecture Transformation Requirements" v1.0 (7 Dec 2026): §17 phase 3 ("Backend isolation, RBAC and database constraints"), §6, §7; also §2 (platform administrator), §5 (membership suspension), §13 and §14 (tests) |
 | Inputs | Phase 1 report `docs/multi_tenant_phase1_inventory.md` (F1–F10); Phase 2 design and results `docs/multi_tenant_phase2_design.md` (§9, §10) |
 | Branch / environment | `feature/multi-tenant`, local only. Test database only. No push, no deployment, no change to live data, containers or volumes. |
-| Status | **Design only. Waiting for approval. No code is written before approval.** |
+| Status | **Design approved 2026-12-12 with the decisions in §13. Implementation in progress.** |
 
 Rule used throughout: anything the specification does not state is marked **Not specified** and listed in §11. A proposed default that **adds** something not in the specification is marked **[ADDS]** and is not applied without approval (as in Phase 2 §9.4).
 
@@ -329,3 +329,14 @@ Not claimed in Phase 3: the UI parts of §8 and §9 (Phases 5–6), per-module f
 12. Sweep tests P3-T2/T3 over all routes; full suite (P3-T19); STOP.
 
 Estimate (Phase 1 §9): **9–12 working days**, STOP for review at the end. Risk: the engine change touches every request. Each commit runs the tenancy tests and the affected module tests, and the full suite runs at the end against the Phase 2 baseline.
+
+---
+
+## 13. Decisions recorded on 2026-12-12 (design approval)
+
+| # | Decision | Effect on this design |
+|---|---|---|
+| Q-P3-2 | **Option B.** While any tenant exists, the application's whole-database endpoints are disabled. The installation's IT staff back up with `pg_dump` (D1, on-premises). Reasons: option A lets the platform administrator reach every tenant's data (§2); option C is a new function the specification does not ask for. | F3 fix (§8): the serdes endpoints are refused while `tenancy_tenant` has a row: export backup, load backup, full restore, attachment metadata, attachment batch download and batch upload. P3-T7 and P3-T10 test the refusal. |
+| Q-P3-6 | **Strict alternative.** One reminder per user, as today. It contains only records the user is authorized to see (§7). Reminders are not split per tenant. | §6 notifications (c): each reminder holds only the records the recipient may view now; there is no per-tenant split. |
+| Q-P3-7 | **Approved.** The tenant id is stored on audit entries. §2 requires each tenant's own audit history, and §7 requires an unambiguous tenant association for every tenant-owned record, including audit logs. | §6 audit logs: the tenant id goes into the entry's `additional_data` for tenancy writes and for records in tenant folders. |
+| Q-P3-1, Q-P3-3, Q-P3-4, Q-P3-5, Q-P3-8 … Q-P3-12 | Proposed defaults approved. None of them adds anything to the specification. | As in §11. |
