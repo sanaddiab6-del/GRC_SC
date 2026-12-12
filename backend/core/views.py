@@ -7189,10 +7189,25 @@ class FolderViewSet(BaseModelViewSet):
 
     def perform_create(self, serializer):
         """
-        Create the default user groups after domain creation
+        Create the default user groups after domain creation.
+        F8 (multi-tenancy Phase 3): one transaction, so a failure leaves no half-created
+        domain; the RBAC caches are refreshed when it is rolled back.
         """
-        folder = serializer.save()
-        Folder.create_default_ug_and_ra(folder)
+        try:
+            with transaction.atomic():
+                folder = serializer.save()
+                Folder.create_default_ug_and_ra(folder)
+        except Exception:
+            from iam.cache_builders import (
+                invalidate_assignments_cache,
+                invalidate_folders_cache,
+                invalidate_groups_cache,
+            )
+
+            invalidate_folders_cache()
+            invalidate_groups_cache()
+            invalidate_assignments_cache()
+            raise
 
     @action(
         detail=False,

@@ -137,6 +137,13 @@ class BaseModelSerializer(serializers.ModelSerializer):
                     {"folder": "Builtin objects cannot change folder"}
                 )
             self._check_object_perm(self.instance, "add", folder=folder)
+            # a record's folder may change only within one tenant (Phase 3 §6, F4)
+            from tenancy.boundary import same_tenant
+
+            if not same_tenant(self.instance.folder_id, folder.id):
+                raise PermissionDenied(
+                    {"folder": "Records cannot be moved to another tenant"}
+                )
         return folder
 
     def _check_row_module(self, category, folder) -> None:
@@ -172,11 +179,14 @@ class BaseModelSerializer(serializers.ModelSerializer):
         user = request.user
         root_folder = Folder.get_root_folder()
         accessible_cache: dict = {}
+        data_folder_id = None
         for field_name, value in validated_data.items():
             if not isinstance(value, list) or not value:
                 continue
             if not all(isinstance(item, models.Model) for item in value):
                 continue
+            if data_folder_id is None:
+                data_folder_id = self._record_folder_id(validated_data)
             related_model = type(value[0])
             if related_model not in accessible_cache:
                 try:
@@ -200,16 +210,80 @@ class BaseModelSerializer(serializers.ModelSerializer):
             if accessible_ids is None:
                 continue
             for item in value:
-                if str(item.id) not in accessible_ids:
+                if str(item.id) not in accessible_ids or not self._link_in_tenant(
+                    data_folder_id, item
+                ):
                     raise PermissionDenied(
                         {
                             field_name: f"You do not have permission to link to this {related_model._meta.model_name}"
                         }
                     )
 
+    def _record_folder_id(self, validated_data: dict):
+        """The folder of the record being written (multi-tenancy Phase 3 link checks)."""
+        if isinstance(self.instance, Folder):
+            return self.instance.id
+        folder = Folder.get_folder(validated_data)
+        if folder is None and self.instance is not None:
+            folder = Folder.get_folder(self.instance)
+        return (folder or Folder.get_root_folder()).id
+
+    @staticmethod
+    def _link_in_tenant(record_folder_id, target) -> bool:
+        """F4: a link stays inside one tenant, or points to a shared catalogue in the root."""
+        from tenancy.boundary import is_platform_catalogue, link_allowed
+
+        if is_platform_catalogue(type(target)):
+            return True
+        target_folder = Folder.get_folder(target)
+        return link_allowed(record_folder_id, getattr(target_folder, "id", None))
+
+    def _check_fk_links(self, validated_data: dict) -> None:
+        """Phase 3 §6 objects, F4: a new or changed FK target must be visible to the caller and
+        in the same tenant as the record (Q-P3-16 b). The record's own folder is checked by the
+        add/change permission instead."""
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return
+        from tenancy.boundary import is_platform_catalogue
+
+        own_folder_fields = {"folder", "parent_folder"}
+        record_folder_id = None
+        accessible_cache: dict = {}
+        for field_name, value in validated_data.items():
+            if not isinstance(value, models.Model) or field_name in own_folder_fields:
+                continue
+            if self.instance is not None and str(
+                getattr(self.instance, f"{field_name}_id", None)
+            ) == str(value.pk):
+                continue  # unchanged link
+            related_model = type(value)
+            if is_platform_catalogue(related_model):
+                continue
+            denied = PermissionDenied(
+                {
+                    field_name: f"You do not have permission to link to this {related_model._meta.model_name}"
+                }
+            )
+            if related_model not in accessible_cache:
+                try:
+                    ids = RoleAssignment.get_accessible_object_ids(
+                        Folder.get_root_folder(), request.user, related_model
+                    )[0]
+                except (NotImplementedError, Permission.DoesNotExist):
+                    raise denied
+                accessible_cache[related_model] = {str(i) for i in ids}
+            if str(value.pk) not in accessible_cache[related_model]:
+                raise denied
+            if record_folder_id is None:
+                record_folder_id = self._record_folder_id(validated_data)
+            if not self._link_in_tenant(record_folder_id, value):
+                raise denied
+
     def validate(self, data):
         data = super().validate(data)
         self._check_m2m_visibility(data)
+        self._check_fk_links(data)
         return data
 
     def delete(self, instance: models.Model) -> None:
@@ -1688,10 +1762,25 @@ class UserGroupReadSerializer(BaseModelSerializer):
         fields = "__all__"
 
 
+def _refuse_tenant_folder(field_name: str, folder) -> None:
+    """Phase 3 §6: folders, user groups and role assignments are created inside a tenant
+    only by the tenancy services."""
+    from tenancy.boundary import in_tenant
+
+    if folder is not None and in_tenant(folder.id):
+        raise PermissionDenied(
+            {field_name: "Use the tenant administration to manage access inside a tenant"}
+        )
+
+
 class UserGroupWriteSerializer(BaseModelSerializer):
     class Meta:
         model = UserGroup
         fields = "__all__"
+
+    def validate_folder(self, folder):
+        _refuse_tenant_folder("folder", folder)
+        return super().validate_folder(folder)
 
 
 class PermissionReadSerializer(BaseModelSerializer):
@@ -1738,6 +1827,32 @@ class RoleAssignmentWriteSerializer(BaseModelSerializer):
     class Meta:
         model = RoleAssignment
         fields = "__all__"
+
+    def validate_folder(self, folder):
+        _refuse_tenant_folder("folder", folder)
+        return super().validate_folder(folder)
+
+    def validate_perimeter_folders(self, folders):
+        for folder in folders or []:
+            _refuse_tenant_folder("perimeter_folders", folder)
+        return folders
+
+    @staticmethod
+    def _refuse_generated(instance) -> None:
+        from tenancy.boundary import is_generated_assignment
+
+        if is_generated_assignment(instance):
+            raise PermissionDenied(
+                {"detail": "This role assignment is managed by a tenant membership"}
+            )
+
+    def update(self, instance, validated_data):
+        self._refuse_generated(instance)
+        return super().update(instance, validated_data)
+
+    def delete(self, instance):
+        self._refuse_generated(instance)
+        return super().delete(instance)
 
 
 class FolderWriteSerializer(BaseModelSerializer):
@@ -1806,12 +1921,24 @@ class FolderWriteSerializer(BaseModelSerializer):
         """
         if not value:
             return Folder.get_root_folder()
+        if self.instance is None:
+            _refuse_tenant_folder("parent_folder", value)  # Phase 3 §6
         if (
             self.instance is not None
             and self.instance.parent_folder_id
             and str(value.id) != str(self.instance.parent_folder_id)
         ):
             self._check_object_perm(self.instance, "add", folder=value)
+            # Phase 3 §6, DB-1/DB-2: tenant and entity folders keep their place; other
+            # folders move only within one tenant
+            from tenancy.boundary import is_structural_tenant_folder, same_tenant
+
+            if is_structural_tenant_folder(self.instance.id) or not same_tenant(
+                self.instance.id, value.id
+            ):
+                raise PermissionDenied(
+                    {"parent_folder": "Folders cannot be moved to another tenant"}
+                )
         return value
 
 

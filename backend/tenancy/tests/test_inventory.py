@@ -78,7 +78,8 @@ def _engine_supported(model, user) -> bool:
 
 
 def test_catalogue_allowlist_is_exactly_the_named_models():
-    assert PLATFORM_CATALOGUE_LABELS == {"auth.permission", "webhooks.webhookeventtype"}
+    assert PLATFORM_CATALOGUE_LABELS == {
+        "auth.permission", "webhooks.webhookeventtype", "contenttypes.contenttype"}
 
 
 def test_every_serialized_model_resolves_to_a_folder():
