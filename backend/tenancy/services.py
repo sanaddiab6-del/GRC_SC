@@ -643,22 +643,17 @@ def delete_unit(actor, unit: OrganizationalUnit) -> None:
 # created here, and nothing outside this organization code reads positions or assignments.
 
 
-def _position_name(entity: TenantEntity, name, exclude=None) -> str:
+def _position_name(name) -> str:
     name = (name or "").strip()
     if not name or len(name) > 200:
         raise ValidationError({"name": "Give a position name (at most 200 characters)."})
-    others = Position.objects.filter(entity=entity, name__iexact=name)
-    if exclude is not None:
-        others = others.exclude(pk=exclude.pk)
-    if others.exists():
-        raise ValidationError({"name": "This entity already has a position with this name."})
-    return name
+    return name  # no uniqueness rule (Phase 4 review; the specification gives none, as Q-P4-8)
 
 
 def create_position(actor, *, entity: TenantEntity, name: str, description: str = "") -> Position:
     """Define a position for an entity (design §5.1, Q-P4-6)."""
     require_permission(actor, "add_position", entity.folder)
-    name = _position_name(entity, name)
+    name = _position_name(name)
     with set_actor(_actor_or_none(actor)), transaction.atomic():
         return Position.objects.create(
             tenant_id=entity.tenant_id,
@@ -675,7 +670,7 @@ def update_position(actor, position: Position, *, name=_UNSET, description=_UNSE
         position = Position.objects.select_for_update().get(pk=position.pk)
         fields = []
         if name is not _UNSET:
-            position.name = _position_name(position.entity, name, exclude=position)
+            position.name = _position_name(name)
             fields.append("name")
         if description is not _UNSET:
             position.description = description or ""

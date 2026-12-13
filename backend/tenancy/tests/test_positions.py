@@ -79,7 +79,7 @@ def test_positions_are_defined_per_entity(w):
     assert created.status_code == 201, created.content
     pid = created.json()["id"]
     dup = client.post("/api/tenancy/positions/", {"entity": str(w["mof"].pk), "name": "risk manager"}, format="json")
-    assert dup.status_code == 400
+    assert dup.status_code == 201  # no name uniqueness rule (Phase 4 review; as Q-P4-8)
     other = client.post("/api/tenancy/positions/", {"entity": str(w["moh"].pk), "name": "Risk Manager"}, format="json")
     assert other.status_code == 201  # the same title in another entity
     assert client.patch(f"/api/tenancy/positions/{pid}/", {"name": "Chief Risk Officer"}, format="json").status_code == 200

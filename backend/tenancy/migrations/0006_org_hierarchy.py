@@ -188,10 +188,6 @@ class Migration(migrations.Migration):
             constraint=models.UniqueConstraint(fields=('id', 'entity'), name='tenancy_position_id_entity_unique'),
         ),
         migrations.AddConstraint(
-            model_name='position',
-            constraint=models.UniqueConstraint(django.db.models.functions.text.Lower('name'), models.F('entity'), name='tenancy_position_name_ci_unique_per_entity'),
-        ),
-        migrations.AddConstraint(
             model_name='positionassignment',
             constraint=models.UniqueConstraint(fields=('membership', 'position', 'unit'), name='tenancy_assignment_unique'),
         ),

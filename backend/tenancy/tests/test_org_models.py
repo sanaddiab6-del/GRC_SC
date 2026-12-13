@@ -63,7 +63,7 @@ def test_unit_parent_entity_tenant_and_folder_must_match(world):
 
 def test_position_entity_tenant_and_folder_must_match(world):
     position(world["mof"], "Chief Information Security Officer")
-    refused(lambda: position(world["mof"], "chief information security officer"))  # per entity (§5.1)
+    position(world["mof"], "chief information security officer")  # no name uniqueness rule (Phase 4 review)
     position(world["moh"], "Chief Information Security Officer")  # another entity: allowed
     refused(lambda: position(world["mof"], "Risk Manager", tenant=world["bank"]))
     refused(lambda: position(world["mof"], "Risk Manager", folder=world["moh"].folder))

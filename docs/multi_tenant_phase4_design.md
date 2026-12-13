@@ -111,7 +111,7 @@ A position is a title defined **for an entity** (Q-P4-6): name, optional descrip
 | Rule | How |
 |---|---|
 | Belongs to one entity / tenant | Composite FK `(entity_id, tenant_id)`; `folder` = entity folder (composite FK), for engine scoping only |
-| Name | Case-insensitive unique per entity |
+| Name | No uniqueness rule (Phase 4 review, §15: the specification does not require one, as Q-P4-8) |
 | Delete | Only when nobody holds it |
 
 ### 5.2 Assignment ("users must be assignable to positions within authorized units")
@@ -143,7 +143,7 @@ New tables in the `tenancy` app; **no ALTER on any existing non-tenancy table** 
 | Table | Columns (besides `id` UUID, `created_at`, `updated_at`) | Constraints |
 |---|---|---|
 | `tenancy_organizationalunit` | `tenant`, `entity`, `folder`, `parent` (null), `name` | composite FKs `(entity, tenant)`, `(entity, folder)` → entity; `(parent, entity)` → unit; unique `(id, entity)` |
-| `tenancy_position` | `tenant`, `entity`, `folder`, `name`, `description` (blank) | composite FKs `(entity, tenant)`, `(entity, folder)`; unique `(id, entity)`; unique `lower(name)` per entity |
+| `tenancy_position` | `tenant`, `entity`, `folder`, `name`, `description` (blank) | composite FKs `(entity, tenant)`, `(entity, folder)`; unique `(id, entity)` |
 | `tenancy_positionassignment` | `tenant`, `entity`, `folder`, `membership`, `position`, `unit` | composite FKs `(membership, tenant)`, `(position, entity)`, `(unit, entity)`, `(entity, tenant)`, `(entity, folder)`; unique `(membership, position, unit)` |
 | `tenancy_tenantentity` (Phase 2 table) | — | new unique `(id, folder)`, the target of the `(entity, folder)` composite FKs |
 
@@ -276,3 +276,11 @@ Defaults are proposals; **[ADDS]** marks a default that adds something the speci
 | Q-P4-1, Q-P4-9 | Proposed defaults (the alternatives would add something). |
 | Any other default marked [ADDS] | Strict alternative, unless it would break existing functionality (§1); then stop and ask. (No other question is marked [ADDS].) |
 | All other questions | Proposed defaults: Q-P4-2, Q-P4-3, Q-P4-5, Q-P4-6, Q-P4-7, Q-P4-10, Q-P4-11, Q-P4-13, Q-P4-14, Q-P4-15. |
+
+---
+
+## 15. Corrections after the Phase 4 review (2026-12-13)
+
+| Item | Decision |
+|---|---|
+| Position names | **No uniqueness rule.** The rule "case-insensitive unique per entity" (§5.1, §6) is removed: the specification does not require it, and it is the same kind of rule as Q-P4-8 (unit names), decided as the strict alternative. Removed from the model, from migration `0006` (not released: never applied outside test databases) and from the service; the tests now check that the same title may be defined twice in an entity. |

@@ -229,9 +229,6 @@ class Position(models.Model):
         ordering = ["created_at"]
         constraints = [
             models.UniqueConstraint(fields=["id", "entity"], name="tenancy_position_id_entity_unique"),
-            models.UniqueConstraint(
-                Lower("name"), "entity", name="tenancy_position_name_ci_unique_per_entity"
-            ),
         ]
 
     def __str__(self) -> str:
