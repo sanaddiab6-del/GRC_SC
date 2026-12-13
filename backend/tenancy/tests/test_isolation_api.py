@@ -28,7 +28,7 @@ from django.utils import timezone
 from core.utils import RoleCodename as RC
 from iam.models import Folder, RoleAssignment, User, UserGroup
 from tenancy import services
-from tenancy.boundary import is_platform_catalogue
+from tenancy.boundary import is_platform_catalogue, selected_tenant
 from tenancy.models import TenantEntity
 from tenancy.modules import MODULE_KEYS
 
@@ -226,10 +226,24 @@ def _world():
     for key in built:
         for label in labels:
             built[key].get(by_label[label])
+    # Phase 4 (P4-T11): the organization rows of both tenants, built by the services, join each
+    # tenant's records, with the entity they belong to (the entity routes gained writes in Phase 4)
+    org = {}
+    for key, tenant, user in (("ncsc", ncsc, ncsc_admin), ("bank", bank, bank_admin)):
+        entity = tenant.default_entity
+        with selected_tenant(tenant.pk):
+            unit = services.create_unit(user, entity=entity, name=f"{MARK[key]} unit")
+            position = services.create_position(user, entity=entity, name=f"{MARK[key]} position",
+                                                description=MARK[key])
+            assignment = services.create_assignment(user, membership=user.tenant_memberships.get(),
+                                                    position=position, unit=unit)
+        org[key] = {"tenancy.tenantentity": entity, "tenancy.organizationalunit": unit,
+                    "tenancy.position": position, "tenancy.positionassignment": assignment}
     side = {}
     for key, tenant, user, extra in (("ncsc", ncsc, ncsc_admin, [moh.folder]), ("bank", bank, bank_admin, [])):
         folders = [tenant.folder, *[e.folder for e in tenant.entities.all()], *extra]
         objects = {label: obj for label, obj in built[key].made.items()}
+        objects.update(org[key])
         ids = {str(f.pk) for f in folders} | {str(o.pk) for o in objects.values()} | {str(user.pk)}
         side[key] = dict(tenant=tenant, admin=user, folder=tenant.default_entity.folder, folders=folders,
                          objects=objects, ids=ids, mark=MARK[key], emails={user.email})

@@ -72,6 +72,15 @@ class _TenancyViewSet(BaseModelViewSet):
         return self.read_serializer
 
 
+class _ServiceWritesOnly:
+    """Phase 4 design §7: every write goes through a service. The generic `batch-action` of
+    BaseModelViewSet writes rows directly, so the views opened or added in Phase 4 do not offer it
+    (a plain method in place of the action: the router builds no route for it)."""
+
+    def batch_action(self, request):  # pragma: no cover - never routed
+        raise MethodNotAllowed("POST")
+
+
 class TenantViewSet(_TenancyViewSet):
     model = Tenant
     read_serializer = TenantReadSerializer
@@ -107,7 +116,7 @@ class TenantViewSet(_TenancyViewSet):
         return Response(TenantReadSerializer(tenant).data)
 
 
-class TenantEntityViewSet(_TenancyViewSet):
+class TenantEntityViewSet(_ServiceWritesOnly, _TenancyViewSet):
     """Entity management (Phase 4 design §3, §8): create, rename, status. No delete (Q-P4-15) and
     no tenant change (§4)."""
 
@@ -195,7 +204,7 @@ class TenantMembershipViewSet(_TenancyViewSet):
         return Response(TenantMembershipReadSerializer(membership).data)
 
 
-class OrganizationalUnitViewSet(_TenancyViewSet):
+class OrganizationalUnitViewSet(_ServiceWritesOnly, _TenancyViewSet):
     """Organizational units and sub-units of an entity (Phase 4 design §4, §8). The engine scopes
     reads through the unit's folder, which is its entity's folder."""
 
@@ -226,7 +235,7 @@ class OrganizationalUnitViewSet(_TenancyViewSet):
         return Response(status=http.HTTP_204_NO_CONTENT)
 
 
-class PositionViewSet(_TenancyViewSet):
+class PositionViewSet(_ServiceWritesOnly, _TenancyViewSet):
     """Positions of an entity (Phase 4 design §5.1, §8). A position grants nothing (§5.3)."""
 
     model = Position
@@ -257,7 +266,7 @@ class PositionViewSet(_TenancyViewSet):
         return Response(status=http.HTTP_204_NO_CONTENT)
 
 
-class PositionAssignmentViewSet(_TenancyViewSet):
+class PositionAssignmentViewSet(_ServiceWritesOnly, _TenancyViewSet):
     """Who holds which position in which unit (Phase 4 design §5.2, §8). Create and delete only."""
 
     model = PositionAssignment
