@@ -177,15 +177,21 @@ def _write_membership(
     modules = validate_modules(modules, allowed=tenant.modules)
     membership.all_entities = all_entities
     membership.modules = modules
-    membership.save()
-    membership.roles.set(roles)
-    MembershipEntityScope.objects.filter(membership=membership).exclude(
-        entity__in=entities
-    ).delete()
+    adding = membership._state.adding
+    if adding:
+        membership.save()
+    # New scope rows first, then the membership, then the removed rows: a tenant-wide membership
+    # narrowed to entities that hold its position assignments stays valid at every step (DB-8)
     for entity in entities:
         MembershipEntityScope.objects.get_or_create(
             membership=membership, entity=entity, tenant=tenant
         )
+    if not adding:
+        membership.save()
+    membership.roles.set(roles)
+    MembershipEntityScope.objects.filter(membership=membership).exclude(
+        entity__in=entities
+    ).delete()
     sync_membership(membership)
     return membership
 

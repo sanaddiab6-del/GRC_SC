@@ -13,6 +13,7 @@ exactly what was added.
   metadata; a table or column not (yet) in the database is skipped.
 - Every trigger returns at once while no tenant exists, so installations without tenants
   behave exactly as before.
+- Phase 4 (design §6): DB-6, DB-7, DB-8 and DB-3 for the organization tables, at the end.
 """
 
 from __future__ import annotations
@@ -274,21 +275,25 @@ def install_db1_db2(connection) -> None:
         cursor.execute(DB1_DB2_SQL)
 
 
-def install_db3(connection) -> int:
-    plan = db3_plan(connection)
+def install_db3(connection, tables=None) -> int:
+    """All DB-3 triggers, or (Phase 4 migration 0007) only those on the given tables."""
+    plan = [p for p in db3_plan(connection) if tables is None or p[1] in tables]
     with connection.cursor() as cursor:
         for _name_, _table, sql in plan:
             cursor.execute(sql)
     return len(plan)
 
 
-def drop_db3(connection) -> None:
-    """Drops every DB-3 trigger by name prefix (whatever model metadata says today)."""
+def drop_db3(connection, tables=None) -> None:
+    """Drops every DB-3 trigger by name prefix (whatever model metadata says today), or only those
+    on the given tables."""
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT tgname, tgrelid::regclass::text FROM pg_trigger WHERE tgname LIKE 'tnc\\_db3\\_%%'"
         )
         for name, table in cursor.fetchall():
+            if tables is not None and table not in tables:
+                continue
             cursor.execute(f'DROP TRIGGER IF EXISTS {name} ON {table}')
 
 
@@ -300,3 +305,144 @@ def drop_db1_db2(connection) -> None:
 def drop_functions(connection) -> None:
     with connection.cursor() as cursor:
         cursor.execute(DROP_FUNCTIONS_SQL)
+
+
+# ------------------------------------------------------------------ Phase 4 (design §6)
+# DB-6: the tenant of an entity, and the entity and tenant of a unit, position or assignment,
+#       never change.
+# DB-7: a unit's parent chain never contains the unit.
+# DB-8: an assignment's unit is inside the membership's entity scope; a scope row is not removed,
+#       and a tenant-wide membership is not narrowed, while an assignment depends on it.
+# DB-3 for the three new tables: installed by migration 0007 (0005 ran before they existed).
+
+ORG_TABLES = ("tenancy_organizationalunit", "tenancy_position", "tenancy_positionassignment")
+
+PHASE4_FUNCTIONS_SQL = f"""
+-- DB-6, entities
+CREATE OR REPLACE FUNCTION tenancy_entity_tenant_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+        RAISE EXCEPTION 'tenancy DB-6: an entity never changes tenant' USING ERRCODE = '{ERR}';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- DB-6, units, positions, assignments
+CREATE OR REPLACE FUNCTION tenancy_org_owner_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.entity_id IS DISTINCT FROM OLD.entity_id THEN
+        RAISE EXCEPTION 'tenancy DB-6: a row of % never changes entity or tenant', TG_TABLE_NAME
+            USING ERRCODE = '{ERR}';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- DB-7
+CREATE OR REPLACE FUNCTION tenancy_unit_cycle_check() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE current_id uuid; steps integer := 0;
+BEGIN
+    current_id := NEW.parent_id;
+    WHILE current_id IS NOT NULL LOOP
+        IF current_id = NEW.id OR steps > 100000 THEN
+            RAISE EXCEPTION 'tenancy DB-7: a unit cannot be placed under itself or one of its sub-units'
+                USING ERRCODE = '{ERR}';
+        END IF;
+        steps := steps + 1;
+        SELECT parent_id INTO current_id FROM tenancy_organizationalunit WHERE id = current_id;
+    END LOOP;
+    RETURN NEW;
+END $$;
+
+-- DB-8 (a): the assignment's entity (= its unit's entity, composite FK) is in the member's scope
+CREATE OR REPLACE FUNCTION tenancy_assignment_scope_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM tenancy_tenantmembership m WHERE m.id = NEW.membership_id AND (
+            m.all_entities OR EXISTS (SELECT 1 FROM tenancy_membershipentityscope s
+                                      WHERE s.membership_id = m.id AND s.entity_id = NEW.entity_id))
+    ) THEN
+        RAISE EXCEPTION 'tenancy DB-8: the unit is outside the member''s authorized entities'
+            USING ERRCODE = '{ERR}';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- DB-8 (b): a scope row is not removed (or changed) while an assignment depends on it
+CREATE OR REPLACE FUNCTION tenancy_scope_removal_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.membership_id IS NOT DISTINCT FROM OLD.membership_id
+       AND NEW.entity_id IS NOT DISTINCT FROM OLD.entity_id THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM tenancy_positionassignment a JOIN tenancy_tenantmembership m ON m.id = a.membership_id
+        WHERE a.membership_id = OLD.membership_id AND a.entity_id = OLD.entity_id AND NOT m.all_entities
+    ) THEN
+        RAISE EXCEPTION 'tenancy DB-8: an entity is not removed from a scope while position assignments depend on it'
+            USING ERRCODE = '{ERR}';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END $$;
+
+-- DB-8 (c): a tenant-wide membership is not narrowed while an assignment is outside the new scope
+CREATE OR REPLACE FUNCTION tenancy_membership_narrow_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.all_entities AND NOT NEW.all_entities AND EXISTS (
+        SELECT 1 FROM tenancy_positionassignment a WHERE a.membership_id = NEW.id AND NOT EXISTS (
+            SELECT 1 FROM tenancy_membershipentityscope s
+            WHERE s.membership_id = NEW.id AND s.entity_id = a.entity_id)
+    ) THEN
+        RAISE EXCEPTION 'tenancy DB-8: the scope cannot be narrowed while position assignments depend on it'
+            USING ERRCODE = '{ERR}';
+    END IF;
+    RETURN NEW;
+END $$;
+"""
+
+PHASE4_TRIGGERS_SQL = """
+CREATE TRIGGER tnc_db6_entity_tenant BEFORE UPDATE OF tenant_id
+    ON tenancy_tenantentity FOR EACH ROW EXECUTE FUNCTION tenancy_entity_tenant_fixed();
+CREATE TRIGGER tnc_db6_unit_owner BEFORE UPDATE OF tenant_id, entity_id
+    ON tenancy_organizationalunit FOR EACH ROW EXECUTE FUNCTION tenancy_org_owner_fixed();
+CREATE TRIGGER tnc_db6_position_owner BEFORE UPDATE OF tenant_id, entity_id
+    ON tenancy_position FOR EACH ROW EXECUTE FUNCTION tenancy_org_owner_fixed();
+CREATE TRIGGER tnc_db6_assignment_owner BEFORE UPDATE OF tenant_id, entity_id
+    ON tenancy_positionassignment FOR EACH ROW EXECUTE FUNCTION tenancy_org_owner_fixed();
+CREATE TRIGGER tnc_db7_unit_cycle BEFORE INSERT OR UPDATE OF parent_id
+    ON tenancy_organizationalunit FOR EACH ROW EXECUTE FUNCTION tenancy_unit_cycle_check();
+CREATE TRIGGER tnc_db8_assignment_scope BEFORE INSERT OR UPDATE
+    ON tenancy_positionassignment FOR EACH ROW EXECUTE FUNCTION tenancy_assignment_scope_check();
+CREATE TRIGGER tnc_db8_scope_removal BEFORE DELETE OR UPDATE
+    ON tenancy_membershipentityscope FOR EACH ROW EXECUTE FUNCTION tenancy_scope_removal_check();
+CREATE TRIGGER tnc_db8_membership_narrow BEFORE UPDATE OF all_entities
+    ON tenancy_tenantmembership FOR EACH ROW EXECUTE FUNCTION tenancy_membership_narrow_check();
+"""
+
+DROP_PHASE4_SQL = """
+DROP TRIGGER IF EXISTS tnc_db8_membership_narrow ON tenancy_tenantmembership;
+DROP TRIGGER IF EXISTS tnc_db8_scope_removal ON tenancy_membershipentityscope;
+DROP TRIGGER IF EXISTS tnc_db8_assignment_scope ON tenancy_positionassignment;
+DROP TRIGGER IF EXISTS tnc_db7_unit_cycle ON tenancy_organizationalunit;
+DROP TRIGGER IF EXISTS tnc_db6_assignment_owner ON tenancy_positionassignment;
+DROP TRIGGER IF EXISTS tnc_db6_position_owner ON tenancy_position;
+DROP TRIGGER IF EXISTS tnc_db6_unit_owner ON tenancy_organizationalunit;
+DROP TRIGGER IF EXISTS tnc_db6_entity_tenant ON tenancy_tenantentity;
+DROP FUNCTION IF EXISTS tenancy_membership_narrow_check();
+DROP FUNCTION IF EXISTS tenancy_scope_removal_check();
+DROP FUNCTION IF EXISTS tenancy_assignment_scope_check();
+DROP FUNCTION IF EXISTS tenancy_unit_cycle_check();
+DROP FUNCTION IF EXISTS tenancy_org_owner_fixed();
+DROP FUNCTION IF EXISTS tenancy_entity_tenant_fixed();
+"""
+
+
+def install_phase4(connection) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(PHASE4_FUNCTIONS_SQL)
+        cursor.execute(PHASE4_TRIGGERS_SQL)
+
+
+def drop_phase4(connection) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(DROP_PHASE4_SQL)
