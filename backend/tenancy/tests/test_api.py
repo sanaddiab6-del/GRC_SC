@@ -4,7 +4,7 @@ scoped reads (spec §6)."""
 from __future__ import annotations
 
 import pytest
-from django.urls import resolve, reverse
+from django.urls import NoReverseMatch, resolve, reverse
 from rest_framework.test import APIClient
 
 from core.utils import RoleCodename as RC
@@ -136,3 +136,27 @@ def test_tenant_patch_and_status_are_platform_only(world):
     assert admin.post(status_url, {"status": "archived"}, format="json").json()["status"] == "archived"
     assert admin.post(status_url, {"status": "nonsense"}, format="json").status_code == 400
     assert Tenant.objects.get(pk=w["ncsc"].pk).identifier == "ncsc"
+
+
+ROUTE_NAMES = ("tenancy-tenants", "tenancy-entities", "tenancy-memberships", "tenancy-units", "tenancy-positions",
+               "tenancy-position-assignments")
+
+
+def test_no_generic_batch_writes_on_any_tenancy_view(world):
+    """Phase 4 design §7 (Phase 4 review correction): every write goes through a service, so the
+    generic batch-action of BaseModelViewSet is routed on no tenancy view, Phase 2 views included."""
+    for name in ROUTE_NAMES:
+        with pytest.raises(NoReverseMatch):
+            reverse(f"{name}-batch-action")
+    client = _client(world["admin"])
+    membership = TenantMembership.objects.get(user=world["ncsc_admin"])
+    deleted = client.post("/api/tenancy/memberships/batch-action/",
+                          {"action": "delete", "ids": [str(membership.pk)]}, format="json")
+    assert deleted.status_code in (404, 405)
+    assert TenantMembership.objects.filter(pk=membership.pk).exists()
+    renamed = client.post("/api/tenancy/tenants/batch-action/",
+                          {"action": "change_field", "ids": [str(world["ncsc"].pk)], "field": "name",
+                           "value": "Renamed"}, format="json")
+    assert renamed.status_code in (404, 405)
+    world["ncsc"].refresh_from_db()
+    assert world["ncsc"].name == "NCSC"
