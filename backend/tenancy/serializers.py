@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from iam.models import Role, User
 
-from .models import Tenant, TenantEntity, TenantMembership
+from .models import OrganizationalUnit, Tenant, TenantEntity, TenantMembership
 
 
 class TenantReadSerializer(serializers.ModelSerializer):
@@ -123,6 +123,36 @@ class EntityRenameInputSerializer(serializers.Serializer):
     def validate(self, attrs):
         unknown = set(self.initial_data) - {"name"}
         if unknown:  # the tenant of an entity never changes (§4); status has its own action
+            raise serializers.ValidationError(
+                {f: "This field cannot be changed here." for f in sorted(unknown)}
+            )
+        return attrs
+
+
+class OrganizationalUnitReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OrganizationalUnit
+        fields = ["id", "tenant", "entity", "parent", "name", "created_at", "updated_at"]
+        read_only_fields = fields
+
+
+class UnitCreateInputSerializer(serializers.Serializer):
+    entity = serializers.PrimaryKeyRelatedField(queryset=TenantEntity.objects.all())
+    name = serializers.CharField()
+    parent = serializers.PrimaryKeyRelatedField(
+        queryset=OrganizationalUnit.objects.all(), required=False, allow_null=True
+    )
+
+
+class UnitUpdateInputSerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    parent = serializers.PrimaryKeyRelatedField(
+        queryset=OrganizationalUnit.objects.all(), required=False, allow_null=True
+    )
+
+    def validate(self, attrs):
+        unknown = set(self.initial_data) - {"name", "parent"}
+        if unknown:  # a unit never changes entity or tenant (design §4)
             raise serializers.ValidationError(
                 {f: "This field cannot be changed here." for f in sorted(unknown)}
             )

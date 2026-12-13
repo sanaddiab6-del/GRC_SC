@@ -20,18 +20,21 @@ from rest_framework.response import Response
 from core.views import BaseModelViewSet
 
 from . import services
-from .models import Tenant, TenantEntity, TenantMembership
+from .models import OrganizationalUnit, Tenant, TenantEntity, TenantMembership
 from .serializers import (
     EntityCreateInputSerializer,
     EntityRenameInputSerializer,
     MembershipCreateInputSerializer,
     MembershipUpdateInputSerializer,
+    OrganizationalUnitReadSerializer,
     ProvisionInputSerializer,
     StatusInputSerializer,
     TenantEntityReadSerializer,
     TenantMembershipReadSerializer,
     TenantReadSerializer,
     TenantUpdateInputSerializer,
+    UnitCreateInputSerializer,
+    UnitUpdateInputSerializer,
 )
 
 
@@ -178,3 +181,34 @@ class TenantMembershipViewSet(_TenancyViewSet):
         data = _parse(StatusInputSerializer, request)
         membership = _call(services.set_membership_status, request.user, membership, data["status"])
         return Response(TenantMembershipReadSerializer(membership).data)
+
+
+class OrganizationalUnitViewSet(_TenancyViewSet):
+    """Organizational units and sub-units of an entity (Phase 4 design §4, §8). The engine scopes
+    reads through the unit's folder, which is its entity's folder."""
+
+    model = OrganizationalUnit
+    read_serializer = OrganizationalUnitReadSerializer
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    filterset_fields = ["entity", "parent"]
+
+    def create(self, request, *args, **kwargs):
+        data = _parse(UnitCreateInputSerializer, request)
+        unit = _call(services.create_unit, request.user, **data)
+        return Response(OrganizationalUnitReadSerializer(unit).data, status=http.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        unit = self.get_object()
+        data = _parse(UnitUpdateInputSerializer, request)
+        unit = _call(services.update_unit, request.user, unit, **data)
+        return Response(OrganizationalUnitReadSerializer(unit).data)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return self.partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        unit = self.get_object()
+        _call(services.delete_unit, request.user, unit)
+        return Response(status=http.HTTP_204_NO_CONTENT)

@@ -25,6 +25,7 @@ from iam.snapshot_cache import CacheRegistry
 from .models import (
     MembershipEntityScope,
     MembershipRoleAssignment,
+    OrganizationalUnit,
     Tenant,
     TenantEntity,
     TenantMembership,
@@ -545,3 +546,78 @@ def set_entity_status(actor, entity: TenantEntity, status: str) -> TenantEntity:
     except Exception:
         clear_local_rbac_caches()
         raise
+
+
+# ------------------------------------------------------- organizational units (Phase 4 §4)
+
+_UNSET = object()
+
+
+def _unit_name(name) -> str:
+    name = (name or "").strip()
+    if not name or len(name) > 200:
+        raise ValidationError({"name": "Give a unit name (at most 200 characters)."})
+    return name  # no uniqueness rule (Q-P4-8)
+
+
+def _check_parent(entity: TenantEntity, parent, unit=None) -> None:
+    """The parent is a unit of the same entity (§2), and never the unit itself or one of its
+    sub-units (no cycles; trigger DB-7 repeats the check in the database)."""
+    if parent is None:
+        return
+    if parent.entity_id != entity.pk:
+        raise ValidationError({"parent": "The parent unit must belong to the same entity."})
+    if unit is None:
+        return
+    seen, node_id = set(), parent.pk
+    while node_id is not None and node_id not in seen:
+        if node_id == unit.pk:
+            raise ValidationError({"parent": "A unit cannot be placed under itself or one of its sub-units."})
+        seen.add(node_id)
+        node_id = OrganizationalUnit.objects.filter(pk=node_id).values_list("parent_id", flat=True).first()
+
+
+def create_unit(actor, *, entity: TenantEntity, name: str, parent=None) -> OrganizationalUnit:
+    """Create a unit or sub-unit of an entity (§2). No folder and no RoleAssignment is created:
+    the unit's folder is its entity's folder, used only for engine scoping (design §4)."""
+    require_permission(actor, "add_organizationalunit", entity.folder)
+    name = _unit_name(name)
+    _check_parent(entity, parent)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        return OrganizationalUnit.objects.create(
+            tenant_id=entity.tenant_id,
+            entity=entity,
+            folder_id=entity.folder_id,
+            parent=parent,
+            name=name,
+        )
+
+
+def update_unit(actor, unit: OrganizationalUnit, *, name=_UNSET, parent=_UNSET) -> OrganizationalUnit:
+    """Rename a unit, or move it within the same entity (Q-P4-7). The entity never changes."""
+    require_permission(actor, "change_organizationalunit", unit.folder)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        unit = OrganizationalUnit.objects.select_for_update().get(pk=unit.pk)
+        fields = []
+        if name is not _UNSET:
+            unit.name = _unit_name(name)
+            fields.append("name")
+        if parent is not _UNSET:
+            _check_parent(unit.entity, parent, unit)
+            unit.parent = parent
+            fields.append("parent")
+        if fields:
+            unit.save(update_fields=fields + ["updated_at"])
+        return unit
+
+
+def delete_unit(actor, unit: OrganizationalUnit) -> None:
+    """Delete a unit that has no sub-units and no assignments (Q-P4-7)."""
+    require_permission(actor, "delete_organizationalunit", unit.folder)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        unit = OrganizationalUnit.objects.select_for_update().get(pk=unit.pk)
+        if unit.children.exists():
+            raise ValidationError({"detail": "Remove or move the sub-units of this unit first."})
+        if unit.assignments.exists():
+            raise ValidationError({"detail": "Remove the position assignments in this unit first."})
+        unit.delete()

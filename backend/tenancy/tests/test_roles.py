@@ -18,6 +18,8 @@ MEMBERSHIP_PERMS = {
     "change_tenantmembership",
     "delete_tenantmembership",
 }
+# Phase 4 design §7 (Q-P4-9): organizational structure for Entity and Tenant Administrators
+ORG_PERMS = {f"{a}_organizationalunit" for a in ("add", "view", "change", "delete")}
 
 
 def _codenames(role_name: str) -> set[str]:
@@ -40,9 +42,9 @@ def test_role_permissions_are_based_on_domain_manager():
     assert dma == _codenames(RoleCodename.DOMAIN_MANAGER.value) and dma  # unchanged, not empty
     assert dma <= tad and dma <= ead
     # Phase 4 design §7 (Q-P4-2): entity creation and changes go to the Tenant Administrator
-    assert tad - dma == MEMBERSHIP_PERMS | {"view_tenant", "view_tenantentity", "add_tenantentity",
-                                            "change_tenantentity"}
-    assert ead - dma == {"view_tenant", "view_tenantentity"}
+    assert tad - dma == MEMBERSHIP_PERMS | ORG_PERMS | {
+        "view_tenant", "view_tenantentity", "add_tenantentity", "change_tenantentity"}
+    assert ead - dma == ORG_PERMS | {"view_tenant", "view_tenantentity"}
     assert set(DOMAIN_MANAGER_PERMISSIONS_LIST) >= dma
 
 

@@ -1197,6 +1197,11 @@ AUDITEE_PERMISSIONS_LIST = [
 ENTITY_ADMINISTRATOR_PERMISSIONS_LIST = DOMAIN_MANAGER_PERMISSIONS_LIST + [
     "view_tenant",
     "view_tenantentity",
+    # Phase 4 organizational structure (design §7, Q-P4-9): Entity and Tenant Administrators only
+    "add_organizationalunit",
+    "view_organizationalunit",
+    "change_organizationalunit",
+    "delete_organizationalunit",
 ]
 
 TENANT_ADMINISTRATOR_PERMISSIONS_LIST = ENTITY_ADMINISTRATOR_PERMISSIONS_LIST + [
