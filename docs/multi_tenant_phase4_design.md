@@ -5,7 +5,7 @@
 | Specification | "Multi-Tenant Architecture Transformation Requirements" v1.0 (7 Dec 2026): §17 phase 4 ("Organizational hierarchy: entities, units, sub-units, positions and assignments"), §2 (entity level, organizational unit level, positions and user assignments), §4 (entity management), §13 (acceptance scenario); also §14 (tests), §15 (reuse), §18 (Silver Wolf mapping: units, positions, user positions) |
 | Branch | `feature/multi-tenant` (local, not pushed) |
 | Base | Phase 3 accepted on 2026-12-13 (`d9fa71a`; sweep errors recorded in `docs/multi_tenant_phase3_sweep_server_errors.md`) |
-| Status | **Design only. No code until approved.** |
+| Status | **Approved on 2026-12-13** with the answers in §14; implementation follows §13. |
 | Rules | Test DB only; no push, no deploy; no change to live data, containers or volumes. Phase 3 isolation must stay intact. Nothing that is not in the specification; where it is silent, an open question (§12), and any default that adds something is marked **[ADDS]**. |
 
 ---
@@ -79,7 +79,7 @@ The specification gives the three states but not their effect (Q-P4-1). Proposed
 - **E2** `suspended` or `archived`: the entity's folder and everything under it are out of reach for every assignment, tenant-wide ones included. The data stays; nothing is deleted. This is the engine's rule B2 (Phase 3 §3) extended from tenants to entities, through the same `tenancy` snapshot cache (entity folder → status; every status change bumps the cache version, so all processes see it at once).
 - **E3** The `TenantEntity` row itself stays reachable through B7 for the administrators who manage it, so it can be reactivated.
 - **E4** Reactivation restores access; nothing has to be regenerated.
-- **E5** The tenant's default entity cannot be suspended or archived (Q-P4-4, a restriction the specification does not state).
+- **E5** (Q-P4-4, decided: strict) No special rule for the default entity: like any entity it may be suspended or archived (§4).
 
 ### 3.4 Entity-specific responsibilities (Phase 1 Q10)
 
@@ -97,7 +97,7 @@ The specification gives the three states but not their effect (Q-P4-1). Proposed
 | No cycles | Service check, and trigger DB-7 (walks the parent chain on insert or update) |
 | Never a separate entity or tenant | No folder is created for a unit; the unit's `folder` column is its **entity's** folder (composite FK `(entity_id, folder_id)` → entity), used only so the existing engine scopes who may see or edit the unit. A unit cannot be chosen as a record's folder, a membership's scope or a RoleAssignment perimeter, because none of those accept a unit |
 | Moves | Within the same entity only (Q-P4-7); a change of `entity` is refused (DB-6 covers units too) |
-| Name | Case-insensitive unique among the children of one parent (Q-P4-8) |
+| Name | No uniqueness rule (Q-P4-8, decided: strict; the specification does not require one) |
 | Other operations | Rename; delete only when it has no sub-units and no assignments (Q-P4-7). No status (the specification gives none) |
 
 ---
@@ -142,7 +142,7 @@ New tables in the `tenancy` app; **no ALTER on any existing non-tenancy table** 
 
 | Table | Columns (besides `id` UUID, `created_at`, `updated_at`) | Constraints |
 |---|---|---|
-| `tenancy_organizationalunit` | `tenant`, `entity`, `folder`, `parent` (null), `name` | composite FKs `(entity, tenant)`, `(entity, folder)` → entity; `(parent, entity)` → unit; unique `(id, entity)`; unique `lower(name)` per `(entity, parent)` |
+| `tenancy_organizationalunit` | `tenant`, `entity`, `folder`, `parent` (null), `name` | composite FKs `(entity, tenant)`, `(entity, folder)` → entity; `(parent, entity)` → unit; unique `(id, entity)` |
 | `tenancy_position` | `tenant`, `entity`, `folder`, `name`, `description` (blank) | composite FKs `(entity, tenant)`, `(entity, folder)`; unique `(id, entity)`; unique `lower(name)` per entity |
 | `tenancy_positionassignment` | `tenant`, `entity`, `folder`, `membership`, `position`, `unit` | composite FKs `(membership, tenant)`, `(position, entity)`, `(unit, entity)`, `(entity, tenant)`, `(entity, folder)`; unique `(membership, position, unit)` |
 | `tenancy_tenantentity` (Phase 2 table) | — | new unique `(id, folder)`, the target of the `(entity, folder)` composite FKs |
@@ -203,7 +203,7 @@ Note: the cover page lists Human Resources under the Ministry of Finance, while 
 |---|---|---|
 | P4-T1 Entity creation | §14 "Entity creation"; §4 | Tenant Administrator creates Ministry of Health: folder under the NCSC folder, `TenantEntity`, audit entry with the tenant id. A failure at any step leaves nothing (atomic). Duplicate name refused. Entity Administrator, Banking Group admin and a Reader are refused |
 | P4-T2 Rename | §4 | Entity and folder renamed together; another tenant's entity: 404 |
-| P4-T3 Status | §4; E1–E5 | Suspending Ministry of Health removes access to its records for the MoH user **and** the tenant-wide admin (engine, API list, detail, search, counters), with MoF unaffected; reactivation restores access; archive behaves like suspend; the default entity is refused; caches see the change in a second process |
+| P4-T3 Status | §4; E1–E5 | Suspending Ministry of Health removes access to its records for the MoH user **and** the tenant-wide admin (engine, API list, detail, search, counters), with MoF unaffected; reactivation restores access; archive behaves like suspend; the default entity can be suspended and archived like any other (E5); caches see the change in a second process |
 | P4-T4 One tenant, no transfer | §4 | No API accepts a tenant change; a raw SQL `UPDATE tenant_id` is refused (DB-6); DB-1/DB-2 still hold |
 | P4-T5 Assign authorized users | §4 | Adding MoH to a member's scope gives access to MoH only; a Banking Group user cannot be scoped to an NCSC entity (API and composite FK) |
 | P4-T6 Units, sub-units | §14 "Organizational hierarchy management"; §2 | Three levels created; parent in another entity refused (API and raw SQL); cycle refused (service and DB-7); move within an entity works, across entities refused; delete with children or assignments refused |
@@ -263,3 +263,16 @@ Defaults are proposals; **[ADDS]** marks a default that adds something the speci
 4. Positions and assignments: services and API (P4-T8, P4-T9).
 5. Migration 0007 (DB-6, DB-7, DB-8, DB-3 for the new tables); raw-SQL tests; restored-dump run (P4-T12).
 6. §13 fixture and scenario (P4-T10); sweep extension (P4-T11); full suite (P4-T13); STOP and report.
+
+---
+
+## 14. Decisions recorded on 2026-12-13 (design approval)
+
+| Question | Decision |
+|---|---|
+| Q-P4-4 | **Strict alternative.** No special rule for the default entity; §4 allows suspending or archiving any entity (E5 rewritten). |
+| Q-P4-8 | **Strict alternative.** No uniqueness rule for unit names (§4 and §6 updated). |
+| Q-P4-12 | As proposed: the §2 positions are examples ("such as") and are not created automatically; the §13 test data creates them. |
+| Q-P4-1, Q-P4-9 | Proposed defaults (the alternatives would add something). |
+| Any other default marked [ADDS] | Strict alternative, unless it would break existing functionality (§1); then stop and ask. (No other question is marked [ADDS].) |
+| All other questions | Proposed defaults: Q-P4-2, Q-P4-3, Q-P4-5, Q-P4-6, Q-P4-7, Q-P4-10, Q-P4-11, Q-P4-13, Q-P4-14, Q-P4-15. |
