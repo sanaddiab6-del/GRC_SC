@@ -490,6 +490,40 @@ def user_in_boundary(caller, user_id) -> bool:
     return uid not in _tenant_only_user_ids(state)
 
 
+# --- dashboards and reports (design §6 "Dashboards and reports", P3-T9) -----------------------
+
+
+def dashboard_folder_param(request, name: str = "folder"):
+    """The `folder` filter of a dashboard or report endpoint, held to rule B3: a tenant folder is
+    in scope only while its tenant is selected and the caller can view it; with a tenant
+    selected, a legacy domain is out of scope. The root (shared catalogue, B5) stays in scope.
+    Out of scope => 404 (the answer does not reveal whether the folder exists). With no tenant
+    selected and a legacy or unknown value: unchanged (D4), the value is returned as given."""
+    from django.http import Http404
+
+    from core.context import selected_tenant_var
+    from iam.models import Folder, RoleAssignment
+
+    value = request.query_params.get(name)
+    if not value:
+        return value
+    selected = selected_tenant_var.get()
+    try:
+        folder_id = uuid.UUID(str(value))
+    except ValueError:
+        if selected is None:
+            return value
+        raise Http404
+    if folder_id == Folder.get_root_folder_id():
+        return value
+    tenant = tenant_of(folder_id)
+    if tenant is None and selected is None:
+        return value
+    if tenant != selected or not RoleAssignment.is_object_readable(request.user, Folder, folder_id):
+        raise Http404
+    return value
+
+
 def viewable_ids(user, model):
     """Ids of the `model` records the engine lets `user` view (B1-B4 included): for answers
     computed over records outside a viewset's queryset (F15, F16, F17; Q-P3-19)."""

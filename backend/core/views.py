@@ -90,7 +90,7 @@ from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from iam.models import Folder, RoleAssignment, User, UserGroup
 from core.context import selected_tenant_var
-from tenancy.boundary import viewable_ids  # Q-P3-19 (F15, F17)
+from tenancy.boundary import dashboard_folder_param, viewable_ids  # design §6; Q-P3-19
 from rest_framework import filters, generics, permissions, status, viewsets
 from django.utils.translation import gettext_lazy as _, get_language
 from rest_framework.decorators import (
@@ -1665,7 +1665,7 @@ class ThreatViewSet(BaseModelViewSet):
 
     @action(detail=False, name="Get threats count")
     def threats_count(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         return Response({"results": threats_count_per_name(request.user, folder_id)})
 
     @action(detail=False, methods=["get"])
@@ -3038,7 +3038,7 @@ class VulnerabilityViewSet(BaseModelViewSet):
         Returns vulnerability data structured for Sankey diagram:
         Folders -> Severity -> Status (as links)
         """
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
 
         # Get viewable vulnerabilities
         scoped_folder = (
@@ -3101,7 +3101,7 @@ class VulnerabilityViewSet(BaseModelViewSet):
         Returns vulnerability data structured for treemap visualization:
         Folders -> Severity -> Status
         """
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
 
         # Get viewable vulnerabilities
         scoped_folder = (
@@ -4949,7 +4949,7 @@ class AppliedControlViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, methods=["get"])
     def get_controls_info(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         scoped_folder = (
             Folder.objects.get(id=folder_id) if folder_id else Folder.get_root_folder()
         )
@@ -6152,7 +6152,7 @@ class RiskScenarioViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get qualifications count")
     def qualifications_count(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         return Response(
             {"results": qualifications_count_per_name(request.user, folder_id)}
         )
@@ -6209,7 +6209,7 @@ class RiskScenarioViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get risk count per level")
     def count_per_level(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         return Response(
             {
                 "results": risks_count_per_level(
@@ -8695,7 +8695,7 @@ def get_metrics_view(request):
     """
     API endpoint that returns the counters
     """
-    folder_id = request.query_params.get("folder", None)
+    folder_id = dashboard_folder_param(request)
     return Response({"results": get_metrics(request.user, folder_id)})
 
 
@@ -8706,7 +8706,7 @@ def get_audits_metrics_view(request):
     API endpoint that returns the expensive audit metrics (progress avg + audits stats).
     Split from get_metrics to allow independent streaming.
     """
-    folder_id = request.query_params.get("folder", None)
+    folder_id = dashboard_folder_param(request)
     return Response({"results": get_audits_metrics(request.user, folder_id)})
 
 
@@ -12011,7 +12011,7 @@ class ComplianceAssessmentViewSet(BaseModelViewSet):
         """
         Returns compliance analytics data grouped by framework and domain
         """
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         analytics_data = get_compliance_analytics(request.user, folder_id)
         return Response(analytics_data, status=status.HTTP_200_OK)
 
@@ -12889,7 +12889,7 @@ class SecurityExceptionViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get security exception Sankey data")
     def sankey_data(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, SecurityException
         )
@@ -13361,7 +13361,7 @@ class FindingsAssessmentViewSet(BaseModelViewSet):
         Returns FindingsAssessment data structured for sunburst visualization:
         Categories (pentest, audit, self-identified) -> Status
         """
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
 
         # Get viewable findings assessments
         scoped_folder = (
@@ -13474,7 +13474,7 @@ class FindingViewSet(BaseModelViewSet):
         Returns findings data structured for Sankey diagram:
         Category -> Severity -> Status
         """
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Finding
         )
@@ -13853,7 +13853,7 @@ class IncidentViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get incident detection breakdown")
     def detection_breakdown(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Incident
         )
@@ -13882,7 +13882,7 @@ class IncidentViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get monthly incident metrics")
     def monthly_metrics(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Incident
         )
@@ -13947,7 +13947,7 @@ class IncidentViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get incident summary statistics")
     def summary_stats(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Incident
         )
@@ -13989,7 +13989,7 @@ class IncidentViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get incident severity breakdown")
     def severity_breakdown(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Incident
         )
@@ -14026,7 +14026,7 @@ class IncidentViewSet(ExportMixin, BaseModelViewSet):
 
     @action(detail=False, name="Get incident qualifications breakdown")
     def qualifications_breakdown(self, request):
-        folder_id = request.query_params.get("folder", None)
+        folder_id = dashboard_folder_param(request)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             Folder.get_root_folder(), request.user, Incident
         )
@@ -14897,7 +14897,7 @@ class TaskTemplateViewSet(ExportMixin, BaseModelViewSet):
             year_end = date(end_year, end_month + 1, 1) - timedelta(days=1)
 
         # Get folder filter from query params
-        folder_id = request.query_params.get("folder")
+        folder_id = dashboard_folder_param(request)
 
         # Get all viewable recurrent task templates
         queryset = self.get_queryset().filter(
