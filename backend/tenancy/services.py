@@ -26,6 +26,8 @@ from .models import (
     MembershipEntityScope,
     MembershipRoleAssignment,
     OrganizationalUnit,
+    Position,
+    PositionAssignment,
     Tenant,
     TenantEntity,
     TenantMembership,
@@ -167,6 +169,11 @@ def _write_membership(
     tenant = membership.tenant
     roles = _validate_roles(roles)
     entities = _validate_scope(tenant, all_entities, entities)
+    if not membership._state.adding and not all_entities:  # Q-P4-10 (Phase 4 design §5.2)
+        kept = {e.pk for e in entities}
+        if membership.position_assignments.exclude(entity_id__in=kept).exists():
+            raise ValidationError({"entities": "Remove this member's position assignments in the "
+                                               "entities taken out of the scope first."})
     modules = validate_modules(modules, allowed=tenant.modules)
     membership.all_entities = all_entities
     membership.modules = modules
@@ -252,6 +259,8 @@ def delete_membership(actor, membership: TenantMembership) -> None:
     require_permission(actor, "delete_tenantmembership", membership.tenant.folder)
     try:
         with set_actor(_actor_or_none(actor)), transaction.atomic():
+            if membership.position_assignments.exists():  # Q-P4-10 (Phase 4 design §5.2)
+                raise ValidationError({"detail": "Remove this member's position assignments first."})
             _remove_generated_assignments(membership)
             membership.delete()
     except Exception:
@@ -621,3 +630,97 @@ def delete_unit(actor, unit: OrganizationalUnit) -> None:
         if unit.assignments.exists():
             raise ValidationError({"detail": "Remove the position assignments in this unit first."})
         unit.delete()
+
+
+# ------------------------------------------------------- positions and assignments (Phase 4 §5)
+# A position grants nothing (§2; design §5.3 N1-N3): no RoleAssignment, group, Team or Actor is
+# created here, and nothing outside this organization code reads positions or assignments.
+
+
+def _position_name(entity: TenantEntity, name, exclude=None) -> str:
+    name = (name or "").strip()
+    if not name or len(name) > 200:
+        raise ValidationError({"name": "Give a position name (at most 200 characters)."})
+    others = Position.objects.filter(entity=entity, name__iexact=name)
+    if exclude is not None:
+        others = others.exclude(pk=exclude.pk)
+    if others.exists():
+        raise ValidationError({"name": "This entity already has a position with this name."})
+    return name
+
+
+def create_position(actor, *, entity: TenantEntity, name: str, description: str = "") -> Position:
+    """Define a position for an entity (design §5.1, Q-P4-6)."""
+    require_permission(actor, "add_position", entity.folder)
+    name = _position_name(entity, name)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        return Position.objects.create(
+            tenant_id=entity.tenant_id,
+            entity=entity,
+            folder_id=entity.folder_id,
+            name=name,
+            description=description or "",
+        )
+
+
+def update_position(actor, position: Position, *, name=_UNSET, description=_UNSET) -> Position:
+    require_permission(actor, "change_position", position.folder)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        position = Position.objects.select_for_update().get(pk=position.pk)
+        fields = []
+        if name is not _UNSET:
+            position.name = _position_name(position.entity, name, exclude=position)
+            fields.append("name")
+        if description is not _UNSET:
+            position.description = description or ""
+            fields.append("description")
+        if fields:
+            position.save(update_fields=fields + ["updated_at"])
+        return position
+
+
+def delete_position(actor, position: Position) -> None:
+    """Delete a position that nobody holds (design §5.1)."""
+    require_permission(actor, "delete_position", position.folder)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        position = Position.objects.select_for_update().get(pk=position.pk)
+        if position.assignments.exists():
+            raise ValidationError({"detail": "Remove the assignments of this position first."})
+        position.delete()
+
+
+def _in_scope(membership: TenantMembership, entity_id) -> bool:
+    return membership.all_entities or MembershipEntityScope.objects.filter(
+        membership=membership, entity_id=entity_id
+    ).exists()
+
+
+def create_assignment(
+    actor, *, membership: TenantMembership, position: Position, unit: OrganizationalUnit
+) -> PositionAssignment:
+    """Assign a member to a position within an authorized unit (§2): the unit's entity is in the
+    member's entity scope (trigger DB-8 repeats the check in the database)."""
+    require_permission(actor, "add_positionassignment", unit.folder)
+    if position.entity_id != unit.entity_id:
+        raise ValidationError({"position": "The position and the unit must belong to the same entity."})
+    if membership.tenant_id != unit.tenant_id:
+        raise ValidationError({"membership": "This user is not a member of the unit's tenant."})
+    if not _in_scope(membership, unit.entity_id):
+        raise ValidationError({"unit": "This unit is outside the member's authorized entities."})
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        if PositionAssignment.objects.filter(membership=membership, position=position, unit=unit).exists():
+            raise ValidationError({"detail": "This member already holds this position in this unit."})
+        return PositionAssignment.objects.create(
+            tenant_id=unit.tenant_id,
+            entity_id=unit.entity_id,
+            folder_id=unit.folder_id,
+            membership=membership,
+            position=position,
+            unit=unit,
+        )
+
+
+def delete_assignment(actor, assignment: PositionAssignment) -> None:
+    require_permission(actor, "delete_positionassignment", assignment.folder)
+    with set_actor(_actor_or_none(actor)), transaction.atomic():
+        assignment.delete()

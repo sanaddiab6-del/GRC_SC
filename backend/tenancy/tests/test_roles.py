@@ -19,7 +19,8 @@ MEMBERSHIP_PERMS = {
     "delete_tenantmembership",
 }
 # Phase 4 design §7 (Q-P4-9): organizational structure for Entity and Tenant Administrators
-ORG_PERMS = {f"{a}_organizationalunit" for a in ("add", "view", "change", "delete")}
+ORG_PERMS = {f"{a}_{m}" for a in ("add", "view", "change", "delete")
+             for m in ("organizationalunit", "position", "positionassignment")}
 
 
 def _codenames(role_name: str) -> set[str]:

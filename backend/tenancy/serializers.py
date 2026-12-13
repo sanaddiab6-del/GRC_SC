@@ -7,7 +7,14 @@ from rest_framework import serializers
 
 from iam.models import Role, User
 
-from .models import OrganizationalUnit, Tenant, TenantEntity, TenantMembership
+from .models import (
+    OrganizationalUnit,
+    Position,
+    PositionAssignment,
+    Tenant,
+    TenantEntity,
+    TenantMembership,
+)
 
 
 class TenantReadSerializer(serializers.ModelSerializer):
@@ -157,3 +164,42 @@ class UnitUpdateInputSerializer(serializers.Serializer):
                 {f: "This field cannot be changed here." for f in sorted(unknown)}
             )
         return attrs
+
+
+class PositionReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Position
+        fields = ["id", "tenant", "entity", "name", "description", "created_at", "updated_at"]
+        read_only_fields = fields
+
+
+class PositionCreateInputSerializer(serializers.Serializer):
+    entity = serializers.PrimaryKeyRelatedField(queryset=TenantEntity.objects.all())
+    name = serializers.CharField()
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PositionUpdateInputSerializer(serializers.Serializer):
+    name = serializers.CharField(required=False)
+    description = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        unknown = set(self.initial_data) - {"name", "description"}
+        if unknown:  # a position never changes entity or tenant (design §5.1)
+            raise serializers.ValidationError(
+                {f: "This field cannot be changed here." for f in sorted(unknown)}
+            )
+        return attrs
+
+
+class PositionAssignmentReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PositionAssignment
+        fields = ["id", "tenant", "entity", "membership", "position", "unit", "created_at", "updated_at"]
+        read_only_fields = fields
+
+
+class AssignmentCreateInputSerializer(serializers.Serializer):
+    membership = serializers.PrimaryKeyRelatedField(queryset=TenantMembership.objects.all())
+    position = serializers.PrimaryKeyRelatedField(queryset=Position.objects.all())
+    unit = serializers.PrimaryKeyRelatedField(queryset=OrganizationalUnit.objects.all())

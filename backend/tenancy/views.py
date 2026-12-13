@@ -20,13 +20,25 @@ from rest_framework.response import Response
 from core.views import BaseModelViewSet
 
 from . import services
-from .models import OrganizationalUnit, Tenant, TenantEntity, TenantMembership
+from .models import (
+    OrganizationalUnit,
+    Position,
+    PositionAssignment,
+    Tenant,
+    TenantEntity,
+    TenantMembership,
+)
 from .serializers import (
+    AssignmentCreateInputSerializer,
     EntityCreateInputSerializer,
     EntityRenameInputSerializer,
     MembershipCreateInputSerializer,
     MembershipUpdateInputSerializer,
     OrganizationalUnitReadSerializer,
+    PositionAssignmentReadSerializer,
+    PositionCreateInputSerializer,
+    PositionReadSerializer,
+    PositionUpdateInputSerializer,
     ProvisionInputSerializer,
     StatusInputSerializer,
     TenantEntityReadSerializer,
@@ -211,4 +223,55 @@ class OrganizationalUnitViewSet(_TenancyViewSet):
     def destroy(self, request, *args, **kwargs):
         unit = self.get_object()
         _call(services.delete_unit, request.user, unit)
+        return Response(status=http.HTTP_204_NO_CONTENT)
+
+
+class PositionViewSet(_TenancyViewSet):
+    """Positions of an entity (Phase 4 design §5.1, §8). A position grants nothing (§5.3)."""
+
+    model = Position
+    read_serializer = PositionReadSerializer
+    search_fields = ["name", "description"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    filterset_fields = ["entity"]
+
+    def create(self, request, *args, **kwargs):
+        data = _parse(PositionCreateInputSerializer, request)
+        position = _call(services.create_position, request.user, **data)
+        return Response(PositionReadSerializer(position).data, status=http.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        position = self.get_object()
+        data = _parse(PositionUpdateInputSerializer, request)
+        position = _call(services.update_position, request.user, position, **data)
+        return Response(PositionReadSerializer(position).data)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return self.partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        position = self.get_object()
+        _call(services.delete_position, request.user, position)
+        return Response(status=http.HTTP_204_NO_CONTENT)
+
+
+class PositionAssignmentViewSet(_TenancyViewSet):
+    """Who holds which position in which unit (Phase 4 design §5.2, §8). Create and delete only."""
+
+    model = PositionAssignment
+    read_serializer = PositionAssignmentReadSerializer
+    search_fields = []
+    http_method_names = ["get", "post", "delete", "head", "options"]
+    filterset_fields = ["entity", "unit", "position", "membership"]
+
+    def create(self, request, *args, **kwargs):
+        data = _parse(AssignmentCreateInputSerializer, request)
+        assignment = _call(services.create_assignment, request.user, **data)
+        return Response(PositionAssignmentReadSerializer(assignment).data, status=http.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        assignment = self.get_object()
+        _call(services.delete_assignment, request.user, assignment)
         return Response(status=http.HTTP_204_NO_CONTENT)

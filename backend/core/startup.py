@@ -1202,6 +1202,14 @@ ENTITY_ADMINISTRATOR_PERMISSIONS_LIST = DOMAIN_MANAGER_PERMISSIONS_LIST + [
     "view_organizationalunit",
     "change_organizationalunit",
     "delete_organizationalunit",
+    "add_position",
+    "view_position",
+    "change_position",
+    "delete_position",
+    "add_positionassignment",
+    "view_positionassignment",
+    "change_positionassignment",
+    "delete_positionassignment",
 ]
 
 TENANT_ADMINISTRATOR_PERMISSIONS_LIST = ENTITY_ADMINISTRATOR_PERMISSIONS_LIST + [
