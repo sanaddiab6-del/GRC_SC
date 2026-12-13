@@ -20,6 +20,11 @@ class TenancyConfig(AppConfig):
         auditlog.register(
             TenantMembership, m2m_fields={"roles"}, exclude_fields=["created_at", "updated_at"]
         )
+        # Phase 4: organizational hierarchy (design §3.1: every write in the audit history)
+        from .models import OrganizationalUnit, Position, PositionAssignment
+
+        for model in (OrganizationalUnit, Position, PositionAssignment):
+            auditlog.register(model, exclude_fields=["created_at", "updated_at"])
 
         # Tenant boundary cache (Phase 3 design §3): registered at import, bumped on every write of
         # the rows it is built from, whoever writes them.

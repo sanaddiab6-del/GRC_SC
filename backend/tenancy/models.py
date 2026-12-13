@@ -94,6 +94,11 @@ class TenantEntity(models.Model):
             models.UniqueConstraint(
                 Lower("name"), "tenant", name="tenancy_entity_name_ci_unique_per_tenant"
             ),
+            # Phase 4: target of the composite FKs (entity_id, folder_id) of units, positions
+            # and assignments, whose folder must be their entity's folder
+            models.UniqueConstraint(
+                fields=["id", "folder"], name="tenancy_entity_id_folder_unique"
+            ),
         ]
 
     def __str__(self) -> str:
@@ -170,3 +175,92 @@ class MembershipRoleAssignment(models.Model):
     role_assignment = models.OneToOneField(
         "iam.RoleAssignment", on_delete=models.CASCADE, related_name="tenant_membership_link"
     )
+
+
+# ---------------------------------------------------------------- Phase 4: organizational hierarchy
+# Design docs/multi_tenant_phase4_design.md §4-§6. Units, positions and assignments are
+# organization data, not scopes: no folder is created for them and no RoleAssignment is generated
+# from them. Their `folder` is always their entity's folder (composite FK in migration 0006), only
+# so that the existing RBAC engine scopes who may see or edit them. Nothing in the engine,
+# approvals or notifications reads them (§2: a position grants no permission or approval
+# authority).
+
+
+class OrganizationalUnit(models.Model):
+    """A department or sub-unit inside one entity (§2). Never a separate entity or tenant."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT, related_name="+")
+    entity = models.ForeignKey(TenantEntity, on_delete=models.PROTECT, related_name="units")
+    folder = models.ForeignKey("iam.Folder", on_delete=models.PROTECT, related_name="+")
+    parent = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="children"
+    )
+    name = models.CharField(max_length=200)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        verbose_name = "Organizational unit"
+        constraints = [
+            # target of the composite FKs (parent_id, entity_id) and (unit_id, entity_id)
+            models.UniqueConstraint(fields=["id", "entity"], name="tenancy_unit_id_entity_unique"),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Position(models.Model):
+    """An organizational position defined for one entity (§2; Q-P4-6). The description states
+    the responsibility (Q-P4-5)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT, related_name="+")
+    entity = models.ForeignKey(TenantEntity, on_delete=models.PROTECT, related_name="positions")
+    folder = models.ForeignKey("iam.Folder", on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["id", "entity"], name="tenancy_position_id_entity_unique"),
+            models.UniqueConstraint(
+                Lower("name"), "entity", name="tenancy_position_name_ci_unique_per_entity"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class PositionAssignment(models.Model):
+    """A member holding a position in a unit of their authorized entity scope (§2). Grants
+    nothing."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT, related_name="+")
+    entity = models.ForeignKey(TenantEntity, on_delete=models.PROTECT, related_name="+")
+    folder = models.ForeignKey("iam.Folder", on_delete=models.PROTECT, related_name="+")
+    membership = models.ForeignKey(
+        TenantMembership, on_delete=models.PROTECT, related_name="position_assignments"
+    )
+    position = models.ForeignKey(Position, on_delete=models.PROTECT, related_name="assignments")
+    unit = models.ForeignKey(OrganizationalUnit, on_delete=models.PROTECT, related_name="assignments")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["membership", "position", "unit"], name="tenancy_assignment_unique"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.membership_id} as {self.position_id} in {self.unit_id}"
