@@ -8,7 +8,10 @@ actor's permission again, run in one transaction and keep RoleAssignments in ste
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from rest_framework import status as http
 from rest_framework.decorators import action
 from rest_framework.exceptions import MethodNotAllowed, ValidationError
@@ -19,6 +22,8 @@ from core.views import BaseModelViewSet
 from . import services
 from .models import Tenant, TenantEntity, TenantMembership
 from .serializers import (
+    EntityCreateInputSerializer,
+    EntityRenameInputSerializer,
     MembershipCreateInputSerializer,
     MembershipUpdateInputSerializer,
     ProvisionInputSerializer,
@@ -88,11 +93,36 @@ class TenantViewSet(_TenancyViewSet):
 
 
 class TenantEntityViewSet(_TenancyViewSet):
-    """Read only in Phase 2: entity management beyond the default entity is Phase 4/5."""
+    """Entity management (Phase 4 design §3, §8): create, rename, status. No delete (Q-P4-15) and
+    no tenant change (§4)."""
 
     model = TenantEntity
     read_serializer = TenantEntityReadSerializer
-    http_method_names = ["get", "head", "options"]
+    http_method_names = ["get", "post", "patch", "head", "options"]
+    permission_overrides = {"status": "change_tenantentity"}
+
+    def create(self, request, *args, **kwargs):
+        data = _parse(EntityCreateInputSerializer, request)
+        entity = _call(services.create_entity, request.user, **data)
+        return Response(TenantEntityReadSerializer(entity).data, status=http.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        entity = self.get_object()
+        data = _parse(EntityRenameInputSerializer, request)
+        entity = _call(services.rename_entity, request.user, entity, **data)
+        return Response(TenantEntityReadSerializer(entity).data)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return self.partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def status(self, request, pk=None):
+        entity = self.get_object()
+        data = _parse(StatusInputSerializer, request)
+        entity = _call(services.set_entity_status, request.user, entity, data["status"])
+        return Response(TenantEntityReadSerializer(entity).data)
 
 
 class TenantMembershipViewSet(_TenancyViewSet):
@@ -101,6 +131,23 @@ class TenantMembershipViewSet(_TenancyViewSet):
     search_fields = []
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     permission_overrides = {"status": "change_tenantmembership"}
+
+    def get_queryset(self):
+        """Phase 4 design §8: `?entity=` keeps the members whose scope covers that entity (assigning
+        authorized users, §4). The base queryset is the engine-scoped one."""
+        queryset = super().get_queryset()
+        entity_id = self.request.query_params.get("entity")
+        if not entity_id:
+            return queryset
+        try:
+            entity = TenantEntity.objects.filter(pk=UUID(str(entity_id))).first()
+        except ValueError:
+            entity = None
+        if entity is None:
+            return queryset.none()
+        return queryset.filter(
+            Q(all_entities=True, tenant_id=entity.tenant_id) | Q(entity_scopes__entity_id=entity.pk)
+        ).distinct()
 
     def create(self, request, *args, **kwargs):
         data = _parse(MembershipCreateInputSerializer, request)

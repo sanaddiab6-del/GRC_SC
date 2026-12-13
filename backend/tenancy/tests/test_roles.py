@@ -39,7 +39,9 @@ def test_role_permissions_are_based_on_domain_manager():
     ead = _codenames(RoleCodename.ENTITY_ADMINISTRATOR.value)
     assert dma == _codenames(RoleCodename.DOMAIN_MANAGER.value) and dma  # unchanged, not empty
     assert dma <= tad and dma <= ead
-    assert tad - dma == MEMBERSHIP_PERMS | {"view_tenant", "view_tenantentity"}
+    # Phase 4 design §7 (Q-P4-2): entity creation and changes go to the Tenant Administrator
+    assert tad - dma == MEMBERSHIP_PERMS | {"view_tenant", "view_tenantentity", "add_tenantentity",
+                                            "change_tenantentity"}
     assert ead - dma == {"view_tenant", "view_tenantentity"}
     assert set(DOMAIN_MANAGER_PERMISSIONS_LIST) >= dma
 

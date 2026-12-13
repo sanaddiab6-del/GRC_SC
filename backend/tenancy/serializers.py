@@ -107,3 +107,23 @@ class MembershipUpdateInputSerializer(serializers.Serializer):
                 {f: "This field cannot be changed here." for f in sorted(unknown)}
             )
         return attrs
+
+
+# ---------------------------------------------------------------- Phase 4: entity management
+
+
+class EntityCreateInputSerializer(serializers.Serializer):
+    tenant = serializers.PrimaryKeyRelatedField(queryset=Tenant.objects.all())
+    name = serializers.CharField()
+
+
+class EntityRenameInputSerializer(serializers.Serializer):
+    name = serializers.CharField()
+
+    def validate(self, attrs):
+        unknown = set(self.initial_data) - {"name"}
+        if unknown:  # the tenant of an entity never changes (§4); status has its own action
+            raise serializers.ValidationError(
+                {f: "This field cannot be changed here." for f in sorted(unknown)}
+            )
+        return attrs

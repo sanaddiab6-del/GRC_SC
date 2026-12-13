@@ -55,6 +55,8 @@ class TenancyCacheState:
     membership_modules: Mapping[Tuple[uuid.UUID, uuid.UUID], FrozenSet[str]]
     assignment_tenant: Mapping[uuid.UUID, uuid.UUID]
     tenant_members: Mapping[uuid.UUID, FrozenSet[uuid.UUID]]
+    # Phase 4 rule E2: entity folder id -> entity status
+    entity_folder_status: Mapping[uuid.UUID, str] = MappingProxyType({})
 
     @property
     def has_tenants(self) -> bool:
@@ -69,13 +71,14 @@ EMPTY_STATE = TenancyCacheState(
     membership_modules=MappingProxyType({}),
     assignment_tenant=MappingProxyType({}),
     tenant_members=MappingProxyType({}),
+    entity_folder_status=MappingProxyType({}),
 )
 
 
 def build_tenancy_cache_state() -> TenancyCacheState:
     if not _tables_exist():
         return EMPTY_STATE
-    from tenancy.models import MembershipRoleAssignment, Tenant, TenantMembership
+    from tenancy.models import MembershipRoleAssignment, Tenant, TenantEntity, TenantMembership
 
     folder_tenant, status, modules = {}, {}, {}
     for tid, folder_id, st, mods in Tenant.objects.values_list("id", "folder_id", "status", "modules"):
@@ -102,6 +105,9 @@ def build_tenancy_cache_state() -> TenancyCacheState:
         membership_modules=MappingProxyType(m_modules),
         assignment_tenant=MappingProxyType(assignment_tenant),
         tenant_members=MappingProxyType({k: frozenset(v) for k, v in members.items()}),
+        entity_folder_status=MappingProxyType(
+            dict(TenantEntity.objects.values_list("folder_id", "status"))
+        ),
     )
 
 
@@ -137,6 +143,25 @@ def tenant_of(folder_id: Optional[uuid.UUID], state: TenancyCacheState | None = 
             return tid
         current = parent_map.get(current)
     return None
+
+
+def in_inactive_entity(folder_id: Optional[uuid.UUID], state: TenancyCacheState | None = None) -> bool:
+    """Phase 4 rule E2 (design §3.3): `folder_id` is a suspended or archived entity's folder or
+    lies under one."""
+    state = state or get_tenancy_state()
+    statuses = state.entity_folder_status
+    if folder_id is None or not statuses or all(s == "active" for s in statuses.values()):
+        return False
+    from iam.cache_builders import get_folder_state
+
+    parent_map = get_folder_state().parent_map
+    current: Optional[uuid.UUID] = folder_id
+    while current is not None:
+        status = statuses.get(current)
+        if status is not None:
+            return status != "active"
+        current = parent_map.get(current)
+    return False
 
 
 @contextmanager
@@ -177,7 +202,8 @@ class Scope:
     `allows(assignment, folder_id)` answers whether `assignment` may act in `folder_id` under
     rules B1 (tenant folders only through that tenant's memberships), B2 (membership and tenant
     active), B3 (selected tenant: its folders and the root; none selected: no tenant folder) and
-    B7 (tenancy administration models). With no tenant in the database nothing changes.
+    B7 (tenancy administration models) and, for Phase 4, E2 (no access inside a suspended or
+    archived entity). With no tenant in the database nothing changes.
     """
 
     __slots__ = (
@@ -234,6 +260,8 @@ class Scope:
             return folder_id == self.root_id
         assignment_tenant = self.state.assignment_tenant.get(getattr(assignment, "id", None))
         if assignment_tenant != folder_tenant or self.selected != folder_tenant:
+            return False
+        if in_inactive_entity(folder_id, self.state):  # E2 (Phase 4): suspended or archived entity
             return False
         return self.module_enabled(folder_tenant) if modules else True  # B4
 

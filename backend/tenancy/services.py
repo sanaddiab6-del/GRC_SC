@@ -469,3 +469,79 @@ def update_tenant(actor, tenant: Tenant, *, name: str | None = None, modules=Non
     except Exception:
         clear_local_rbac_caches()
         raise
+
+
+# ---------------------------------------------------------------- Phase 4: entity management (§4)
+# Design docs/multi_tenant_phase4_design.md §3. Who: add_/change_tenantentity on the tenant folder,
+# held by a tenant-wide Tenant Administrator, and by the platform administrator through rule B7
+# (Q-P4-2). The tenant of an entity never changes (no input, no service; DB-1/DB-2/DB-6).
+
+
+def _entity_name(tenant: Tenant, name, exclude=None) -> str:
+    name = (name or "").strip()
+    if not name or len(name) > 200:
+        raise ValidationError({"name": "Give an entity name (at most 200 characters)."})
+    others = TenantEntity.objects.filter(tenant=tenant, name__iexact=name)
+    if exclude is not None:
+        others = others.exclude(pk=exclude.pk)
+    if others.exists():
+        raise ValidationError({"name": "This tenant already has an entity with this name."})
+    return name
+
+
+def create_entity(actor, *, tenant: Tenant, name: str) -> TenantEntity:
+    """Create an entity and its folder under the tenant folder, in ONE transaction (§4)."""
+    require_permission(actor, "add_tenantentity", tenant.folder)
+    name = _entity_name(tenant, name)
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            folder = Folder.objects.create(
+                name=name,
+                parent_folder=tenant.folder,
+                content_type=Folder.ContentType.DOMAIN,
+                create_iam_groups=False,  # as provisioning: access comes from memberships
+            )
+            return TenantEntity.objects.create(tenant=tenant, name=name, folder=folder)
+    except Exception:
+        clear_local_rbac_caches()
+        raise
+
+
+def rename_entity(actor, entity: TenantEntity, *, name: str) -> TenantEntity:
+    """Rename an entity and its folder together (§4)."""
+    require_permission(actor, "change_tenantentity", entity.tenant.folder)
+    name = _entity_name(entity.tenant, name, exclude=entity)
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            entity = TenantEntity.objects.select_for_update().get(pk=entity.pk)
+            folder = entity.folder
+            folder.name = name
+            folder.save()  # the existing folder rule refuses a name used by a sibling
+            entity.name = name
+            entity.save(update_fields=["name", "updated_at"])
+            return entity
+    except Exception:
+        clear_local_rbac_caches()
+        raise
+
+
+def set_entity_status(actor, entity: TenantEntity, status: str) -> TenantEntity:
+    """Activate, suspend or archive an entity (§4; design §3.3 E1-E5). A suspended or archived
+    entity's records are out of reach for everyone (rule E2 in the engine, through the tenancy
+    cache); nothing is deleted. Leaving `archived` is for the platform administrator only
+    (Q-P4-3). The default entity has no special rule (Q-P4-4)."""
+    require_permission(actor, "change_tenantentity", entity.tenant.folder)
+    if status not in TenantEntity.Status.values:
+        raise ValidationError({"status": "Use active, suspended or archived."})
+    try:
+        with set_actor(_actor_or_none(actor)), transaction.atomic():
+            entity = TenantEntity.objects.select_for_update().get(pk=entity.pk)
+            if entity.status == TenantEntity.Status.ARCHIVED and status != entity.status:
+                require_permission(actor, "change_tenant", Folder.get_root_folder())
+            if entity.status != status:
+                entity.status = status
+                entity.save(update_fields=["status", "updated_at"])
+            return entity
+    except Exception:
+        clear_local_rbac_caches()
+        raise

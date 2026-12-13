@@ -1141,6 +1141,9 @@ ADMINISTRATOR_PERMISSIONS_LIST = [
     "view_tenant",
     "change_tenant",
     "view_tenantentity",
+    # Phase 4 entity management (design §3.1, Q-P4-2)
+    "add_tenantentity",
+    "change_tenantentity",
     "add_tenantmembership",
     "view_tenantmembership",
     "change_tenantmembership",
@@ -1197,6 +1200,10 @@ ENTITY_ADMINISTRATOR_PERMISSIONS_LIST = DOMAIN_MANAGER_PERMISSIONS_LIST + [
 ]
 
 TENANT_ADMINISTRATOR_PERMISSIONS_LIST = ENTITY_ADMINISTRATOR_PERMISSIONS_LIST + [
+    # Phase 4 entity management (design §3.1, Q-P4-2): effective only on the tenant folder, so
+    # only with a tenant-wide membership
+    "add_tenantentity",
+    "change_tenantentity",
     "add_tenantmembership",
     "view_tenantmembership",
     "change_tenantmembership",

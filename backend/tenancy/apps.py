@@ -36,7 +36,8 @@ class TenancyConfig(AppConfig):
         def _bump(sender, **kwargs):
             invalidate_tenancy_cache()
 
-        for model in (Tenant, TenantMembership, MembershipRoleAssignment):
+        # TenantEntity (Phase 4): entity status feeds rule E2
+        for model in (Tenant, TenantEntity, TenantMembership, MembershipRoleAssignment):
             label = model._meta.label_lower
             post_save.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.save.tenancy_cache")
             post_delete.connect(_bump, sender=model, weak=False, dispatch_uid=f"{label}.delete.tenancy_cache")
