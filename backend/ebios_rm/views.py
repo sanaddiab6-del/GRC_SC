@@ -940,7 +940,8 @@ class StakeholderViewSet(BaseModelViewSet):
 
     @action(detail=False, name="Get chart data")
     def chart_data(self, request):
-        return Response(ecosystem_radar_chart_data(Stakeholder.objects.all()))
+        # F16 (multi-tenancy Phase 3, Q-P3-19): only the stakeholders the caller can view
+        return Response(ecosystem_radar_chart_data(self.get_queryset()))
 
 
 class StrategicScenarioViewSet(BaseModelViewSet):

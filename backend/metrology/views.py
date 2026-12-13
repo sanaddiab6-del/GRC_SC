@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from core.views import BaseModelViewSet, LONG_CACHE_TTL
+from tenancy.boundary import viewable_ids  # F15 (Q-P3-19)
 from metrology.models import (
     MetricDefinition,
     MetricInstance,
@@ -43,7 +44,8 @@ class MetricDefinitionViewSet(BaseModelViewSet):
     @action(detail=False, name="Get provider choices")
     def provider(self, request):
         providers = (
-            MetricDefinition.objects.exclude(provider__isnull=True)
+            MetricDefinition.objects.filter(id__in=viewable_ids(request.user, MetricDefinition))
+            .exclude(provider__isnull=True)
             .exclude(provider="")
             .values_list("provider", flat=True)
             .distinct()

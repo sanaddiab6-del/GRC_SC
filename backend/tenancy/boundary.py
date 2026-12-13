@@ -488,3 +488,11 @@ def user_in_boundary(caller, user_id) -> bool:
             (uid, selected)
         ) == "active"
     return uid not in _tenant_only_user_ids(state)
+
+
+def viewable_ids(user, model):
+    """Ids of the `model` records the engine lets `user` view (B1-B4 included): for answers
+    computed over records outside a viewset's queryset (F15, F16, F17; Q-P3-19)."""
+    from iam.models import Folder, RoleAssignment
+
+    return RoleAssignment.get_accessible_object_ids(Folder.get_root_folder(), user, model)[0]

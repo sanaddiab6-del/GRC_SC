@@ -90,6 +90,7 @@ from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from iam.models import Folder, RoleAssignment, User, UserGroup
 from core.context import selected_tenant_var
+from tenancy.boundary import viewable_ids  # Q-P3-19 (F15, F17)
 from rest_framework import filters, generics, permissions, status, viewsets
 from django.utils.translation import gettext_lazy as _, get_language
 from rest_framework.decorators import (
@@ -1654,7 +1655,9 @@ class ThreatViewSet(BaseModelViewSet):
     @action(detail=False, name="Get provider choices")
     def provider(self, request):
         providers = set(
-            Threat.objects.filter(provider__isnull=False).values_list(
+            Threat.objects.filter(
+                id__in=viewable_ids(request.user, Threat), provider__isnull=False
+            ).values_list(
                 "provider", flat=True
             )
         )
@@ -2398,7 +2401,9 @@ class ReferenceControlViewSet(BaseModelViewSet):
     @action(detail=False, name="Get provider choices")
     def provider(self, request):
         providers = set(
-            ReferenceControl.objects.filter(provider__isnull=False).values_list(
+            ReferenceControl.objects.filter(
+                id__in=viewable_ids(request.user, ReferenceControl), provider__isnull=False
+            ).values_list(
                 "provider", flat=True
             )
         )
@@ -2430,7 +2435,9 @@ class RiskMatrixViewSet(BaseModelViewSet):
     @action(detail=False, name="Get provider choices")
     def provider(self, request):
         providers = set(
-            RiskMatrix.objects.filter(provider__isnull=False).values_list(
+            RiskMatrix.objects.filter(
+                id__in=viewable_ids(request.user, RiskMatrix), provider__isnull=False
+            ).values_list(
                 "provider", flat=True
             )
         )
@@ -8790,6 +8797,11 @@ def get_composer_data(request):
     ):
         return Response({"error": "Invalid UUID list"}, status=400)
 
+    # F17 (multi-tenancy Phase 3, Q-P3-19): only risk assessments the caller can view
+    viewable = {str(i) for i in viewable_ids(request.user, RiskAssessment)}
+    if not all(risk_assessment in viewable for risk_assessment in risk_assessments):
+        return Response({"error": "Not found"}, status=404)
+
     data = compile_risk_assessment_for_composer(request.user, risk_assessments)
     for _data in data["risk_assessment_objects"]:
         quality_check = serialize_nested(_data["risk_assessment"].quality_check())
@@ -8919,7 +8931,9 @@ class FrameworkViewSet(BaseModelViewSet):
     @action(detail=False, name="Get provider choices")
     def provider(self, request):
         providers = set(
-            Framework.objects.filter(provider__isnull=False).values_list(
+            Framework.objects.filter(
+                id__in=viewable_ids(request.user, Framework), provider__isnull=False
+            ).values_list(
                 "provider", flat=True
             )
         )
@@ -9048,6 +9062,9 @@ class RequirementViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["get"], name="Inspect specific requirements")
     def inspect_requirement(self, request, pk):
+        # Q-P3-19: a node the caller cannot view is not found
+        if str(pk) not in {str(i) for i in viewable_ids(request.user, RequirementNode)}:
+            return Response({"error": "Not found"}, status=404)
         requirement = RequirementNode.objects.get(id=pk)
         (viewable_objects, _, _) = RoleAssignment.get_accessible_object_ids(
             folder=Folder.get_root_folder(),
