@@ -19,6 +19,11 @@ from tprm.serializers import (
     SolutionWriteSerializer,
 )
 
+# Multi-tenancy Phase 3 (step 7, design F4): these tests write with a mock user and patch
+# is_access_allowed; the FK link check asks the engine about that mock user too, so it is
+# patched the same way. Link checks are tested with real users in tenancy/tests.
+SKIP_FK_LINK_CHECK = "core.serializers.BaseModelSerializer._check_fk_links"
+
 User = get_user_model()
 
 
@@ -151,6 +156,7 @@ class EntityAssessmentSerializersTestCase(TestCase):
     @patch(
         "tprm.serializers.EntityAssessmentWriteSerializer._assign_third_party_respondents"
     )
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_entity_assessment_write_serializer_with_audit(
         self,
         mock_assign_third_party,
@@ -197,6 +203,7 @@ class EntityAssessmentSerializersTestCase(TestCase):
         )
 
     @patch("iam.models.RoleAssignment.is_access_allowed", return_value=True)
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_entity_assessment_write_serializer_without_framework(
         self, mock_is_access_allowed
     ):
@@ -289,6 +296,7 @@ class RepresentativeSerializersTestCase(TestCase):
         self.assertIn("user", data)
 
     @patch("tprm.serializers.RepresentativeWriteSerializer._create_or_update_user")
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_representative_write_serializer_create_user(self, mock_create_or_update):
         """Test that RepresentativeWriteSerializer correctly creates a Representative and user"""
         data = {
@@ -319,6 +327,7 @@ class RepresentativeSerializersTestCase(TestCase):
 
     @patch("iam.models.RoleAssignment.is_access_allowed", return_value=True)
     @patch("iam.models.User.objects.filter")
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_representative_write_serializer_existing_third_party_user(
         self, mock_filter, mock_is_access_allowed
     ):
@@ -347,6 +356,7 @@ class RepresentativeSerializersTestCase(TestCase):
 
     @patch("iam.models.RoleAssignment.is_access_allowed", return_value=True)
     @patch("iam.models.User.objects.filter")
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_representative_write_serializer_rejects_internal_user(
         self, mock_filter, mock_is_access_allowed
     ):
@@ -374,6 +384,7 @@ class RepresentativeSerializersTestCase(TestCase):
     @patch("iam.models.RoleAssignment.is_access_allowed", return_value=True)
     @patch("iam.models.User.objects.create_user")
     @patch("iam.models.User.objects.filter")
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_representative_write_serializer_error_handling(
         self, mock_filter, mock_create_user, mock_is_access_allowed
     ):
@@ -436,6 +447,7 @@ class SolutionSerializersTestCase(TestCase):
         self.assertIn("assets", data)
 
     @patch("iam.models.RoleAssignment.is_access_allowed", return_value=True)
+    @patch(SKIP_FK_LINK_CHECK, lambda self, data: None)
     def test_solution_write_serializer(self, mock_is_access_allowed):
         """Test that SolutionWriteSerializer correctly creates a Solution"""
         new_solution_data = {
