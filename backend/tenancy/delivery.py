@@ -124,11 +124,17 @@ def tenant_id_for_audit(instance) -> Optional[str]:
     tenant of their folder. None for legacy records and platform rows."""
     from iam.models import Folder
     from tenancy.boundary import get_tenancy_state, tenant_of
-    from tenancy.models import MembershipRoleAssignment, Tenant, TenantEntity, TenantMembership
+    from tenancy.models import (
+        MembershipEntityScope,
+        MembershipRoleAssignment,
+        Tenant,
+        TenantEntity,
+        TenantMembership,
+    )
 
     if isinstance(instance, Tenant):
         return str(instance.pk)
-    if isinstance(instance, (TenantEntity, TenantMembership)):
+    if isinstance(instance, (TenantEntity, TenantMembership, MembershipEntityScope)):
         return str(instance.tenant_id)
     if isinstance(instance, MembershipRoleAssignment):
         return str(instance.membership.tenant_id)

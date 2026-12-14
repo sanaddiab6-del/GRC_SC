@@ -20,6 +20,11 @@ class TenancyConfig(AppConfig):
         auditlog.register(
             TenantMembership, m2m_fields={"roles"}, exclude_fields=["created_at", "updated_at"]
         )
+        # Phase 5 (Q-P5-10): a membership's entity scope rows, so the administrative audit history
+        # shows who added or removed an entity from a member's scope (spec §2, §5, §9)
+        from .models import MembershipEntityScope
+
+        auditlog.register(MembershipEntityScope)
         # Phase 4: organizational hierarchy (design §3.1: every write in the audit history)
         from .models import OrganizationalUnit, Position, PositionAssignment
 

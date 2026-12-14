@@ -569,6 +569,29 @@ def test_p3_t3_other_tenants_ids_in_path_body_and_filters(attacker, victim):
     assert not problems, "\n".join(problems)
 
 
+def test_p5_t4_new_routes_in_the_sweep_and_marked_audit_entries():
+    """Phase 5 design §9.1 P5-T4: the two read routes of the administration interface are in the
+    resolver sweep above (P3-T2 lists, P3-T3 ids and filters); the organization rows of the world
+    are written by the services, so each tenant has marked audit entries. Each tenant's
+    administrator sees its own marked entries and never the other's; the platform administrator
+    sees neither (§2)."""
+    world = _world()
+    s = world["side"]
+    paths = {r[0] for r in _routes()[0]}
+    assert {"/api/tenancy/audit-log/", "/api/tenancy/catalogue/"} <= paths
+    for me, other in (("ncsc", "bank"), ("bank", "ncsc")):
+        status, content = Caller(s[me]["admin"], s[me]["tenant"])("get", "/api/tenancy/audit-log/",
+                                                                  {"limit": 10000})
+        assert status == 200 and s[me]["mark"].encode() in content  # not a vacuous pass
+        assert _leaks(content, s[other], set()) == []
+        for query in ({"tenant": str(s[other]["tenant"].pk)}, _filters(s[other])):
+            status, content = Caller(s[me]["admin"], s[me]["tenant"])("get", "/api/tenancy/audit-log/", query)
+            assert status in (200, 400) and _leaks(content, s[other], _sent("", query)) == []
+    status, content = Caller(world["admin"])("get", "/api/tenancy/audit-log/", {"limit": 10000})
+    assert status == 200 and content.count(b'"object_type"') > 0
+    assert MARK["ncsc"].encode() not in content and MARK["bank"].encode() not in content
+
+
 def test_p3_t9_dashboard_folder_filter_in_scope_or_404():
     """Design §6 dashboards and reports: `?folder=` must be in scope (B3), otherwise 404;
     legacy domains with no tenant selected: unchanged."""

@@ -1,6 +1,9 @@
+from django.urls import path
 from rest_framework import routers
 
 from .views import (
+    AuditLogViewSet,
+    CatalogueView,
     OrganizationalUnitViewSet,
     PositionAssignmentViewSet,
     PositionViewSet,
@@ -16,5 +19,9 @@ router.register(r"memberships", TenantMembershipViewSet, basename="tenancy-membe
 router.register(r"units", OrganizationalUnitViewSet, basename="tenancy-units")
 router.register(r"positions", PositionViewSet, basename="tenancy-positions")
 router.register(r"position-assignments", PositionAssignmentViewSet, basename="tenancy-position-assignments")
+# Phase 5 (design §7): read-only
+router.register(r"audit-log", AuditLogViewSet, basename="tenancy-audit-log")
 
-urlpatterns = router.urls
+urlpatterns = [
+    path("catalogue/", CatalogueView.as_view(), name="tenancy-catalogue"),
+] + router.urls

@@ -8,18 +8,28 @@ actor's permission again, run in one transaction and keep RoleAssignments in ste
 
 from __future__ import annotations
 
+from datetime import datetime, time
 from uuid import UUID
 
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
+from rest_framework import mixins, viewsets
 from rest_framework import status as http
 from rest_framework.decorators import action
-from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
+from core.context import selected_tenant_var
 from core.views import BaseModelViewSet
+from iam.models import Folder, Role
 
 from . import services
+from .modules import MODULES
 from .models import (
     OrganizationalUnit,
     Position,
@@ -30,6 +40,7 @@ from .models import (
 )
 from .serializers import (
     AssignmentCreateInputSerializer,
+    AuditEntryReadSerializer,
     EntityCreateInputSerializer,
     EntityRenameInputSerializer,
     MembershipCreateInputSerializer,
@@ -281,3 +292,154 @@ class PositionAssignmentViewSet(_TenancyViewSet):
         assignment = self.get_object()
         _call(services.delete_assignment, request.user, assignment)
         return Response(status=http.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------- Phase 5 read endpoints (design §7)
+
+# §7.1: the administrative content types the platform administrator sees in the audit history.
+# Never the entries of other models, so the changes of confidential records are not shown (§2).
+PLATFORM_AUDIT_MODELS = (
+    ("tenancy", "tenant"),
+    ("tenancy", "tenantentity"),
+    ("tenancy", "tenantmembership"),
+    ("tenancy", "membershipentityscope"),  # Q-P5-10
+    ("iam", "user"),
+)
+
+# §7.2: who may read the catalogue: anyone who may create or change memberships or tenants.
+CATALOGUE_CODENAMES = (
+    "add_tenant",
+    "change_tenant",
+    "add_tenantmembership",
+    "change_tenantmembership",
+)
+
+
+def _holds(user, codename: str, folder) -> bool:
+    try:
+        services.require_permission(user, codename, folder)
+    except DjangoPermissionDenied:
+        return False
+    return True
+
+
+class AuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """`GET /api/tenancy/audit-log/` (design §3.6, §7.1, Q-P5-6). Read-only, list only.
+
+    - A tenant selected (X-Tenant-Id, validated by the middleware): that tenant's entries
+      (`additional_data.tenant_id`, Q-P3-7), for holders of `view_logentry` on the tenant folder:
+      tenant-wide Tenant Administrators (an entity-scoped membership has no assignment there).
+    - No tenant selected: the administration entries of PLATFORM_AUDIT_MODELS, for holders of
+      `view_logentry` on the root folder (platform administrator).
+    - Anyone else: refused (deny by default). Entries of another tenant: never.
+
+    Filters: `timestamp_after`, `timestamp_before` (ISO date or date-time), `actor` (user id),
+    `object_type` (`app_label.model`), `tenant` (tenant id).
+    """
+
+    serializer_class = AuditEntryReadSerializer
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "head", "options"]
+
+    def get_queryset(self):
+        from auditlog.models import LogEntry
+
+        user = self.request.user
+        selected = selected_tenant_var.get()
+        entries = LogEntry.objects.select_related("content_type", "actor")
+        if selected is not None:
+            tenant = Tenant.objects.select_related("folder").filter(pk=selected).first()
+            if tenant is None or not _holds(user, "view_logentry", tenant.folder):
+                raise PermissionDenied("Missing permission view_logentry on this tenant.")
+            entries = entries.filter(additional_data__tenant_id=str(tenant.pk))
+        else:
+            if not _holds(user, "view_logentry", Folder.get_root_folder()):
+                raise PermissionDenied("Missing permission view_logentry on the platform.")
+            types = Q(pk__in=[])
+            for app_label, model in PLATFORM_AUDIT_MODELS:
+                types |= Q(content_type__app_label=app_label, content_type__model=model)
+            entries = entries.filter(types)
+        return self._filter(entries).order_by("-timestamp", "-id")
+
+    def _filter(self, entries):
+        params = self.request.query_params
+        for name, lookup in (("timestamp_after", "gte"), ("timestamp_before", "lte")):
+            value = params.get(name)
+            if value:
+                entries = entries.filter(**{f"timestamp__{lookup}": self._moment(name, value, lookup)})
+        actor = params.get("actor")
+        if actor:
+            entries = entries.filter(actor_id=self._uuid("actor", actor))
+        object_type = params.get("object_type")
+        if object_type:
+            app_label, _, model = object_type.partition(".")
+            if not app_label or not model:
+                raise ValidationError({"object_type": "Use app_label.model."})
+            entries = entries.filter(content_type__app_label=app_label, content_type__model=model)
+        tenant = params.get("tenant")
+        if tenant:
+            entries = entries.filter(additional_data__tenant_id=str(self._uuid("tenant", tenant)))
+        return entries
+
+    @staticmethod
+    def _uuid(name, value):
+        try:
+            return UUID(str(value))
+        except ValueError:
+            raise ValidationError({name: "Not a valid id."})
+
+    @staticmethod
+    def _moment(name, value, lookup):
+        moment = parse_datetime(value)
+        if moment is None:
+            day = parse_date(value)
+            if day is None:
+                raise ValidationError({name: "Use an ISO date or date-time."})
+            moment = datetime.combine(day, time.max if lookup == "lte" else time.min)
+        if timezone.is_naive(moment):
+            moment = timezone.make_aware(moment)
+        return moment
+
+
+class CatalogueView(APIView):
+    """`GET /api/tenancy/catalogue/` (design §3.4, §3.5, §7.2). Read-only: the module registry and
+    the roles a membership may hold, with the permissions each grants grouped by model. Visible to
+    anyone who may create or change memberships or tenants (root, or the folder of a tenant they
+    are a member of); refused otherwise."""
+
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        user = request.user
+        folders = [Folder.get_root_folder()] + [
+            m.tenant.folder
+            for m in TenantMembership.objects.filter(user=user).select_related("tenant__folder")
+        ]
+        if not any(_holds(user, c, f) for f in folders for c in CATALOGUE_CODENAMES):
+            raise PermissionDenied("Missing permission to manage tenants or memberships.")
+        roles = {
+            r.name: r
+            for r in Role.objects.filter(name__in=services.MEMBERSHIP_ROLE_NAMES).prefetch_related(
+                "permissions__content_type"
+            )
+        }
+        out_roles = []
+        for name in services.MEMBERSHIP_ROLE_NAMES:
+            role = roles.get(name)
+            if role is None:
+                continue
+            grouped: dict[str, list[str]] = {}
+            for perm in role.permissions.all():
+                label = f"{perm.content_type.app_label}.{perm.content_type.model}"
+                grouped.setdefault(label, []).append(perm.codename)
+            out_roles.append(
+                {
+                    "id": str(role.id),  # the membership API takes roles by id (design §13)
+                    "name": role.name,
+                    "display_name": str(role),
+                    "permissions": {k: sorted(v) for k, v in sorted(grouped.items())},
+                }
+            )
+        modules = [{"key": key, "label": spec["label"]} for key, spec in MODULES.items()]
+        return Response({"modules": modules, "roles": out_roles})

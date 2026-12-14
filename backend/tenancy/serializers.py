@@ -203,3 +203,49 @@ class AssignmentCreateInputSerializer(serializers.Serializer):
     membership = serializers.PrimaryKeyRelatedField(queryset=TenantMembership.objects.all())
     position = serializers.PrimaryKeyRelatedField(queryset=Position.objects.all())
     unit = serializers.PrimaryKeyRelatedField(queryset=OrganizationalUnit.objects.all())
+
+
+class AuditEntryReadSerializer(serializers.Serializer):
+    """Phase 5 design §3.6, §7.1: one administrative audit entry (read-only)."""
+
+    id = serializers.IntegerField(read_only=True)
+    timestamp = serializers.DateTimeField(read_only=True)
+    actor = serializers.SerializerMethodField()
+    action = serializers.SerializerMethodField()
+    object_type = serializers.SerializerMethodField()
+    object_pk = serializers.CharField(read_only=True)
+    object_repr = serializers.CharField(read_only=True)
+    changes = serializers.SerializerMethodField()
+    tenant = serializers.SerializerMethodField()
+
+    # Decision of 2026-12-14 (design §13): a user account's password hash is never returned; the
+    # entry still shows that the password changed. Stored entries are not modified.
+    MASKED = {("iam", "user"): ("password",)}
+
+    def get_changes(self, entry):
+        changes = entry.changes
+        ct = entry.content_type
+        masked = self.MASKED.get((ct.app_label, ct.model), ()) if ct is not None else ()
+        if not isinstance(changes, dict) or not masked:
+            return changes
+        out = dict(changes)
+        for field in masked:
+            if field in out:
+                value = out[field]
+                out[field] = ["***" for _ in value] if isinstance(value, list) else "***"
+        return out
+
+    def get_actor(self, entry):
+        if entry.actor_id is None:
+            return None
+        return {"id": str(entry.actor_id), "email": getattr(entry.actor, "email", None)}
+
+    def get_action(self, entry):
+        return entry.get_action_display()
+
+    def get_object_type(self, entry):
+        ct = entry.content_type
+        return f"{ct.app_label}.{ct.model}" if ct is not None else None
+
+    def get_tenant(self, entry):
+        return (entry.additional_data or {}).get("tenant_id")

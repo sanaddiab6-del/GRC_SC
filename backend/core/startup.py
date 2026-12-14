@@ -1221,6 +1221,9 @@ TENANT_ADMINISTRATOR_PERMISSIONS_LIST = ENTITY_ADMINISTRATOR_PERMISSIONS_LIST + 
     "view_tenantmembership",
     "change_tenantmembership",
     "delete_tenantmembership",
+    # Phase 5 administrative audit history (design §7.1, Q-P5-6): effective only on the tenant
+    # folder, so only with a tenant-wide membership
+    "view_logentry",
 ]
 
 
