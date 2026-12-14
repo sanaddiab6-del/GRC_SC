@@ -1659,3 +1659,94 @@ export const webhookEndpointSchema = z.object({
 	target_folders: z.string().uuid().optional().array().optional(),
 	payload_format: z.enum(['thin', 'full']).default('full')
 });
+
+// Multi-tenancy Phase 5 (docs/multi_tenant_phase5_design.md §8.2): the shape of the
+// administration forms only (required fields, types). Every rule stays in the tenancy services,
+// and these schemas are not in SCHEMA_MAP, so the generic model forms never use them.
+const tenancyId = z.string().uuid();
+const tenancyStatus = z.enum(['active', 'suspended', 'archived']);
+
+export const tenantProvisionSchema = z.object({
+	name: z.string().min(1),
+	identifier: z.string().min(1),
+	initial_admin: tenancyId,
+	status: tenancyStatus.default('active'),
+	default_entity_name: z.string().min(1),
+	modules: z.array(z.string()).default([])
+});
+
+export const tenantUpdateSchema = z.object({
+	name: z.string().min(1),
+	modules: z.array(z.string()).default([])
+});
+
+export const tenancyStatusSchema = z.object({
+	id: tenancyId,
+	status: tenancyStatus
+});
+
+export const tenancyIdSchema = z.object({
+	id: tenancyId
+});
+
+export const tenancyEntityCreateSchema = z.object({
+	name: z.string().min(1)
+});
+
+export const tenancyRenameSchema = z.object({
+	id: tenancyId,
+	name: z.string().min(1)
+});
+
+export const membershipCreateSchema = z.object({
+	user: tenancyId,
+	roles: z.array(z.string()).default([]),
+	all_entities: z.boolean().default(false),
+	entities: z.array(z.string()).default([]),
+	modules: z.array(z.string()).default([])
+});
+
+export const membershipUpdateSchema = z.object({
+	id: tenancyId,
+	roles: z.array(z.string()).default([]),
+	all_entities: z.boolean().default(false),
+	entities: z.array(z.string()).default([]),
+	modules: z.array(z.string()).default([])
+});
+
+const tenancyParent = z.union([tenancyId, z.literal('')]).optional().nullable();
+
+export const membershipScopeSchema = z.object({
+	id: tenancyId,
+	entity: tenancyId
+});
+
+export const unitCreateSchema = z.object({
+	entity: tenancyId,
+	name: z.string().min(1),
+	parent: tenancyParent
+});
+
+export const unitUpdateSchema = z.object({
+	id: tenancyId,
+	name: z.string().min(1),
+	parent: tenancyParent
+});
+
+export const positionCreateSchema = z.object({
+	entity: tenancyId,
+	name: z.string().min(1),
+	description: z.string().default('')
+});
+
+export const positionUpdateSchema = z.object({
+	id: tenancyId,
+	name: z.string().min(1),
+	description: z.string().default('')
+});
+
+export const assignmentCreateSchema = z.object({
+	membership: tenancyId,
+	position: tenancyId,
+	unit: tenancyId
+});

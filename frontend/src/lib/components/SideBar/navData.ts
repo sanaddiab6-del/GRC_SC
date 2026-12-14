@@ -416,6 +416,42 @@ export const navData = {
 				}
 			]
 		},
+		// Multi-tenancy Phase 5 (docs/multi_tenant_phase5_design.md §3, §4). The permission filter
+		// is convenience only: every screen calls the API, which decides.
+		{
+			name: 'platformAdministration',
+			items: [
+				{
+					name: 'tenancyTenants',
+					fa_icon: 'fa-solid fa-building',
+					href: '/platform-admin/tenants',
+					permissions: ['add_tenant']
+				},
+				{
+					name: 'tenancyRolesAndCapabilities',
+					fa_icon: 'fa-solid fa-user-shield',
+					href: '/platform-admin/roles',
+					permissions: ['add_tenant']
+				},
+				{
+					name: 'tenancyAuditHistory',
+					fa_icon: 'fa-solid fa-clock-rotate-left',
+					href: '/platform-admin/audit-log',
+					permissions: ['add_tenant']
+				}
+			]
+		},
+		{
+			name: 'organizationManagement',
+			items: [
+				{
+					name: 'organizationManagement',
+					fa_icon: 'fa-solid fa-sitemap',
+					href: '/organization',
+					permissions: ['view_organizationalunit', 'add_tenantentity']
+				}
+			]
+		},
 		{
 			name: 'extra',
 			items: [
