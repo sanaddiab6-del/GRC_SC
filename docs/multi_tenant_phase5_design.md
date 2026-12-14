@@ -5,7 +5,7 @@
 | Specification | "Multi-Tenant Architecture Transformation Requirements" v1.0 (7 Dec 2026): §17 phase 5 ("Administration interface: tenant creation, entity creation, user and permission management"), §9 (administration interfaces), §2 (platform level; "must not automatically gain unrestricted access to confidential tenant business records"), §3 (tenant creation), §4 (entity management), §5 (user and membership management), §6 (RBAC; "enforced by the backend, not only by hiding frontend buttons"); also §13, §14 (tests), §15 (reuse) |
 | Branch | `feature/multi-tenant` (pushed as a backup only; no further push in this phase) |
 | Base | Phase 4 accepted with the review corrections, `e6885d0` (tag `mt-phase4`) |
-| Status | **Step A: design only. Waiting for approval; no code is written before it.** |
+| Status | **Approved on 2026-12-14** with the answers in §13; implementation follows §12. |
 | Rules | Test DB only; no push, no deploy; no change to live data, containers or volumes. Phase 3 isolation must stay intact. Nothing that is not in the specification; where it is silent, an open question (§11), and any default that adds something is marked **[ADDS]**. |
 
 ---
@@ -268,3 +268,14 @@ Services, models, migrations, the RBAC engine, the boundary rules and every exis
 5. Organization management: entities, units tree, positions.
 6. Organization management: assignments, entity-specific permissions, tenant audit history.
 7. P5-T10 end to end (if Q-P5-7 is approved), P5-T5 full suite, report and STOP.
+
+---
+
+## 13. Decisions recorded on 2026-12-14 (design approval)
+
+| Question | Decision |
+|---|---|
+| Q-P5-1 | **Approved.** Until the Phase 6 workspace interface, the organization screens take the tenant id from the URL and send `X-Tenant-Id`; the backend validates it on every request as today (spec §7). |
+| Q-P5-10 | **Approved.** `MembershipEntityScope` is registered in the audit log. Required by §9 (administrative audit history) and §2 (each tenant has its own audit history); not an addition. |
+| Q-P5-2 … Q-P5-6, Q-P5-8, Q-P5-9 ([ADDS]) | **Strict defaults; nothing is added.** Accounts are created by the platform administrator on the existing Users screen (Q-P5-2); roles are viewed and assigned, no role editor (Q-P5-3); entity-specific permissions = the membership's entity scope with its roles (Q-P5-4); assignments through the screens by Tenant Administrators (Q-P5-5); tenant audit history for tenant-wide Tenant Administrators only (Q-P5-6); audit retention unchanged (Q-P5-8); the §6 example roles are not created (Q-P5-9). |
+| Q-P5-7 | **Approved.** Playwright end-to-end test (P5-T10) on a temporary isolated stack, as P4-T12. Before starting it, the available memory is checked; if it is not enough, the live containers are not stopped or restarted: stop and report instead. |
