@@ -1,7 +1,10 @@
-// Multi-tenancy Phase 5, platform administration: one tenant (design §3.1, §3.2, §3.5): name and
-// modules, status and its entities. Every action is one API call.
+// Multi-tenancy Phase 5, platform administration: one tenant (design §3.1 – §3.3, §3.5): name and
+// modules, status, its entities and its memberships. Every action is one API call.
 import {
+	membershipCreateSchema,
+	membershipUpdateSchema,
 	tenancyEntityCreateSchema,
+	tenancyIdSchema,
 	tenancyRenameSchema,
 	tenancyStatusSchema,
 	tenantUpdateSchema
@@ -19,18 +22,24 @@ export const load: PageServerLoad = async ({ fetch, params }) => {
 	const api = platformApi(fetch);
 	const tenant = await api(`tenants/${params.id}/`);
 	if (!tenant.ok) error(tenant.status as NumericRange<400, 599>, apiMessage(tenant.data));
-	const [catalogue, entities] = await Promise.all([api('catalogue/'), listAll(api, 'entities/')]);
+	const [catalogue, users, entities] = await Promise.all([
+		api('catalogue/'),
+		listAll(api, 'users/', {}, 'core'),
+		listAll(api, 'entities/')
+	]);
 	return {
 		title: tenant.data.name,
 		tenant: tenant.data,
 		catalogue: catalogue.ok ? catalogue.data : { modules: [], roles: [] },
+		users: users.data.map((u: any) => ({ value: u.id, label: u.email })),
 		entities: entities.data.filter((e: any) => e.tenant === params.id),
 		updateForm: await superValidate(
 			{ name: tenant.data.name, modules: tenant.data.modules },
 			zod(tenantUpdateSchema),
 			{ id: 'update', errors: false }
 		),
-		entityForm: await superValidate(zod(tenancyEntityCreateSchema), { id: 'entity' })
+		entityForm: await superValidate(zod(tenancyEntityCreateSchema), { id: 'entity' }),
+		membershipForm: await superValidate(zod(membershipCreateSchema), { id: 'membership' })
 	};
 };
 
@@ -76,5 +85,37 @@ export const actions: Actions = {
 			body: { status: data.status }
 		}),
 		success: () => m.tenancyStatusChanged()
+	}),
+	createMembership: apiAction({
+		schema: membershipCreateSchema,
+		api: platform,
+		request: (data, event) => ({
+			path: 'memberships/',
+			method: 'POST',
+			body: { tenant: event.params.id, ...data }
+		}),
+		success: () => m.tenancyMembershipCreated()
+	}),
+	updateMembership: apiAction({
+		schema: membershipUpdateSchema,
+		api: platform,
+		request: ({ id, ...data }) => ({ path: `memberships/${id}/`, method: 'PATCH', body: data }),
+		success: () => m.tenancyMembershipUpdated()
+	}),
+	membershipStatus: apiAction({
+		schema: tenancyStatusSchema,
+		api: platform,
+		request: (data) => ({
+			path: `memberships/${data.id}/status/`,
+			method: 'POST',
+			body: { status: data.status }
+		}),
+		success: () => m.tenancyStatusChanged()
+	}),
+	deleteMembership: apiAction({
+		schema: tenancyIdSchema,
+		api: platform,
+		request: (data) => ({ path: `memberships/${data.id}/`, method: 'DELETE' }),
+		success: () => m.tenancyMembershipDeleted()
 	})
 };
