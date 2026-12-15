@@ -324,3 +324,20 @@ export function needsWorkspaceSelection(
 	if ((user.workspaces_available ?? 0) === 0 || user.workspace) return false;
 	return cookies.get(WORKSPACE_TENANT_COOKIE) !== LEGACY_WORKSPACE;
 }
+
+const ORGANIZATION_TENANT_RE = /^\/organization\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/|$)/i;
+
+/**
+ * Q-P6-8: the organization screens keep their `/organization/{tenant}/…` routes, but open only in
+ * the selected workspace. Returns where to send a request whose URL names another tenant (pages,
+ * form actions and data endpoints alike), or null. Never switches the workspace itself.
+ */
+export function organizationRedirect(
+	pathname: string,
+	user: { workspace?: { tenant: { id: string } } | null } | null | undefined
+): string | null {
+	const match = ORGANIZATION_TENANT_RE.exec(pathname);
+	if (!match || !user) return null;
+	if (user.workspace?.tenant.id?.toLowerCase() === match[1].toLowerCase()) return null;
+	return `/workspaces?next=${encodeURIComponent(pathname)}`;
+}

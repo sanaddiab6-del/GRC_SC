@@ -5,6 +5,11 @@
  * Environment: E2E_BASE_URL (frontend), E2E_PASSWORD (password of the seeded accounts below).
  * The accounts are created beforehand by the platform administrator (Q-P5-2, existing Users
  * screen / identity); every tenancy object is created here through the new screens.
+ *
+ * Phase 6 (docs/multi_tenant_phase6_design.md §5, Q-P6-8): the organization screens open in the
+ * selected workspace. A member with one workspace has it opened at login (Q-P6-2); a URL naming
+ * another tenant than the selected workspace goes to the selection page, which lists only the
+ * user's own workspaces (before Phase 6 the same URL answered 403).
  */
 import { expect, test, type Page } from '@playwright/test';
 
@@ -32,6 +37,14 @@ async function login(page: Page, email: string) {
 	await page.context().addCookies([
 		{ name: 'show_first_login_modal', value: 'false', url: new URL(page.url()).origin, secure: true }
 	]);
+	// Phase 6: one workspace is opened directly from the selection page (Q-P6-2)
+	await page.waitForLoadState('networkidle');
+}
+
+/** Phase 6: the selection page lists exactly `names` (the user's own workspaces). */
+async function expectWorkspaceChoices(page: Page, names: string[]) {
+	await expect(page).toHaveURL(/\/workspaces/);
+	await expect(page.getByTestId('workspace-name')).toHaveText(names);
 }
 
 async function pick(page: Page, scope: Page | ReturnType<Page['locator']>, field: string, label: string) {
@@ -114,8 +127,7 @@ test('platform administrator creates NCSC and Banking Group with the create-tena
 
 test('NCSC Tenant Administrator builds the §13 organization', async ({ page }) => {
 	await login(page, USERS.ncsc);
-	await page.goto('/organization');
-	await page.getByTestId('organization-tenant').filter({ hasText: 'NCSC' }).click();
+	await page.goto('/organization'); // Phase 6: opens in the selected workspace (NCSC)
 	await expect(page.getByTestId('organization-tenant-name')).toHaveText('NCSC');
 
 	// entity
@@ -172,9 +184,10 @@ test('NCSC Tenant Administrator builds the §13 organization', async ({ page }) 
 test('Banking Group administrator sees none of it', async ({ page }) => {
 	await login(page, USERS.bank);
 	await page.goto('/organization');
-	await expect(page.getByTestId('organization-tenant')).toHaveText(['Banking Group']);
-	const refused = await page.goto(`/organization/${ids.ncsc}/units`);
-	expect(refused?.status()).toBe(403);
+	await expect(page.getByTestId('organization-tenant-name')).toHaveText('Banking Group');
+	await page.goto(`/organization/${ids.ncsc}/units`);
+	await expectWorkspaceChoices(page, ['Banking Group']); // NCSC is not offered
+	await expect(page.locator('body')).not.toContainText(/Cybersecurity Department|Ministry of Health/);
 	for (const kind of ['units', 'positions', 'position-assignments', 'entities', 'audit-log']) {
 		const response = await page.request.get(`/organization/${ids.bank}/data/${kind}`);
 		const text = await response.text();
@@ -184,8 +197,9 @@ test('Banking Group administrator sees none of it', async ({ page }) => {
 
 test('platform administrator sees no organization data and is refused the organization screens', async ({ page }) => {
 	await login(page, USERS.admin);
-	const refused = await page.goto(`/organization/${ids.ncsc}/entities`);
-	expect(refused?.status()).toBe(403);
+	await page.goto(`/organization/${ids.ncsc}/entities`);
+	await expectWorkspaceChoices(page, []); // no membership: no workspace at all
+	await expect(page.getByTestId('workspace-none')).toBeVisible();
 	await page.goto('/platform-admin/audit-log');
 	const audit = await page.request.get('/platform-admin/data/audit-log');
 	expect(audit.status()).toBe(200);
@@ -205,9 +219,10 @@ test('suspending a membership removes that tenant only', async ({ page }) => {
 	await confirm(page);
 	await expect(row).toContainText('suspended');
 
-	await login(page, USERS.mof);
+	await login(page, USERS.mof); // only Banking Group is left: opened directly
 	await page.goto('/organization');
-	await expect(page.getByTestId('organization-tenant')).toHaveText(['Banking Group']);
-	expect((await page.goto(`/organization/${ids.ncsc}/units`))?.status()).toBe(403);
+	await expect(page.getByTestId('organization-tenant-name')).toHaveText('Banking Group');
+	await page.goto(`/organization/${ids.ncsc}/units`);
+	await expectWorkspaceChoices(page, ['Banking Group']);
 	expect((await page.goto(`/organization/${ids.bank}/units`))?.status()).toBe(200);
 });

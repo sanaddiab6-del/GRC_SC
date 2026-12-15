@@ -13,6 +13,7 @@ import {
 	dropRefusedSelection,
 	hasTenantWorkspace,
 	isUnscopedPath,
+	organizationRedirect,
 	workspaceHeaders
 } from '$lib/utils/tenancy';
 
@@ -118,6 +119,9 @@ export const handle: Handle = async ({ event, resolve }) =>
 				console.error('Error fetching feature flags', e);
 				event.locals.featureflags = {};
 			}
+			// Phase 6 (Q-P6-8): organization screens of another tenant than the selected workspace
+			const elsewhere = organizationRedirect(event.url.pathname, user);
+			if (elsewhere) redirect(302, elsewhere);
 		}
 
 		return await resolve(event, {

@@ -1,10 +1,10 @@
-// Multi-tenancy Phase 5, organization management (design §4): the tenants of the caller's own
-// memberships (GET /api/tenancy/tenants/ returns only those, B7). No tenant is sent here.
-import { listAll, platformApi } from '$lib/utils/tenancy';
-import { m } from '$paraglide/messages';
+// Multi-tenancy Phase 6 (design §5, Q-P6-8): organization management opens in the selected
+// workspace; without one, the user chooses a workspace first. (Phase 5 listed the member's
+// tenants here; switching is now the workspace switcher's job.)
+import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ fetch }) => {
-	const tenants = await listAll(platformApi(fetch), 'tenants/');
-	return { title: m.organizationManagement(), tenants: tenants.data };
+export const load: PageServerLoad = async ({ locals }) => {
+	const tenant = locals.user?.workspace?.tenant.id;
+	redirect(302, tenant ? `/organization/${tenant}/` : '/workspaces?next=%2Forganization');
 };
