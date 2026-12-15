@@ -48,6 +48,7 @@
 		{#if data.unit}
 			{#key data.unit}
 				<SuperForm
+					taintedMessage={null}
 					data={data.assignmentForm}
 					action="?/createAssignment"
 					dataType="json"

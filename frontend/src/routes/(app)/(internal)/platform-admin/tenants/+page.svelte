@@ -49,6 +49,7 @@
 	<div class="card bg-white p-4 shadow-sm space-y-3" data-testid="create-tenant">
 		<h2 class="text-lg font-semibold">{m.tenancyCreateTenant()}</h2>
 		<SuperForm
+			taintedMessage={null}
 			data={data.provisionForm}
 			action="?/provision"
 			dataType="json"

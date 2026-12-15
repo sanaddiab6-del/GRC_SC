@@ -14,8 +14,12 @@
 	}
 	const nodes = $derived(build(null));
 	const expanded = $derived(units.map((u) => u.id));
+	// TreeView items read open/children state when created: rebuild the tree when the units change
+	const signature = $derived(units.map((u) => `${u.id}:${u.parent ?? ''}:${u.name}`).join('|'));
 </script>
 
 <div data-testid="unit-tree">
-	<RecursiveTreeView {nodes} expandedNodes={expanded} padding="py-1 px-2" />
+	{#key signature}
+		<RecursiveTreeView {nodes} expandedNodes={expanded} padding="py-1 px-2" />
+	{/key}
 </div>

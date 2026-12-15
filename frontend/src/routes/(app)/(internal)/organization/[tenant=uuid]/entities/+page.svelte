@@ -37,6 +37,7 @@
 	{#if renaming}
 		{#key renaming.id}
 			<SuperForm
+				taintedMessage={null}
 				data={renameForm(renaming)}
 				action="?/renameEntity"
 				dataType="json"
@@ -54,6 +55,7 @@
 		{/key}
 	{/if}
 	<SuperForm
+		taintedMessage={null}
 		data={data.entityForm}
 		action="?/createEntity"
 		dataType="json"

@@ -60,6 +60,7 @@
 		{#if editing}
 			{#key editing.id}
 				<SuperForm
+					taintedMessage={null}
 					data={editForm(editing)}
 					action="?/updatePosition"
 					dataType="json"
@@ -79,6 +80,7 @@
 		{/if}
 		{#key data.entity}
 			<SuperForm
+				taintedMessage={null}
 				data={data.positionForm}
 				action="?/createPosition"
 				dataType="json"

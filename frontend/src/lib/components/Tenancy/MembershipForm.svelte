@@ -29,6 +29,7 @@
 </script>
 
 <SuperForm
+	taintedMessage={null}
 	{data}
 	{action}
 	dataType="json"
