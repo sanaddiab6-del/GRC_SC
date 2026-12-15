@@ -16,7 +16,8 @@ import {
 	WORKSPACE_CHANNEL,
 	WORKSPACE_LOCAL_KEYS,
 	WORKSPACE_SESSION_KEYS,
-	WORKSPACE_SWITCHED
+	WORKSPACE_SWITCHED,
+	WORKSPACE_TAB_ID
 } from './workspace';
 
 const SRC = join(process.cwd(), 'src');
@@ -67,7 +68,7 @@ describe('P6-T11 a switch leaves nothing of the previous workspace in the browse
 		expect(localStorage.getItem('tableStates')).toBeNull();
 		expect(win.location.assign).toHaveBeenCalledWith('/');
 		await tick();
-		expect(received).toEqual([WORKSPACE_SWITCHED]);
+		expect(received).toEqual([{ type: WORKSPACE_SWITCHED, tab: WORKSPACE_TAB_ID }]);
 		other.close();
 	});
 });
@@ -80,10 +81,22 @@ describe('P6-T11 other tabs and the back button (Q-P6-5, Q-P6-10)', () => {
 		sender.postMessage('something else');
 		await tick();
 		expect(win.location.reload).not.toHaveBeenCalled();
-		sender.postMessage(WORKSPACE_SWITCHED);
+		sender.postMessage({ type: WORKSPACE_SWITCHED, tab: 'another-tab' });
 		await tick();
 		expect(win.location.reload).toHaveBeenCalledTimes(1);
 		sender.close();
+		stop();
+	});
+
+	it('the switching tab does not reload itself: it loads the page it switched to', async () => {
+		// found by P6-T15: the tab's own watcher received the message and reloaded the current page,
+		// cancelling the navigation (on the selection page: reload, open again, reload, ...)
+		const win = fakeWindow();
+		const stop = watchWorkspaceSwitches(win);
+		completeWorkspaceSwitch('/analytics', win);
+		await tick();
+		expect(win.location.assign).toHaveBeenCalledWith('/analytics');
+		expect(win.location.reload).not.toHaveBeenCalled();
 		stop();
 	});
 

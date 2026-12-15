@@ -18,6 +18,17 @@ export const WORKSPACE_SESSION_KEYS = ['hideSuggestions', 'showAllEvents', 'expa
 
 export const WORKSPACE_CHANNEL = 'sanad-workspace';
 export const WORKSPACE_SWITCHED = 'switched';
+/**
+ * This tab. A BroadcastChannel delivers a message to every other channel object of the same name,
+ * including the watcher of the sending tab itself: the watcher ignores its own tab's message, or
+ * the tab would reload instead of loading the page it switched to.
+ */
+export const WORKSPACE_TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+export interface WorkspaceSwitchMessage {
+	type: typeof WORKSPACE_SWITCHED;
+	tab: string;
+}
 
 export function clearWorkspaceClientState() {
 	clearFocusMode();
@@ -43,7 +54,7 @@ export function clearWorkspaceClientState() {
 export function announceWorkspaceSwitch() {
 	try {
 		const channel = new BroadcastChannel(WORKSPACE_CHANNEL);
-		channel.postMessage(WORKSPACE_SWITCHED);
+		channel.postMessage({ type: WORKSPACE_SWITCHED, tab: WORKSPACE_TAB_ID } satisfies WorkspaceSwitchMessage);
 		channel.close();
 	} catch {
 		// BroadcastChannel unavailable: the other tabs follow at their next request
@@ -66,7 +77,8 @@ export function watchWorkspaceSwitches(win: Window = window): () => void {
 	try {
 		channel = new BroadcastChannel(WORKSPACE_CHANNEL);
 		channel.onmessage = (event) => {
-			if (event.data === WORKSPACE_SWITCHED) win.location.reload();
+			const message = event.data as Partial<WorkspaceSwitchMessage> | null;
+			if (message?.type === WORKSPACE_SWITCHED && message.tab !== WORKSPACE_TAB_ID) win.location.reload();
 		};
 	} catch {
 		channel = null;
