@@ -5,7 +5,7 @@
 | Specification | "Multi-Tenant Architecture Transformation Requirements" v1.0 (7 Dec 2026): §17 phase 6 ("Workspace interface: workspace selection, switching and entity selection"), §8 (workspace selection and switching); also §2 (tenant "workspace"; platform administrator), §5 (suspension), §6 (factor 3 "selected tenant", deny by default, backend enforcement), §7 (no untrusted tenant identifiers), §11 (tenant-level and entity-level reporting), §13, §14 (tests), §16, §18 ("Switch workspace → Tenant context switching") |
 | Branch | `feature/multi-tenant`, local; no push in this step |
 | Base | Phase 5 accepted, `1fe68f3` (tag `mt-phase5`) |
-| Status | **Design only, waiting for approval.** No code, no migration, no deployment. |
+| Status | **Approved on 2026-12-15** with the answers in §13; implementation follows §10. |
 | Rules | Test DB and the isolated e2e stack only; no push, no deploy, no rebuild of live containers, no Docker volume change. Phase 3 isolation must stay intact. Nothing that is not in the specification; where it is silent, an open question (§12); anything not in the specification is marked **NOT IN SPEC** and is not built without approval. |
 
 ---
@@ -369,3 +369,23 @@ Estimate: 4–6 working days.
 | Q-P6-11 | `current-user.permissions` inside a workspace (§3.3) | **A** computed for the selected workspace only (§8 "refresh all relevant permissions"); unchanged without a workspace. **B** keep today's union of every assignment (menus of other tenants' roles stay visible; the API still refuses). | **A** |
 
 Not proposed (**NOT IN SPEC**, not built unless you ask): a "default workspace" or "favourite workspace" preference, remembering the last workspace (Q-P6-6 B), a workspace per tab (Q-P6-5 C), workspace logos or colours, search inside the workspace list, engagement/project selection (deferred, Q-P2-11).
+
+---
+
+## 13. Decisions recorded on 2026-12-15 (design approval)
+
+| Question | Decision |
+|---|---|
+| Q-P6-1 | **A.** A new `X-Entity-Id` header, validated by the backend (in the selected tenant, active, in the membership's scope, otherwise 403), applied through the existing focus narrowing. |
+| Q-P6-2 | **A.** A user with exactly one workspace has it opened directly. |
+| Q-P6-3 | **A.** "Existing domains (no workspace)" is offered only to users who have access to legacy domains. |
+| Q-P6-4 | **A.** A workspace opens with "All authorized entities". The default-entity option (C) is **NOT IN SPEC** and is not implemented. |
+| Q-P6-5 | **A.** The other open tabs reload when one tab switches. A workspace per tab (C) is **NOT IN SPEC** and is not implemented. |
+| Q-P6-6 | **A.** The last workspace is not remembered after logout; the selection is cleared at logout and login. Remembering it (B) is **NOT IN SPEC**. |
+| Q-P6-7 | **A.** The legacy focus header is not sent while a tenant workspace is selected. |
+| Q-P6-8 | **A.** The `/organization/{tenant}/…` routes are kept; the URL tenant must equal the selected workspace, otherwise redirect to `/workspaces?next=` (never a switch on GET). |
+| Q-P6-9 | **A.** The home page opens after a switch. |
+| Q-P6-10 | **A.** A page restored by the back button (back-forward cache) is reloaded. |
+| Q-P6-11 | **A.** `current-user.permissions` is computed for the selected workspace only; unchanged without a workspace. |
+
+Anything found during implementation that this design or the specification does not cover is stopped and asked, not decided.
