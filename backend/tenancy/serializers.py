@@ -33,6 +33,16 @@ class TenantReadSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    MEMBER_VIEW_FIELDS = ("id", "identifier", "name", "status", "modules")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        permitted = self.context.get("tenant_permitted_ids")
+        if permitted is not None and instance.id not in permitted:
+            # read through the caller's own membership only (TenantViewSet, Phase 5 §13)
+            data = {k: v for k, v in data.items() if k in self.MEMBER_VIEW_FIELDS}
+        return data
+
 
 class TenantEntityReadSerializer(serializers.ModelSerializer):
     class Meta:

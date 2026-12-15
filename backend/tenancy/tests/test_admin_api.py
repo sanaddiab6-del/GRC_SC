@@ -224,3 +224,64 @@ def test_p5_t3_both_endpoints_are_read_only(w):
     entry = LogEntry.objects.first()
     assert client.get(f"{AUDIT}{entry.pk}/").status_code == 404  # list only, no detail route
     assert client.delete(f"{AUDIT}{entry.pk}/").status_code == 404
+
+
+# ------------------------------------------------ tenants of the caller's memberships (§13)
+
+TENANTS = "/api/tenancy/tenants/"
+MEMBER_VIEW = {"id", "identifier", "name", "status", "modules"}
+
+
+def _entity_admin(w):
+    """An Entity Administrator of Ministry of Finance (NCSC) and of Bank A (Banking Group): the
+    role's permissions are on the entity folders, not on the tenant folders."""
+    user = make_user("entity-admin")
+    for tenant in (w["ncsc"], w["bank"]):
+        services.create_membership(w["admin"], tenant=tenant, user=user,
+                                   roles=[role(RC.ENTITY_ADMINISTRATOR)],
+                                   entities=[tenant.default_entity], modules=MODULES)
+    return user
+
+
+def test_member_reads_the_tenants_of_own_active_memberships(w):
+    user = _entity_admin(w)
+    client = token_client(user)
+    rows = client.get(TENANTS).json()["results"]
+    assert {r["identifier"] for r in rows} == {"ncsc", "banking-group"}
+    assert all(set(r) == MEMBER_VIEW for r in rows)  # no folder, default entity or timestamps
+    detail = client.get(f"{TENANTS}{w['ncsc'].pk}/")
+    assert detail.status_code == 200 and set(detail.json()) == MEMBER_VIEW
+    # another member of NCSC only does not get Banking Group, by list or by id
+    other = token_client(w["reader"])
+    assert [r["identifier"] for r in other.get(TENANTS).json()["results"]] == ["ncsc"]
+    assert other.get(f"{TENANTS}{w['bank'].pk}/").status_code == 404
+
+
+def test_member_view_is_read_only(w):
+    user = _entity_admin(w)
+    client = token_client(user)
+    ncsc = w["ncsc"]
+    assert client.patch(f"{TENANTS}{ncsc.pk}/", {"name": "x"}, format="json").status_code in (403, 404)
+    assert client.post(f"{TENANTS}{ncsc.pk}/status/", {"status": "suspended"},
+                       format="json").status_code in (403, 404)
+    ncsc.refresh_from_db()
+    assert (ncsc.name, ncsc.status) == ("NCSC", "active")
+
+
+def test_suspended_membership_or_tenant_removes_the_tenant_only(w):
+    user = _entity_admin(w)
+    services.set_membership_status(w["admin"], user.tenant_memberships.get(tenant=w["ncsc"]), "suspended")
+    client = token_client(user)
+    assert [r["identifier"] for r in client.get(TENANTS).json()["results"]] == ["banking-group"]
+    assert client.get(f"{TENANTS}{w['ncsc'].pk}/").status_code == 404
+    services.set_tenant_status(w["admin"], w["bank"], "suspended")
+    assert client.get(TENANTS).json()["results"] == []
+
+
+def test_administrators_keep_the_full_tenant_rows(w):
+    full = {"folder", "default_entity", "created_at", "updated_at"} | MEMBER_VIEW
+    rows = token_client(w["ncsc_admin"]).get(TENANTS).json()["results"]
+    assert [r["identifier"] for r in rows] == ["ncsc"] and set(rows[0]) == full
+    rows = token_client(w["admin"]).get(TENANTS).json()["results"]
+    assert {r["identifier"] for r in rows} == {"ncsc", "banking-group"}
+    assert all(set(r) == full for r in rows)

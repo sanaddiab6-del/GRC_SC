@@ -96,6 +96,41 @@ class TenantViewSet(_TenancyViewSet):
     http_method_names = ["get", "post", "patch", "head", "options"]
     permission_overrides = {"status": "change_tenant", "provision": "add_tenant"}
 
+    # Phase 5 (design §4, decision in §13): a member reads the tenants of their own memberships,
+    # so that an Entity Administrator (whose permissions are on entity folders, not on the tenant
+    # folder) can pick the tenant on the organization screens. Same rule as the tenant header
+    # (middleware.tenant_selectable): an active membership in an active tenant. Read only, and
+    # only id, identifier, name, status and modules (TenantReadSerializer, "member_view").
+    def _member_tenant_ids(self) -> set:
+        return set(
+            TenantMembership.objects.filter(
+                user=self.request.user, status="active", tenant__status="active"
+            ).values_list("tenant_id", flat=True)
+        )
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action not in ("list", "retrieve"):
+            return queryset
+        self._permitted_ids = set(queryset.values_list("id", flat=True))
+        self._member_ids = self._member_tenant_ids()
+        return Tenant.objects.filter(id__in=self._permitted_ids | self._member_ids)
+
+    def check_object_permissions(self, request, obj):
+        if (
+            self.action == "retrieve"
+            and obj.id not in self._permitted_ids
+            and obj.id in self._member_ids
+        ):
+            return  # read through the caller's own active membership (see above)
+        super().check_object_permissions(request, obj)
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if self.action in ("list", "retrieve") and hasattr(self, "_permitted_ids"):
+            context["tenant_permitted_ids"] = self._permitted_ids
+        return context
+
     def create(self, request, *args, **kwargs):
         raise MethodNotAllowed("POST", detail="Use provision/ to create a tenant.")
 
