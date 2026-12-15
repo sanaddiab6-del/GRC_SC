@@ -2,6 +2,8 @@
 
 P3-T2  every list endpoint, per actor: no record of the other tenant (and none of either tenant for
        the platform administrator or a legacy-domain user). P3-T13: the two-tenant user switches.
+P6-T5  (Phase 6) the workspaces route, and every list endpoint with an entity selected: no record
+       of the other tenant, and nothing that the same caller does not see without the entity.
 P3-T3  every route called with the other tenant's ids in the path, the body and the filters:
        refused, no data of the other tenant in any answer, no row of the other tenant changed and
        no new link to it. Search (P3-T8), dashboards `?folder=` (P3-T9) and evidence attachments
@@ -364,11 +366,18 @@ def _filters(other) -> dict:
 # ---------------------------------------------------------------------------------- requests
 
 class Caller:
-    """Calls the API as one user with one selected tenant; a fresh token after a logout."""
+    """Calls the API as one user with one selected tenant (and, Phase 6, optionally one selected
+    entity); a fresh token after a logout."""
 
-    def __init__(self, user, tenant=None):
-        self.user, self.tenant = user, tenant
-        self.client = token_client(user, tenant)
+    def __init__(self, user, tenant=None, entity=None):
+        self.user, self.tenant, self.entity = user, tenant, entity
+        self.client = self._client()
+
+    def _client(self):
+        client = token_client(self.user, self.tenant)
+        if self.entity is not None:
+            client.defaults["HTTP_X_ENTITY_ID"] = str(self.entity.pk)
+        return client
 
     def __call__(self, method, path, data=None):
         kwargs = {"format": "json"} if method != "get" else {}
@@ -377,7 +386,7 @@ class Caller:
         except Exception as exc:  # noqa: BLE001 - an unhandled exception is a 500 of the route
             return 599, f"{type(exc).__name__}: {exc}".encode()
         if response.status_code == 401:
-            self.client = token_client(self.user, self.tenant)
+            self.client = self._client()
         return response.status_code, _content(response)
 
 
@@ -616,3 +625,56 @@ def test_p3_t9_dashboard_folder_filter_in_scope_or_404():
         assert status(ncsc_admin, ncsc, legacy, url) == 404  # a selected tenant hides legacy domains
         assert status(admin, None, own, url) == 404  # tenant folder, no tenant selected (B1, F2)
         assert status(admin, None, legacy, url) == 200  # legacy: unchanged (D4)
+
+
+UUID_RE = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def test_p6_t5_workspaces_route_and_entity_selection():
+    """Phase 6 design §9.1 P6-T5, §6 S2: the workspaces route is in the resolver sweep above (P3-T2
+    lists for six actors, P3-T3 ids and filters) and shows no other tenant to anyone; with an
+    entity selected, every list route shows no Banking Group data and nothing (no id) that the
+    same caller does not see with the tenant alone (the entity only narrows)."""
+    world = _world()
+    s = world["side"]
+    routes, _skipped = _routes()
+    assert "/api/tenancy/workspaces/" in {r[0] for r in routes}
+    for user, forbidden in ((s["bank"]["admin"], ["ncsc"]), (s["ncsc"]["admin"], ["bank"]),
+                            (world["admin"], ["ncsc", "bank"]), (world["legacy_user"], ["ncsc", "bank"])):
+        status, content = Caller(user)("get", "/api/tenancy/workspaces/")
+        assert status == 200
+        for key in forbidden:
+            assert _leaks(content, s[key], set()) == [], (user.email, key)
+    ncsc, bank = s["ncsc"], s["bank"]
+    mof = ncsc["tenant"].default_entity
+    moh = TenantEntity.objects.get(tenant=ncsc["tenant"], name="Ministry of Health")
+    whole = Caller(ncsc["admin"], ncsc["tenant"])
+    lists = [r for r in routes if not r[1] and "get" in r[2]]
+    leaks, widened, compared, own_mof = [], [], 0, 0
+    everything = {"limit": "100000"}
+    for entity in (mof, moh):
+        narrowed = Caller(ncsc["admin"], ncsc["tenant"], entity)
+        for path, _params, _methods, _model, _name in lists:
+            for query in ({}, _filters(bank)):
+                status, content = narrowed("get", path, query)
+                found = _leaks(content, bank, _sent(path, query))
+                if found:
+                    leaks.append((entity.name, path, bool(query), status, found[:3]))
+            status, content = narrowed("get", path, everything)
+            if status != 200:
+                continue
+            base_status, base = whole("get", path, everything)
+            extra = set(UUID_RE.findall(content)) - set(UUID_RE.findall(base)) - {
+                str(entity.pk).encode(), str(ncsc["admin"].pk).encode()}
+            if base_status == 200 and extra:
+                widened.append((entity.name, path, sorted(extra)[:3]))
+            compared += 1
+            if entity == mof and MARK["ncsc"].encode() in content:
+                own_mof += 1
+    print(f"\nentity pass: list routes {len(lists)}, compared {compared}, "
+          f"lists showing the caller's own records with MoF selected: {own_mof}")
+    assert own_mof > 50, "the entity pass must see the caller's own records (not a vacuous pass)"
+    problems = [_report(name, items) for name, items in (
+        ("leaks with an entity selected", leaks), ("ids seen only with an entity selected", widened))
+        if items]
+    assert not problems, "\n".join(problems)

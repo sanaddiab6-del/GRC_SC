@@ -389,3 +389,11 @@ Not proposed (**NOT IN SPEC**, not built unless you ask): a "default workspace" 
 | Q-P6-11 | **A.** `current-user.permissions` is computed for the selected workspace only; unchanged without a workspace. |
 
 Anything found during implementation that this design or the specification does not cover is stopped and asked, not decided.
+
+Decisions asked during implementation (2026-12-15):
+
+| Point | Decision |
+|---|---|
+| `GET /api/tenancy/workspaces/` with a workspace selected (found by the sweep P3-T2: the two-tenant user, with NCSC selected, saw the Banking Group workspace and its entity id in that answer) | **Only the selected workspace** is returned when `X-Tenant-Id` is sent; without it, all of the caller's workspaces. The selection page and the switcher call it without a workspace. The Phase 3 sweep rule stays strict, with no exception. |
+| `current-user` new fields (§3.3) versus "answer unchanged" (§5) | `workspaces_available` and `workspace` are added **only** when the user has at least one workspace or one is selected; users without memberships get exactly the old answer. |
+| MFA setup page (`/setup-mfa`) | Treated as an authentication page (§4.3): no workspace header, no redirect to the selection page. |

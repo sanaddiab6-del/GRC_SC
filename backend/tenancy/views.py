@@ -478,3 +478,48 @@ class CatalogueView(APIView):
             )
         modules = [{"key": key, "label": spec["label"]} for key, spec in MODULES.items()]
         return Response({"modules": modules, "roles": out_roles})
+
+
+class WorkspacesView(APIView):
+    """`GET /api/tenancy/workspaces/` (Phase 6 design §3.1, spec §8): the caller's own workspaces.
+
+    One row per tenant where the caller holds an active membership and the tenant is active (the
+    rule of the tenant header, `middleware.tenant_selectable`), with the active entities inside
+    that membership's scope (every active entity when it covers all entities). Read-only, the
+    caller's own data only: no roles, modules, folders or other users. A platform administrator
+    without memberships gets an empty list.
+
+    Decision 2026-12-15 (design §13): with a tenant selected (X-Tenant-Id, validated by the
+    middleware) only that workspace is returned, so no answer shows another workspace while one is
+    selected. The selection page and the switcher call it without a workspace."""
+
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        from .middleware import selectable_entities, tenant_selectable
+
+        user = request.user
+        rows = []
+        memberships = (
+            TenantMembership.objects.filter(user=user, status="active", tenant__status="active")
+            .select_related("tenant")
+            .order_by("tenant__name", "tenant__identifier")
+        )
+        selected = selected_tenant_var.get()
+        if selected is not None:
+            memberships = memberships.filter(tenant_id=selected)
+        for membership in memberships:
+            tenant = membership.tenant
+            if not tenant_selectable(user, tenant.pk):
+                continue
+            entities = selectable_entities(user, tenant.pk).order_by("name").values("id", "name")
+            rows.append(
+                {
+                    "id": str(tenant.pk),
+                    "identifier": tenant.identifier,
+                    "name": tenant.name,
+                    "entities": [{"id": str(e["id"]), "name": e["name"]} for e in entities],
+                }
+            )
+        return Response(rows)

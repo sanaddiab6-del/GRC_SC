@@ -251,7 +251,47 @@ class CurrentUserView(views.APIView):
             "has_mfa_enabled": request.user.has_mfa_enabled(),
             "is_superuser": request.user.is_superuser,
         }
+        _add_workspace(request, res_data)
         return Response(res_data, status=HTTP_200_OK)
+
+
+def _add_workspace(request, res_data) -> None:
+    """Multi-tenancy Phase 6 (docs/multi_tenant_phase6_design.md §3.3, Q-P6-11).
+
+    With a tenant selected (validated by the tenant middleware), `permissions` describes that
+    workspace only: the codenames of `domain_permissions`, which the engine already scopes to the
+    selected tenant (and entity). The answer also identifies the selection (`workspace`) and how
+    many workspaces the user may select (`workspaces_available`). Users with no workspace and no
+    selection get exactly the answer they got before Phase 6 (no new field)."""
+    from django.contrib.auth.models import Permission
+
+    from tenancy.middleware import selectable_tenant_ids
+    from tenancy.models import Tenant, TenantEntity
+
+    tenant_id = getattr(request, "selected_tenant_id", None)
+    available = len(selectable_tenant_ids(request.user))
+    if tenant_id is None and available == 0:
+        return
+    workspace = None
+    if tenant_id is not None:
+        tenant = Tenant.objects.filter(pk=tenant_id).values("id", "name").first()
+        entity = None
+        entity_id = getattr(request, "selected_entity_id", None)
+        if entity_id is not None:
+            row = TenantEntity.objects.filter(pk=entity_id).values("id", "name").first()
+            entity = {"id": str(row["id"]), "name": row["name"]} if row else None
+        workspace = {"tenant": {"id": str(tenant["id"]), "name": tenant["name"]}, "entity": entity}
+        codenames = set().union(*res_data["domain_permissions"].values()) if res_data[
+            "domain_permissions"] else set()
+        res_data["permissions"] = {
+            codename: {"str": name}
+            for codename, name in Permission.objects.filter(codename__in=codenames).values_list(
+                "codename", "name"
+            )
+            if codename
+        }
+    res_data["workspaces_available"] = available
+    res_data["workspace"] = workspace
 
 
 class SessionTokenView(views.APIView):

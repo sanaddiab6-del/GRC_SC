@@ -10,6 +10,7 @@ from .views import (
     TenantEntityViewSet,
     TenantMembershipViewSet,
     TenantViewSet,
+    WorkspacesView,
 )
 
 router = routers.DefaultRouter()
@@ -24,4 +25,6 @@ router.register(r"audit-log", AuditLogViewSet, basename="tenancy-audit-log")
 
 urlpatterns = [
     path("catalogue/", CatalogueView.as_view(), name="tenancy-catalogue"),
+    # Phase 6 (design §3.1): read-only, the caller's own workspaces
+    path("workspaces/", WorkspacesView.as_view(), name="tenancy-workspaces"),
 ] + router.urls

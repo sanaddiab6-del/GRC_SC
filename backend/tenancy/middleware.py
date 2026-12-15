@@ -97,6 +97,16 @@ def selectable_entities(user, tenant_id):
     return entities
 
 
+def selectable_tenant_ids(user) -> list:
+    """Phase 6 §3.1/§3.3: the tenants `user` may select (active membership, active tenant)."""
+    from tenancy.models import TenantMembership
+
+    ids = TenantMembership.objects.filter(
+        user=user, status="active", tenant__status="active"
+    ).values_list("tenant_id", flat=True)
+    return [t for t in ids if tenant_selectable(user, t)]
+
+
 def entity_folder(user, tenant_id, entity_id) -> Optional[UUID]:
     """The folder of `entity_id` if the user may select it in `tenant_id`, else None."""
     row = selectable_entities(user, tenant_id).filter(pk=entity_id).values_list("folder_id", flat=True)
@@ -120,6 +130,7 @@ class TenantContextMiddleware:
 
     def __call__(self, request):
         tenant_id = None
+        entity_selected = None
         focus_entity = None
         user = None
         raw = request.headers.get(HEADER)
@@ -146,11 +157,13 @@ class TenantContextMiddleware:
                         logger.warning("entity selection refused", path=request.path)
                         return _refuse("You do not have access to this entity.", CODE_ENTITY)
                     focus_entity = folder_id
+                    entity_selected = entity_id
             elif raw:
                 # unchanged: a malformed tenant header is refused even before authentication
                 if _uuid(raw) is None:
                     return _refuse("Invalid tenant identifier.", CODE_TENANT)
         request.selected_tenant_id = tenant_id
+        request.selected_entity_id = entity_selected  # Phase 6: validated above, or None
         token = selected_tenant_var.set(tenant_id)
         focus_token = focus_folder_id_var.set(focus_entity) if focus_entity is not None else None
         try:
