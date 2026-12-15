@@ -10,7 +10,8 @@ or `E2E_BACKEND_IMAGE`) with this checkout's backend code mounted read-only. The
 is published on `127.0.0.1:18000` only. No live container, network or volume is used.
 
 Check the available memory before `up` (the stack needs about 1.5 GB, plus Vite and a
-browser on the host).
+browser on the host). With `E2E_LOW_MEMORY=1` set for `up`, the backend runs one gunicorn
+worker and PostgreSQL uses small buffers.
 
 ## Commands
 
@@ -26,6 +27,7 @@ bash frontend/tests/e2e/stack/stack.sh <command>
 | `fix` | Works around a known pre-existing issue, on this throw-away database only: an empty database cannot pass `core 0152` (design doc, "Known pre-existing issue — not fixed"). Records 0152 as applied, finishes the migrations (startup sync creates the built-in roles), creates the platform administrator. The last line printed is the number of unapplied migrations: expect `0`. |
 | `seed` | Creates the three other test accounts (no tenant data). |
 | `demo` | Optional, for a manual review: creates the demo tenant data below (`demo.py`, written through the tenancy services, as the screens do). Does nothing if a tenant already exists. Do not run it before the Playwright scenario, which creates its own tenants. |
+| `workspaces` | Phase 6 (P6-T15): adds the workspace-scenario data on top of `demo` (`workspaces.py`, below). Run `demo` first. |
 | `snapshot` / `reset` | `snapshot` keeps the current database as a template; `reset` returns to it (and restarts the backend, which reloads the mounted code). Used to re-run the scenario on a clean database. |
 | `down` | Removes the containers and the network. |
 
@@ -74,3 +76,29 @@ E2E_BASE_URL=http://localhost:5180 E2E_PASSWORD='E2e-Pass-2026!x' \
 The repository's `playwright.config.ts` starts its own preview server; to use the Vite
 server above instead, run with a config that sets `use.baseURL` to `E2E_BASE_URL` and no
 `webServer`. The scenario creates its own tenants, so run `reset` before running it again.
+
+## Phase 6: workspace data (`workspaces`) and the scenario (P6-T15)
+
+`workspaces` (after `demo`) gives both tenants the modules `control_management` (applied
+controls) and `dashboards_reports` (dashboard counters), and adds:
+
+| Account | Workspaces |
+|---|---|
+| `multi@e2e.test` | Reader in NCSC (all entities) and in Banking Group (Bank A): sees the selection page with both, and the switcher with the entity choice |
+| `mof-only@e2e.test` | Reader in NCSC, Ministry of Finance only: the one workspace opens at once |
+| `legacy@e2e.test` | No membership; Domain Manager of the existing domain "Legacy Domain": no change |
+
+and one applied control per entity (`MoF E2E control`, `MoH E2E control`, `Bank A E2E control`,
+`Legacy E2E control`). After `demo` alone, `mof-user@e2e.test` also has two workspaces (NCSC and
+Banking Group) and sees the selection page.
+
+The scenario (`frontend/tests/functional/multi-tenant-workspace.test.ts`), after `up`, `fix`,
+`seed`, `demo`, `workspaces`, with the Vite server running:
+
+```
+E2E_BASE_URL=http://localhost:5180 E2E_PASSWORD='E2e-Pass-2026!x' \
+  pnpm exec playwright test tests/functional/multi-tenant-workspace.test.ts --project=chromium --workers=1
+```
+
+(with a config that uses the Vite server, as for P5-T10). Test 5 suspends and re-activates an
+entity, a membership and a tenant, and puts them back as they were.
