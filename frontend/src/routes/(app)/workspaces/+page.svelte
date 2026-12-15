@@ -46,6 +46,9 @@
 		<form method="POST" action="?/open" use:enhance={submit} bind:this={autoForm} class="hidden">
 			<input type="hidden" name="tenant" value={data.autoOpen} />
 			<input type="hidden" name="next" value={data.next} />
+			{#if data.notice}
+				<input type="hidden" name="notice" value={data.notice} />
+			{/if}
 		</form>
 	{/if}
 

@@ -4,6 +4,8 @@
  * when the backend accepts it; a refusal is shown as returned; one workspace opens directly; no
  * GET changes the selection; members without a selection are sent here.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { apiResponse, calls, mockFetch } from '../../../tests/tenancyTestKit';
@@ -11,6 +13,8 @@ import { apiResponse, calls, mockFetch } from '../../../tests/tenancyTestKit';
 vi.mock('sveltekit-flash-message/server', () => ({ setFlash: vi.fn() }));
 
 import { BASE_API_URL } from '$lib/utils/constants';
+import { safeTranslate } from '$lib/utils/i18n';
+import { setFlash } from 'sveltekit-flash-message/server';
 import { needsWorkspaceSelection, workspaceNext } from '$lib/utils/tenancy';
 
 const page = await import('./+page.server');
@@ -38,13 +42,17 @@ function jar(values: Record<string, string> = {}) {
 	};
 }
 
-function loadEvent(fetch: any, options: { next?: string; domains?: string[]; cookies?: any } = {}) {
+function loadEvent(
+	fetch: any,
+	options: { next?: string; domains?: string[]; cookies?: any; flash?: { type: string; message: string } } = {}
+) {
 	const url = new URL(`http://localhost/workspaces${options.next ? `?next=${options.next}` : ''}`);
 	return {
 		fetch,
 		url,
 		cookies: options.cookies ?? jar(),
-		locals: { user: { id: 'u', accessible_domains: options.domains ?? [] } }
+		locals: { user: { id: 'u', accessible_domains: options.domains ?? [] } },
+		parent: async () => ({ flash: options.flash })
 	} as any;
 }
 
@@ -183,5 +191,44 @@ describe('P6-T10 members without a selection are sent to the selection page', ()
 			expect(needsWorkspaceSelection(member, cookies(), path)).toBe(false);
 		expect(needsWorkspaceSelection(member, cookies({ workspace_tenant: 'legacy' }), '/analytics')).toBe(false);
 		expect(needsWorkspaceSelection(null, cookies(), '/analytics')).toBe(false);
+	});
+});
+
+describe('decisions of 2026-12-15 (P6-T15 findings 1 and 2): refusal messages reach the screen', () => {
+	const unavailable = { type: 'warning', message: safeTranslate('workspaceNoLongerAvailable') };
+
+	it('finding 2: sent here by a refusal with one workspace left, the auto-open carries the message', async () => {
+		const one = [ROWS[0]];
+		expect((await page.load(loadEvent(mockFetch(200, one), { flash: unavailable })) as any).notice).toBe(
+			'workspaceNoLongerAvailable'
+		);
+		// not on a normal login, not when the list is shown (the message stays visible there)
+		expect((await page.load(loadEvent(mockFetch(200, one))) as any).notice).toBeNull();
+		expect((await page.load(loadEvent(mockFetch(200, ROWS), { flash: unavailable })) as any).notice).toBeNull();
+		const other = { type: 'warning', message: 'something else' };
+		expect((await page.load(loadEvent(mockFetch(200, one), { flash: other })) as any).notice).toBeNull();
+	});
+
+	it('finding 2: the accepted auto-open sets the message again for the page that opens', async () => {
+		vi.mocked(setFlash).mockClear();
+		const ok = mockFetch(200, { id: 'u' });
+		await (page.actions.open as any)(actionEvent(ok, { tenant: T, next: '/', notice: 'workspaceNoLongerAvailable' }));
+		expect(setFlash).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(setFlash).mock.calls[0][0]).toEqual(unavailable);
+		// an ordinary choice, or a refused one, sets nothing
+		await (page.actions.open as any)(actionEvent(mockFetch(200, { id: 'u' }), { tenant: T, next: '/' }));
+		const refused = mockFetch(403, { detail: 'x', code: 'tenant_not_selectable' });
+		await (page.actions.open as any)(
+			actionEvent(refused, { tenant: T, next: '/', notice: 'workspaceNoLongerAvailable' })
+		);
+		expect(setFlash).toHaveBeenCalledTimes(1);
+	});
+
+	it('finding 1: the flash message is loaded once, by the (app) layout only', () => {
+		const routes = join(process.cwd(), 'src', 'routes', '(app)');
+		expect(readFileSync(join(routes, '+layout.server.ts'), 'utf-8')).toContain('loadFlash(');
+		expect(readFileSync(join(routes, '(internal)', '+layout.server.ts'), 'utf-8')).not.toMatch(
+			/import\s*\{[^}]*loadFlash/
+		);
 	});
 });
