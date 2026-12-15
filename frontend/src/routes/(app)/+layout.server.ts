@@ -1,7 +1,11 @@
 import type { LayoutServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { loadFlash } from 'sveltekit-flash-message/server';
-import { needsWorkspaceSelection } from '$lib/utils/tenancy';
+import {
+	LEGACY_WORKSPACE,
+	needsWorkspaceSelection,
+	WORKSPACE_TENANT_COOKIE
+} from '$lib/utils/tenancy';
 
 const loginPageRegex = /^[a-zA-Z0-9]+:\/\/[^\/]+\/login\/?.*$/;
 
@@ -39,5 +43,11 @@ export const load = loadFlash(async ({ locals, url, cookies, request }) => {
 			});
 		}
 	}
-	return { user: locals.user, settings: locals.settings, featureflags: locals.featureflags };
+	return {
+		user: locals.user,
+		settings: locals.settings,
+		featureflags: locals.featureflags,
+		// Phase 6 (design §4.5): display only, "Existing domains" chosen (Q-P6-3)
+		workspaceLegacy: cookies.get(WORKSPACE_TENANT_COOKIE) === LEGACY_WORKSPACE
+	};
 }) satisfies LayoutServerLoad;

@@ -51,10 +51,10 @@ export function announceWorkspaceSwitch() {
 }
 
 /** After the server accepted a selection: clear, notify, and load the page fully (§4.4). */
-export function completeWorkspaceSwitch(location: string) {
+export function completeWorkspaceSwitch(location: string, win: Window = window) {
 	clearWorkspaceClientState();
 	announceWorkspaceSwitch();
-	window.location.assign(location);
+	win.location.assign(location);
 }
 
 /**

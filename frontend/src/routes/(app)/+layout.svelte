@@ -18,6 +18,8 @@
 	} from '$lib/utils/stores';
 	import { getCookie, deleteCookie } from '$lib/utils/cookies';
 	import { browser } from '$app/environment';
+	import { onMount } from 'svelte';
+	import { watchWorkspaceSwitches } from '$lib/utils/workspace';
 	import { page } from '$app/stores';
 	import { m } from '$paraglide/messages';
 
@@ -131,6 +133,10 @@
 			}
 		}
 	});
+
+	// Multi-tenancy Phase 6 (design §4.4, §4.7, Q-P6-5, Q-P6-10): reload when another tab
+	// switched the workspace, and when a page comes back from the back-forward cache
+	onMount(() => watchWorkspaceSwitches());
 
 	// $inspect(data);
 </script>
