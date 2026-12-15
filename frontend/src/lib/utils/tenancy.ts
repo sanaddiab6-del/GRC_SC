@@ -15,7 +15,7 @@
  */
 import { BASE_API_URL } from '$lib/utils/constants';
 import { safeTranslate } from '$lib/utils/i18n';
-import { fail, type RequestEvent } from '@sveltejs/kit';
+import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { setFlash } from 'sveltekit-flash-message/server';
 import { message, setError, superValidate } from 'sveltekit-superforms/server';
 import type { SuperValidated } from 'sveltekit-superforms';
@@ -177,4 +177,121 @@ export function apiAction<S extends AnyZodObject>(options: {
 				: await api(request.path, { method: request.method, body: request.body });
 		return actionResult(event, form, result, options.success());
 	};
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Multi-tenancy Phase 6: the selected workspace (docs/multi_tenant_phase6_design.md §4).
+ *
+ * The selection is kept in two cookies set only by the server (the `/workspaces` form actions):
+ * `workspace_tenant` (a tenant id, or `legacy` for "Existing domains", Q-P6-3) and
+ * `workspace_entity` (an entity id). They are only carriers: every backend call made through
+ * `handleFetch` sends them as `X-Tenant-Id` / `X-Entity-Id`, and the backend validates them on
+ * every call (active membership in an active tenant; active entity inside the membership scope),
+ * otherwise 403 with a stable code. The frontend decides nothing.
+ * ---------------------------------------------------------------------------------------------- */
+
+export const ENTITY_HEADER = 'X-Entity-Id';
+export const WORKSPACE_TENANT_COOKIE = 'workspace_tenant';
+export const WORKSPACE_ENTITY_COOKIE = 'workspace_entity';
+/** "Existing domains (no workspace)" (Q-P6-3): no tenant header is sent. */
+export const LEGACY_WORKSPACE = 'legacy';
+export const CODE_TENANT_REFUSED = 'tenant_not_selectable';
+export const CODE_ENTITY_REFUSED = 'entity_not_selectable';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Pages whose calls never carry the workspace (§4.3): the selection page (it must work when the
+ * stored workspace was revoked), platform administration (never in a tenant, Phase 5 §5), and
+ * the authentication pages (no workspace before authentication; MFA setup is part of them).
+ */
+const UNSCOPED_PREFIXES = [
+	'/workspaces',
+	'/platform-admin',
+	'/login',
+	'/logout',
+	'/password-reset',
+	'/first-connexion',
+	'/register',
+	'/sso',
+	'/setup-mfa'
+];
+
+export function isUnscopedPath(pathname: string): boolean {
+	return UNSCOPED_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'));
+}
+
+interface CookieReader {
+	get(name: string): string | undefined;
+}
+
+/** The headers of the stored selection (nothing for "Existing domains" or no selection). */
+export function workspaceHeaders(cookies: CookieReader): Record<string, string> {
+	const tenant = cookies.get(WORKSPACE_TENANT_COOKIE) ?? '';
+	if (!UUID_RE.test(tenant)) return {};
+	const headers: Record<string, string> = { [TENANT_HEADER]: tenant };
+	const entity = cookies.get(WORKSPACE_ENTITY_COOKIE) ?? '';
+	if (UUID_RE.test(entity)) headers[ENTITY_HEADER] = entity;
+	return headers;
+}
+
+/** True when a tenant workspace (not "Existing domains") is stored. */
+export function hasTenantWorkspace(cookies: CookieReader): boolean {
+	return UUID_RE.test(cookies.get(WORKSPACE_TENANT_COOKIE) ?? '');
+}
+
+export const WORKSPACE_COOKIE_OPTIONS = {
+	httpOnly: true,
+	sameSite: 'lax' as const,
+	path: '/',
+	secure: true
+};
+
+interface CookieJar extends CookieReader {
+	set(name: string, value: string, options: typeof WORKSPACE_COOKIE_OPTIONS): void;
+	delete(name: string, options: { path: string }): void;
+}
+
+/** Store a selection the backend has accepted. `entity` null = "All authorized entities". */
+export function setWorkspaceCookies(cookies: CookieJar, tenant: string, entity: string | null) {
+	cookies.set(WORKSPACE_TENANT_COOKIE, tenant, WORKSPACE_COOKIE_OPTIONS);
+	if (entity) cookies.set(WORKSPACE_ENTITY_COOKIE, entity, WORKSPACE_COOKIE_OPTIONS);
+	else cookies.delete(WORKSPACE_ENTITY_COOKIE, { path: '/' });
+}
+
+/** Login, logout, revocation (Q-P6-6, §4.8): nothing of a selection is remembered. */
+export function clearWorkspaceCookies(cookies: CookieJar) {
+	cookies.delete(WORKSPACE_TENANT_COOKIE, { path: '/' });
+	cookies.delete(WORKSPACE_ENTITY_COOKIE, { path: '/' });
+}
+
+/** The refusal code of a backend answer (§3.4), or null. */
+export function refusalCode(status: number, body: any): string | null {
+	if (status !== 403 || !body || typeof body !== 'object') return null;
+	return body.code === CODE_TENANT_REFUSED || body.code === CODE_ENTITY_REFUSED ? body.code : null;
+}
+
+/** Headers of the current-user call made by the session check: none on the unscoped pages. */
+export function currentUserWorkspaceHeaders(event: { url: URL; cookies: CookieReader }) {
+	return isUnscopedPath(event.url.pathname) ? {} : workspaceHeaders(event.cookies);
+}
+
+/**
+ * §4.8: when the backend refuses the stored selection, drop it and send the user on, logged in.
+ * Tenant refused → both cookies deleted, to `/workspaces`; entity refused → the entity cookie
+ * only, same page (all authorized entities). Any other answer: nothing happens here.
+ */
+export async function dropRefusedSelection(event: any, response: Response): Promise<void> {
+	if (response.status !== 403) return;
+	const code = refusalCode(response.status, await response.clone().json().catch(() => null));
+	if (code === CODE_TENANT_REFUSED) {
+		clearWorkspaceCookies(event.cookies);
+		setFlash({ type: 'warning', message: safeTranslate('workspaceNoLongerAvailable') }, event);
+		redirect(302, `/workspaces?next=${encodeURIComponent(event.url.pathname)}`);
+	}
+	if (code === CODE_ENTITY_REFUSED) {
+		event.cookies.delete(WORKSPACE_ENTITY_COOKIE, { path: '/' });
+		setFlash({ type: 'warning', message: safeTranslate('entityNoLongerAvailable') }, event);
+		redirect(302, event.url.pathname + event.url.search);
+	}
 }

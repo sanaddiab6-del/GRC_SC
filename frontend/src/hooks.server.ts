@@ -6,6 +6,15 @@ import { setFlash } from 'sveltekit-flash-message/server';
 
 import { loadFeatureFlags } from '$lib/feature-flags';
 import { paraglideMiddleware } from '$paraglide/server';
+import {
+	TENANT_HEADER as TENANT_HEADER_NAME,
+	clearWorkspaceCookies,
+	currentUserWorkspaceHeaders,
+	dropRefusedSelection,
+	hasTenantWorkspace,
+	isUnscopedPath,
+	workspaceHeaders
+} from '$lib/utils/tenancy';
 
 async function ensureCsrfToken(event: RequestEvent): Promise<string> {
 	let csrfToken = event.cookies.get('csrftoken') || '';
@@ -34,6 +43,7 @@ function logoutUser(event: RequestEvent) {
 	if (allauthSessionToken) {
 		event.cookies.delete('allauth_session_token', { path: '/' });
 	}
+	clearWorkspaceCookies(event.cookies); // Q-P6-6
 	redirect(302, `/login?next=${event.url.pathname}`);
 }
 
@@ -44,13 +54,17 @@ async function validateUserSession(event: RequestEvent): Promise<User | null> {
 	const allauthSessionToken = event.cookies.get('allauth_session_token');
 	if (!allauthSessionToken) logoutUser(event);
 
+	// Phase 6 (design §3.3, §4.3, §4.8): the current user is answered for the selected workspace,
+	// and a refused selection is dropped (the user stays logged in)
 	const res = await fetch(`${BASE_API_URL}/iam/current-user/`, {
 		credentials: 'include',
 		headers: {
 			'content-type': 'application/json',
-			Authorization: `Token ${token}`
+			Authorization: `Token ${token}`,
+			...currentUserWorkspaceHeaders(event)
 		}
 	});
+	await dropRefusedSelection(event, res);
 
 	if (!res.ok) logoutUser(event);
 
@@ -136,10 +150,18 @@ export const handleFetch: HandleFetch = async ({ request, fetch, event }) => {
 			request.headers.set('Authorization', `Token ${token}`);
 		}
 
-		// Inject focus folder ID header from cookie
+		// Phase 6 (design §4.3): the selected workspace goes with every backend call, except on the
+		// unscoped pages and when the caller already chose the tenant (organization screens)
+		if (!isUnscopedPath(event.url.pathname) && !request.headers.has(TENANT_HEADER_NAME)) {
+			for (const [name, value] of Object.entries(workspaceHeaders(event.cookies))) {
+				request.headers.set(name, value);
+			}
+		}
+
+		// Inject focus folder ID header from cookie; not inside a tenant workspace (Q-P6-7)
 		const focusFolderId = event.cookies.get('focus_folder_id');
 		const focusModeEnabled = event.locals.featureflags?.focus_mode ?? false;
-		if (focusFolderId && focusModeEnabled) {
+		if (focusFolderId && focusModeEnabled && !hasTenantWorkspace(event.cookies)) {
 			request.headers.set('X-Focus-Folder-Id', focusFolderId);
 		}
 		if (unsafeMethods.has(request.method) && csrfToken) {

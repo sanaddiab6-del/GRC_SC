@@ -1,4 +1,5 @@
 import { BASE_API_URL } from '$lib/utils/constants';
+import { clearWorkspaceCookies } from '$lib/utils/tenancy';
 import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 
@@ -7,6 +8,7 @@ export const load: PageServerLoad = async ({ fetch, locals, params, cookies }) =
 		redirect(302, locals.user.is_auditee ? '/auditee-dashboard' : '/analytics');
 	}
 
+	clearWorkspaceCookies(cookies); // Phase 6 Q-P6-6
 	cookies.set('token', params.token, {
 		httpOnly: true,
 		sameSite: 'lax',

@@ -1,4 +1,5 @@
 import { getSecureRedirect } from '$lib/utils/helpers';
+import { clearWorkspaceCookies } from '$lib/utils/tenancy';
 
 import { ALLAUTH_API_URL, BASE_API_URL } from '$lib/utils/constants';
 import { loginSchema } from '$lib/utils/schemas';
@@ -99,6 +100,7 @@ export const actions: Actions = {
 			return { form };
 		}
 
+		clearWorkspaceCookies(cookies); // Phase 6 Q-P6-6: no workspace is remembered across logins
 		cookies.set('token', res.meta.access_token, {
 			httpOnly: true,
 			sameSite: 'lax',
@@ -148,6 +150,7 @@ export const actions: Actions = {
 			return fail(response.status, { form });
 		}
 
+		clearWorkspaceCookies(event.cookies); // Phase 6 Q-P6-6
 		event.cookies.set('token', response.meta.access_token, {
 			httpOnly: true,
 			sameSite: 'lax',

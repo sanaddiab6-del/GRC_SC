@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { ALLAUTH_API_URL, BASE_API_URL } from '$lib/utils/constants';
+import { clearWorkspaceCookies } from '$lib/utils/tenancy';
 
 export const GET = async ({ locals }) => {
 	if (!locals.user) {
@@ -21,6 +22,7 @@ export const POST = async ({ fetch, cookies }) => {
 
 	cookies.delete('token', { path: '/' });
 	cookies.delete('allauth_session_token', { path: '/' });
+	clearWorkspaceCookies(cookies); // Phase 6 Q-P6-6
 
 	redirect(302, '/login');
 };

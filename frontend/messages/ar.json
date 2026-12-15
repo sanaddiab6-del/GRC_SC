@@ -1180,6 +1180,8 @@
 	"tenancyChooseEntity": "اختر كياناً",
 	"tenancyChooseUnit": "اختر وحدة",
 	"tenancyNoTenant": "ليست لديك عضوية في أي مستأجر.",
+	"workspaceNoLongerAvailable": "مساحة العمل هذه لم تعد متاحة لك. اختر مساحة عمل أخرى.",
+	"entityNoLongerAvailable": "هذا الكيان لم يعد متاحاً لك. تُعرض الآن جميع الكيانات المصرّح لك بها.",
 	"tenancyOpen": "فتح",
 	"tenancyConfirmStatus": "تغيير الحالة إلى {status}؟",
 	"tenancyConfirmDelete": "حذف هذا العنصر؟ يتحقق الخادم من السماح بذلك.",
