@@ -400,3 +400,13 @@ Decisions asked during implementation (2026-12-15):
 | P6-T15 finding 1: the §4.8 message after a refused entity never appeared. Pre-existing cause: both `(app)/+layout.server.ts` and `(app)/(internal)/+layout.server.ts` called `loadFlash`; the second found the cookie consumed and its `flash: undefined` hid the message on every internal page (any message sent with a server redirect) | The duplicate is removed: the flash message is loaded once, by the `(app)` layout. |
 | P6-T15 finding 2: a refused workspace with exactly one workspace left: the message showed on the selection page, then the auto-open (Q-P6-2) left the page at once | Auto-open stays; the message is set again by the accepted auto-open, so it is shown on the page that opens. |
 | P6-T15 finding 3: a click on the selection page or the switcher before the page's JavaScript is loaded posts the form without JavaScript: the selection is stored, but the page stays, the browser stores are not cleared and the other tabs are not told | Left as it is (known limitation): the backend validates every call; another click or any navigation continues. |
+
+## 14. Known limitations and follow-ups (recorded at Phase 6 acceptance, 2026-12-15)
+
+Recorded only; none of these is fixed in Phase 6. Each needs its own decision before any change.
+
+| # | Point | Effect today |
+|---|---|---|
+| L1 | **Click before the page's JavaScript is loaded** (P6-T15 finding 3). A click on the selection page or the workspace switcher before hydration posts the form without JavaScript. | The selection is stored, but the page stays on `/workspaces?/open`, the browser stores are not cleared and other tabs are not told. Opening any page afterwards uses the new workspace. Left as a known limitation by decision. |
+| L2 | **Old organization page left in place.** `frontend/src/routes/(app)/(internal)/organization/+page.svelte` (the Phase 5 tenant list) is no longer reachable: its `+page.server.ts` always redirects to `/organization/{selected tenant}/` or to `/workspaces?next=%2Forganization`. | Dead code only, no behaviour. Follow-up: remove the page or keep it, by decision. |
+| L3 | **"suspended" status has no translation key.** The platform administration tables translate a status value when a key exists: `active` shows as "Active", `suspended` (no key in `messages/*.json`) shows as raw lowercase "suspended". | Display inconsistency only. Follow-up: add the translation key(s). The P6-T15 scenario compares statuses without regard to letter case (9428324). |
