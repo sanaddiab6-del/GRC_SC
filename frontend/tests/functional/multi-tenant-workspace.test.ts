@@ -110,7 +110,8 @@ async function setStatus(admin: Page, tenant: string, status: string, row?: { se
 		const line = admin.getByTestId(row.section).getByRole('row', { name: new RegExp(row.name) });
 		await line.getByTestId(`status-${status}`).click();
 		await confirm(admin);
-		await expect(line).toContainText(status);
+		// the table translates the value when a key exists ("active" shows as "Active")
+		await expect(line).toContainText(new RegExp(status, 'i'));
 	} else {
 		await admin.getByTestId('tenant-status').locator('..').getByTestId(`status-${status}`).click();
 		await confirm(admin);
