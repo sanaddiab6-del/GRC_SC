@@ -14,6 +14,7 @@
  * and status are their own actions, so the generic create, edit and batch paths never reach them.
  */
 import { BASE_API_URL } from '$lib/utils/constants';
+import { getSecureRedirect } from '$lib/utils/helpers';
 import { safeTranslate } from '$lib/utils/i18n';
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { setFlash } from 'sveltekit-flash-message/server';
@@ -294,4 +295,32 @@ export async function dropRefusedSelection(event: any, response: Response): Prom
 		setFlash({ type: 'warning', message: safeTranslate('entityNoLongerAvailable') }, event);
 		redirect(302, event.url.pathname + event.url.search);
 	}
+}
+
+/** One row of `GET /api/tenancy/workspaces/` (design §3.1). */
+export interface WorkspaceRow {
+	id: string;
+	identifier: string;
+	name: string;
+	entities: { id: string; name: string }[];
+}
+
+/** A path inside the app to open after a selection (never the selection page), else home (Q-P6-9). */
+export function workspaceNext(next: string | null | undefined): string {
+	const path = getSecureRedirect(next ?? '');
+	return path && !path.startsWith('/workspaces') ? path : '/';
+}
+
+/**
+ * §4.2: a user with workspaces and no selection is sent to the selection page, except on the
+ * unscoped pages and when "Existing domains" was chosen (Q-P6-3).
+ */
+export function needsWorkspaceSelection(
+	user: { workspaces_available?: number; workspace?: unknown } | null | undefined,
+	cookies: CookieReader,
+	pathname: string
+): boolean {
+	if (!user || isUnscopedPath(pathname)) return false;
+	if ((user.workspaces_available ?? 0) === 0 || user.workspace) return false;
+	return cookies.get(WORKSPACE_TENANT_COOKIE) !== LEGACY_WORKSPACE;
 }

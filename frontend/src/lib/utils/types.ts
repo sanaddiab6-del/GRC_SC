@@ -32,6 +32,12 @@ export interface User {
 	accessible_domains: string[];
 	domain_permissions: Record<string, string[]>;
 	root_folder_id: string;
+	/** Multi-tenancy Phase 6 (design §3.3): present only for users with a workspace. */
+	workspaces_available?: number;
+	workspace?: {
+		tenant: { id: string; name: string };
+		entity: { id: string; name: string } | null;
+	} | null;
 	preferences: {
 		lang?: string;
 	};

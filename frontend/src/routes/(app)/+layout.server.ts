@@ -1,6 +1,7 @@
 import type { LayoutServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { loadFlash } from 'sveltekit-flash-message/server';
+import { needsWorkspaceSelection } from '$lib/utils/tenancy';
 
 const loginPageRegex = /^[a-zA-Z0-9]+:\/\/[^\/]+\/login\/?.*$/;
 
@@ -19,6 +20,11 @@ export const load = loadFlash(async ({ locals, url, cookies, request }) => {
 		!url.pathname.startsWith('/setup-mfa')
 	) {
 		redirect(302, '/setup-mfa');
+	}
+
+	// Multi-tenancy Phase 6 (design §4.2): a member with no workspace selected chooses one first
+	if (needsWorkspaceSelection(locals.user, cookies, url.pathname)) {
+		redirect(302, `/workspaces?next=${encodeURIComponent(url.pathname)}`);
 	}
 
 	if (locals.user) {
