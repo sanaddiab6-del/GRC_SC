@@ -268,3 +268,106 @@ class HandbookPlanTests(TestCase):
         self.assertEqual(agenda[0], "Why the assessment is happening: " + objective)
         self.assertTrue(agenda[-1].endswith("Extra item. …"), agenda[-1][-40:])
         self.assertLessEqual(len(agenda[-1]), hp.AGENDA_LINE_MAX)
+
+    # -- initial DRL owners follow the RACI (HB p.6-7) ---------------------------------------------
+
+    def record(self, name):
+        from core.models import Asset
+
+        asset = Asset.objects.get(name=f"{name} (DUMMY)", folder=self.domain)
+        return {"kind": "asset", "id": str(asset.pk), "name": asset.name}
+
+    def with_requests(self, case, requests):
+        case.refresh_from_db()
+        case.plan["handbook"]["profile"]["context_requests"] = requests
+        case.save(update_fields=["plan"])
+
+    def raci_rows(self, case):
+        case.refresh_from_db()
+        rows = case.plan["handbook"]["raci"]["stakeholders"]
+        return {s["role"]: s["key"] for s in rows}, next(s["key"] for s in rows if s["kind"] == "lead")
+
+    def test_a_data_request_goes_to_the_raci_a_r_of_the_team_that_owns_its_record(self):
+        case = self.with_raci()
+        wallet = self.record("Production wallet database")  # owned by the IT Team in the dummy data
+        self.with_requests(case, [{"text": "Encryption status of the production wallet database.", "by_code": False,
+                                   "records": [wallet]}])
+        plan = self.plan_draft(case)
+        keys, lead = self.raci_rows(case)
+        item = plan["drl"][0]
+        self.assertEqual(item["owner"], keys["IT Team (DUMMY)"])
+        self.assertEqual(item["owner_note"], 'from the RACI: A/R on "Provide the records and evidence of IT Team (DUMMY)"')
+        self.assertEqual({t["owner"] for t in plan["tasks"]}, {lead})  # the 8 tasks stay with the lead
+        res = self.confirm_plan(case, plan)
+        self.assertEqual(res.status_code, 200, res.data)
+        saved = res.data["result"]["drl"][0]
+        self.assertEqual((saved["owner"], saved["owner_note"], saved["records"]),
+                         (keys["IT Team (DUMMY)"], item["owner_note"], [wallet]))
+        changed = copy.deepcopy(plan)
+        changed["drl"][0].update(owner=lead, owner_note="from the RACI: forged by the page")
+        res = self.confirm_plan(case, changed)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["result"]["drl"][0]["owner_note"], hp.OWNER_SET)  # recomputed, never taken
+
+    def test_a_data_request_stays_with_the_lead_when_the_rule_gives_no_single_owner(self):
+        case = self.with_raci()
+        wallet, payroll = self.record("Production wallet database"), self.record("Payroll data")
+        backup = self.record("Backup server")  # no owner recorded in the dummy data
+        self.with_requests(case, [
+            {"text": "Who owns the backup server and its restore tests?", "by_code": True, "records": [backup]},
+            {"text": "Which systems support the wallet and the payroll?", "by_code": True, "records": [wallet, payroll]},
+            {"text": "Records of a deleted asset in the evidence period.", "by_code": True,
+             "records": [{"kind": "asset", "id": "00000000-0000-0000-0000-000000000000", "name": "Gone"}]}])
+        plan = self.plan_draft(case)
+        _keys, lead = self.raci_rows(case)
+        self.assertEqual([d["owner"] for d in plan["drl"]], [lead, lead, lead])
+        notes = [d["owner_note"] for d in plan["drl"]]
+        self.assertTrue(all(n.startswith(hp.OWNER_TBD + ":") for n in notes), notes)
+        self.assertIn("no owning team is recorded for Backup server (DUMMY)", notes[0])
+        self.assertIn("2 teams", notes[1])
+        self.assertIn("not a record of this organization", notes[2])
+        res = self.confirm_plan(case, plan)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([d["owner_note"] for d in res.data["result"]["drl"]], notes)
+
+    def test_old_requests_without_record_ids_go_to_the_lead_and_a_confirmed_plan_never_changes_by_itself(self):
+        case = self.with_raci()
+        self.with_requests(case, [{"text": "Owner not recorded for an asset (A3).", "by_code": True}])  # S3 shape
+        plan = self.plan_draft(case)
+        _keys, lead = self.raci_rows(case)
+        self.assertEqual((plan["drl"][0]["owner"], plan["drl"][0]["records"]), (lead, []))
+        self.assertTrue(plan["drl"][0]["owner_note"].startswith(hp.OWNER_TBD))
+        old = copy.deepcopy(plan)
+        for d in old["drl"]:  # a plan confirmed before this change: no note and no records
+            d.pop("owner_note"), d.pop("records")
+        self.assertEqual(self.confirm_plan(case, old).status_code, 200)
+        case.refresh_from_db()
+        confirmed = copy.deepcopy(case.plan["handbook"]["project_plan"])
+        self.with_requests(case, [{"text": "Encryption status of the production wallet database.", "by_code": False,
+                                   "records": [self.record("Production wallet database")]}])
+        new = self.plan_draft(case)  # the new owner appears in the draft only
+        keys, _lead = self.raci_rows(case)
+        self.assertEqual(new["drl"][0]["owner"], keys["IT Team (DUMMY)"])
+        case.refresh_from_db()
+        self.assertEqual(case.plan["handbook"]["project_plan"], confirmed)
+        self.assertEqual(self.call(action="get", case_id=str(case.pk)).data["case"]["project_plan"]["version"], 1)
+
+    def test_step3_requests_carry_the_record_ids_of_the_stored_run(self):
+        from ai_onboarding import handbook_scope as hs
+
+        case = self.scoped()
+        backup = self.record("Backup server")
+        hs.work_put(self.c.admin, case, "understand", None, "scope", {"kind": "scope", "missing_information": [
+            {"text": "Owner not recorded for Backup server (DUMMY) (A3).", "by_code": True,
+             "sources": [{"id": backup["id"], "cite": "A3", "kind": "asset", "name": backup["name"]},
+                         {"id": "F2:row2", "cite": "F2", "kind": "file", "name": "asset_inventory.xlsx"}]},
+            {"text": "The retention policy is not defined.", "by_code": False}]})
+        case.refresh_from_db()
+        requests = hs.profile_preview(self.c.admin, case)["context_requests"]
+        by_text = {r["text"]: r for r in requests}
+        self.assertEqual(by_text["Owner not recorded for Backup server (DUMMY) (A3)."]["records"], [backup])
+        self.assertEqual(by_text["The retention policy is not defined."]["records"], [])
+        overview = [r for r in requests if r.get("about")]
+        self.assertTrue(overview)
+        for r in overview:  # the process overview questions name their assets by id too
+            self.assertEqual([x["name"] for x in r["records"]], r["about"])

@@ -12,7 +12,10 @@ every new or resubmitted mandate or scope request of the case goes only to the R
 
 Step 7 (HB p.6-7, Plan p.10): assessment project plan (tasks with owners, dates, dependencies and milestones),
 initial data request list, kickoff agenda and a minutes template. The proposal is code only: the handbook's
-illustrative schedule and texts taken from the approved case (objective, scope, mandate, register, RACI). A
+illustrative schedule and texts taken from the approved case (objective, scope, mandate, register, RACI). The 8
+tasks are the assessment lead's. A data request goes to the stakeholder with A/R on "Provide the records and
+evidence of <team>" for the Team that owns the records it names (by id); with no record, no owner or several
+teams it stays with the lead, "owner to be agreed at kickoff". A confirmed plan never changes by itself. A
 meeting is never marked as held: the kickoff is "planned" and the minutes stay a template; actual minutes are
 recorded later from what the participants confirm.
 """
@@ -304,6 +307,67 @@ def _agenda(hb) -> list[str]:
     return [fit_line(line) for line in lines]
 
 
+OWNER_TBD = "owner to be agreed at kickoff"
+OWNER_SET = "set by the assessment lead"
+_RECORD_ID = re.compile(r"^[0-9a-fA-F-]{32,36}$")
+
+
+def _lead_key(hb) -> str:
+    rows = hb["raci"]["stakeholders"]
+    return next((s["key"] for s in rows if s["kind"] == "lead"), rows[0]["key"])
+
+
+def clean_records(value) -> list[dict]:
+    """The platform records a data request is about (asset ids only, at most 50)."""
+    out = []
+    for r in value if isinstance(value, list) else []:
+        if isinstance(r, dict) and r.get("kind") == "asset" and _RECORD_ID.match(str(r.get("id") or "")):
+            out.append({"kind": "asset", "id": str(r["id"]), "name": " ".join(str(r.get("name") or "").split())[:200]})
+    return out[:50]
+
+
+def record_teams(user, case, records) -> dict[str, set[str]]:
+    """asset id -> ids of the Teams recorded as its owner, for the assets of the case's organization that the
+    user may read. An asset that is not found is absent from the result."""
+    from . import scope_sources as ss
+
+    wanted = {r["id"] for r in records}
+    if not wanted:
+        return {}
+    assets = ss.resolve_scope(user, str(case.folder_id), None)["assets"]
+    return {str(a.pk): {str(o.team_id) for o in a.owner.all() if o.team_id} for a in assets if str(a.pk) in wanted}
+
+
+def drl_owner(hb, records: list[dict], teams_of: dict[str, set[str]]) -> tuple[str, str]:
+    """(owner key, note) of one data request. HB p.6: "RACI tells you who supplies, verifies, implements and
+    receives the result"; HB p.7: "owners provide evidence", "GRC coordinates". The records' owning team leads to
+    the RACI activity "Provide the records and evidence of <team>"; the stakeholder with A/R on it owns the
+    request. Anything else stays with the assessment lead, to be agreed at the kickoff."""
+    lead = _lead_key(hb)
+    if not records:
+        return lead, f"{OWNER_TBD}: no platform record is linked to this request"
+    teams: set[str] = set()
+    for r in records:
+        if r["id"] not in teams_of:
+            return lead, f"{OWNER_TBD}: {r['name'] or r['id']} is not a record of this organization"
+        if not teams_of[r["id"]]:
+            return lead, f"{OWNER_TBD}: no owning team is recorded for {r['name'] or r['id']}"
+        teams |= teams_of[r["id"]]
+    if len(teams) != 1:
+        return lead, f"{OWNER_TBD}: the records belong to {len(teams)} teams"
+    team_id = teams.pop()
+    rows = {s["key"]: s for s in hb["raci"]["stakeholders"]}
+    row = next((s for s in rows.values() if s["kind"] == "team" and s.get("team_id") == team_id), None)
+    if row is None:
+        return lead, f"{OWNER_TBD}: the owning team is not in the RACI"
+    activity = f"Provide the records and evidence of {row['role']}"
+    cells = next((a["cells"] for a in hb["raci"]["activities"] if a["activity"] == activity), {})
+    holders = [k for k, c in cells.items() if c == "A/R" and (rows.get(k) or {}).get("user_id")]
+    if len(holders) != 1:
+        return lead, f"{OWNER_TBD}: no single A/R with a named person on \"{activity}\" in the RACI"
+    return holders[0], f"from the RACI: A/R on \"{activity}\""
+
+
 def plan_proposal(user, case_id, *, start_date) -> dict:
     case = hc._owned_case(user, case_id)
     hb = hc._hb(case)
@@ -312,8 +376,7 @@ def plan_proposal(user, case_id, *, start_date) -> dict:
         raise hc.CaseError("Confirm the stakeholders and the RACI first (step 6).", http_status=409,
                            code="raci_required")
     start = _date(start_date, "Start date")
-    lead = next(s["key"] for s in hb["raci"]["stakeholders"] if s["kind"] == "lead") \
-        if any(s["kind"] == "lead" for s in hb["raci"]["stakeholders"]) else hb["raci"]["stakeholders"][0]["key"]
+    lead = _lead_key(hb)
     tasks = []
     for n, (activity, output) in enumerate(SCHEDULE, start=1):
         begin = start + timedelta(weeks=n - 1)
@@ -321,8 +384,13 @@ def plan_proposal(user, case_id, *, start_date) -> dict:
                       "start": begin.isoformat(), "end": (begin + timedelta(days=4)).isoformat(),
                       "depends_on": [f"T{n - 1}"] if n > 1 else [], "milestone": n in (1, len(SCHEDULE))})
     requests = (hb.get("profile") or {}).get("context_requests", [])
-    drl = [{"key": f"D{n}", "request": r["text"], "owner": lead, "due": (start + timedelta(days=7)).isoformat(),
-            "source": "step 3 context request"} for n, r in enumerate(requests, start=1)]
+    records = [clean_records(r.get("records")) for r in requests]  # an older profile has none: the lead keeps them
+    teams_of = record_teams(user, case, [x for rs in records for x in rs])
+    drl = []
+    for n, (r, recs) in enumerate(zip(requests, records), start=1):
+        owner, note = drl_owner(hb, recs, teams_of)
+        drl.append({"key": f"D{n}", "request": r["text"], "owner": owner, "owner_note": note, "records": recs,
+                    "due": (start + timedelta(days=7)).isoformat(), "source": "step 3 context request"})
     attendees = [s["key"] for s in hb["raci"]["stakeholders"] if s["user_id"]]
     draft = {"start_date": start.isoformat(), "tasks": tasks, "drl": drl,
              "kickoff": {"status": "planned", "planned_date": start.isoformat(), "duration_minutes": 60,
@@ -359,7 +427,8 @@ def minutes_template(hb, kickoff: dict, tasks: list[dict]) -> dict:
                     "are recorded after the meeting and confirmed by the participants."}
 
 
-def clean_plan(hb, plan: dict) -> dict:
+def clean_plan(hb, plan: dict, teams_of: dict[str, set[str]] | None = None) -> dict:
+    """teams_of: asset id -> owning Team ids (record_teams) for the records the data requests name."""
     plan = plan if isinstance(plan, dict) else {}
     kickoff = plan.get("kickoff") if isinstance(plan.get("kickoff"), dict) else {}
     held = [k for k in _HELD_KEYS if k in kickoff or k in plan]
@@ -411,7 +480,13 @@ def clean_plan(hb, plan: dict) -> dict:
             raise hc.CaseError(f"Request {n}: the owner is a stakeholder of the RACI.", code="owner")
         if due < start:
             raise hc.CaseError(f"Request {n}: the due date is on or after the plan start.", code="dates")
-        drl.append({"key": f"D{n}", "request": text, "owner": raw["owner"], "due": due.isoformat(), "status": "open",
+        # The note is recomputed here (never taken from the page): the RACI rule, or "set by the assessment lead"
+        # when the person chose another owner than the rule gives.
+        records = clean_records(raw.get("records"))
+        expected, note = drl_owner(hb, records, teams_of or {})
+        drl.append({"key": f"D{n}", "request": text, "owner": raw["owner"],
+                    "owner_note": note if raw["owner"] == expected else OWNER_SET, "records": records,
+                    "due": due.isoformat(), "status": "open",
                     "source": " ".join(str(raw.get("source") or "added by the assessment lead").split())[:100]})
     planned = _date(kickoff.get("planned_date"), "Kickoff date")
     if planned < start:
@@ -459,7 +534,9 @@ def confirm_plan(user, case_id, *, plan: dict) -> dict:
         if not hb.get("raci"):
             raise hc.CaseError("Confirm the stakeholders and the RACI first (step 6).", http_status=409,
                                code="raci_required")
-        body = clean_plan(hb, plan)
+        raw_drl = plan.get("drl") if isinstance(plan, dict) and isinstance(plan.get("drl"), list) else []
+        named = [r for d in raw_drl if isinstance(d, dict) for r in clean_records(d.get("records"))]
+        body = clean_plan(hb, plan, record_teams(user, case, named))
         digest = hs._digest(body)
         version = len(hb.get("previous_plans", [])) + 1 + (1 if hb.get("project_plan") else 0)
         if hb.get("project_plan"):

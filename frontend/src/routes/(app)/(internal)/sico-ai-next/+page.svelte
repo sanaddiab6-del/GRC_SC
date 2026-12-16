@@ -2882,10 +2882,10 @@
                                     {#each plForm.drl as d, i (i)}
                                         <tr>
                                             <td><input type="text" maxlength="600" value={d.request} disabled={hbBusy} aria-label="Request" oninput={(e) => setPlan((p) => { p.drl[i].request = (e.currentTarget as HTMLInputElement).value; })} />{#if d.source}<span class="cs-note">{d.source}</span>{/if}</td>
-                                            <td><select value={d.owner ?? ''} disabled={hbBusy} aria-label="Owner" onchange={(e) => setPlan((p) => { p.drl[i].owner = (e.currentTarget as HTMLSelectElement).value; })}>
+                                            <td><select value={d.owner ?? ''} disabled={hbBusy} aria-label="Owner" onchange={(e) => setPlan((p) => { p.drl[i].owner = (e.currentTarget as HTMLSelectElement).value; p.drl[i].owner_note = 'set by the assessment lead'; })}>
                                                 <option value="">Owner…</option>
                                                 {#each hbCase.raci.stakeholders as st (st.key)}<option value={st.key}>{st.role}{st.person ? ` — ${st.person}` : ''}</option>{/each}
-                                            </select></td>
+                                            </select>{#if d.owner_note}<span class="cs-note">{d.owner_note}</span>{/if}</td>
                                             <td><input type="date" value={d.due ?? ''} disabled={hbBusy} aria-label="Due" oninput={(e) => setPlan((p) => { p.drl[i].due = (e.currentTarget as HTMLInputElement).value; })} /></td>
                                             <td><button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => setPlan((p) => { p.drl.splice(i, 1); })}>Remove</button></td>
                                         </tr>

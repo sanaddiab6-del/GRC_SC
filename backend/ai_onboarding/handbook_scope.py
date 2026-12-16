@@ -163,30 +163,36 @@ def work_view(hb) -> dict:
 
 # ------------------------------------------------------------------------------- step 3: profile
 
+def asset_record(asset) -> dict:
+    """The platform record a step 3 request is about, by id (never matched by its wording later)."""
+    return {"kind": "asset", "id": str(asset.pk), "name": asset.name}
+
+
 def process_overview(user, case) -> dict:
     """Business process -> information / system dependency -> owner role, from the platform's assets (code).
     Primary assets are the business processes and information; supporting assets the systems."""
     from . import scope_sources as ss
 
     scope = ss.resolve_scope(user, str(case.folder_id), None)
-    rows, linked = [], set()
+    rows, linked, record = [], set(), {}
     supporting = [a for a in scope["assets"] if a.type != "PR"]
     for asset in (a for a in scope["assets"] if a.type == "PR"):
         deps = [s.name for s in supporting if asset.pk in {p.pk for p in s.parent_assets.all()}]
         linked |= set(deps)
         owners = [str(o) for o in asset.owner.all()]
         rows.append({"process": asset.name, "dependencies": deps, "owner_role": ", ".join(owners) or None})
+        record[asset.name] = asset_record(asset)
     unlinked = [s.name for s in supporting if s.name not in linked]
     questions = []
     no_deps = [r["process"] for r in rows if not r["dependencies"]]
     if no_deps:
         questions.append({"text": f"No supporting system is linked to {len(no_deps)} of {len(rows)} business processes "
                                   "or information assets in the platform: which systems support each of them?",
-                          "by_code": True, "about": no_deps})
+                          "by_code": True, "about": no_deps, "records": [record[n] for n in no_deps]})
     no_owner = [r["process"] for r in rows if not r["owner_role"]]
     if no_owner:
         questions.append({"text": "No owner role is recorded for: " + ", ".join(no_owner) + ". Who owns them?",
-                          "by_code": True, "about": no_owner})
+                          "by_code": True, "about": no_owner, "records": [record[n] for n in no_owner]})
     return {"rows": rows, "systems_without_process_link": unlinked, "questions": questions}
 
 
@@ -198,7 +204,13 @@ def profile_preview(user, case) -> dict:
     scope = next((d for d in items if d.get("kind") == "scope"), None)
     facts = [{"n": i, "text": s["text"], "topic": s.get("topic"), "source_key": s.get("source_key"),
               "sources": s.get("sources", [])} for i, s in enumerate((profile or {}).get("statements", []))]
-    requests = [{"text": m["text"], "by_code": bool(m.get("by_code"))} for m in (scope or {}).get("missing_information", [])]
+    # Each request keeps the platform records it is about (the stored run's asset sources), so step 7 can give
+    # the data request to the team that owns them (HB p.6: the RACI says who supplies the records).
+    requests = [{"text": m["text"], "by_code": bool(m.get("by_code")),
+                 "records": [{"kind": "asset", "id": str(s["id"]), "name": str(s.get("name") or "")}
+                             for s in m.get("sources") or [] if isinstance(s, dict) and s.get("kind") == "asset"
+                             and s.get("id")]}
+                for m in (scope or {}).get("missing_information", [])]
     overview = process_overview(user, case)
     understand = (hb.get("work") or {}).get("understand") or {}
     return {"facts": facts, "context_requests": overview["questions"] + requests, "process_overview": overview,
