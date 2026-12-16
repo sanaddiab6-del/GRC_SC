@@ -235,3 +235,36 @@ class HandbookPlanTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data["result"]["version"], 2)
         self.assertFalse(res.data["case"]["plan_current"])
+
+    # -- kickoff agenda lines (no mid-word cut) ---------------------------------------------------
+
+    def test_a_short_agenda_line_is_kept_whole(self):
+        self.assertEqual(hp.fit_line("  Why the   assessment is happening: to decide.  "),
+                         "Why the assessment is happening: to decide.")
+
+    def test_a_long_agenda_line_is_cut_after_its_last_full_sentence(self):
+        sentence = "The assessment supports the budget decision of management. "
+        fit = hp.fit_line(sentence * 60, limit=200)
+        self.assertTrue(fit.endswith("management. …"), fit)
+        self.assertLessEqual(len(fit), 200)
+        self.assertTrue(fit[:-2].rstrip().endswith("."))
+        no_end = hp.fit_line("word " * 100, limit=53)
+        self.assertEqual(no_end, " ".join(["word"] * 10) + " …")  # last whole word, never a part of one
+
+    def test_the_approved_objective_stays_whole_in_the_agenda_and_after_confirm(self):
+        case = self.with_raci()
+        objective = " ".join(f"Sentence {n} explains why management needs this assessment to maintain specific "
+                             "controls." for n in range(1, 16))  # about 1,300 characters (the old cut was 600)
+        case.refresh_from_db()
+        case.plan["handbook"]["objective"]["text"] = objective
+        case.save(update_fields=["plan"])
+        plan = self.plan_draft(case)
+        self.assertEqual(plan["kickoff"]["agenda"][0], "Why the assessment is happening: " + objective)
+        long_item = "Extra item. " * 300  # 3,600 characters: over the safety limit
+        plan["kickoff"]["agenda"].append(long_item)
+        res = self.confirm_plan(case, plan)
+        self.assertEqual(res.status_code, 200, res.data)
+        agenda = res.data["result"]["kickoff"]["agenda"]
+        self.assertEqual(agenda[0], "Why the assessment is happening: " + objective)
+        self.assertTrue(agenda[-1].endswith("Extra item. …"), agenda[-1][-40:])
+        self.assertLessEqual(len(agenda[-1]), hp.AGENDA_LINE_MAX)

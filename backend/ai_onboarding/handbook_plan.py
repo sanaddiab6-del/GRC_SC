@@ -51,6 +51,10 @@ SCHEDULE = (
 # HB p.6-7: the minutes record decisions and actions; these are the fields of the template.
 MINUTES_FIELDS = ("Date / duration", "Attendees", "Objective", "Agreed scope", "Evidence", "Testing limitation",
                   "Responsibilities", "Deadlines", "Decisions", "Actions (owner, date)", "Unresolved matters")
+# Safety limit for one kickoff agenda line: room for the approved objective (the page takes up to 2000
+# characters) and its label. A longer line is cut after its last full sentence, never mid-word.
+AGENDA_LINE_MAX = 2400
+_SENTENCE_END = re.compile(r"[.!?](?=\s)")
 
 
 def _now() -> str:
@@ -87,6 +91,21 @@ def _short(value, label: str, minimum: int, maximum: int = 300) -> str:
     if marker:
         raise hc.CaseError(f"{label}: remove the check note \"{marker}\" (it is a review note).", code="internal_marker")
     return text
+
+
+def fit_line(value, limit: int = AGENDA_LINE_MAX) -> str:
+    """One agenda line, whitespace collapsed. Over the limit it ends after its last full sentence that fits
+    (or, with no sentence end, its last whole word) followed by " …": text is never cut mid-word."""
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    room = text[:limit - 2]  # keeps space for " …"
+    ends = [m.end() for m in _SENTENCE_END.finditer(room + " ")]
+    if ends:
+        cut = room[:ends[-1]]
+    else:
+        cut = room[:room.rfind(" ")] if " " in room else room
+    return cut.rstrip() + " …"
 
 
 def _require_scope(case) -> None:
@@ -282,7 +301,7 @@ def _agenda(hb) -> list[str]:
         "Expected deliverables: " + outputs,
         "This assessment is not a certification.",
     ]
-    return [" ".join(line.split())[:600] for line in lines]
+    return [fit_line(line) for line in lines]
 
 
 def plan_proposal(user, case_id, *, start_date) -> dict:
@@ -406,7 +425,8 @@ def clean_plan(hb, plan: dict) -> dict:
     attendees = [k for k in kickoff.get("attendees") or [] if k in stakeholders]
     if not attendees:
         raise hc.CaseError("Invite at least one stakeholder to the kickoff.", code="kickoff")
-    agenda = [_short(a, "Agenda item", 3, 600) for a in kickoff.get("agenda") or [] if str(a or "").strip()]
+    agenda = [_short(fit_line(a), "Agenda item", 3, AGENDA_LINE_MAX) for a in kickoff.get("agenda") or []
+              if str(a or "").strip()]
     if len(agenda) < 3:
         raise hc.CaseError("Kickoff agenda: at least 3 items.", code="kickoff")
     kick = {"status": "planned", "planned_date": planned.isoformat(), "duration_minutes": minutes,
