@@ -954,3 +954,16 @@ Expected effect on the answer key:
 | Native records | Nothing is written outside the case: no `TaskTemplate` / `TaskNode`, no calendar event (test: GRC rows unchanged). The legacy `engagement_plan.py` was checked: it is the old pages' whole-engagement backlog (case intake, workforce), not a project plan; not reused | Decided (human, 2026-12-08) |
 | Plan vs RACI / mandate | A plan rests on a RACI version: a new RACI marks the plan "not current". A plan that ends after the mandate period is flagged (not refused): later tasks need a new mandate | No |
 | S3 push | S3 pushed on 2026-12-09 without its browser test; the browser test and live deployment are done when the handbook work resumes, before S4. | Yes |
+
+### 7f. S3 status (2026-12-16)
+
+**S3 is DONE.** It was browser-tested on the live stack on 2026-12-16 (Nawras Pay (DUMMY), case `a8d06710`) and accepted by the human after the screenshot review.
+
+| Item | Value |
+|---|---|
+| Commits | `678d752..a52cc1f`. The review fixes are `c451b59` (page), `98f4417` (agenda lines not cut mid-word) and `a52cc1f` (DRL owners follow the RACI) |
+| Images | backend `6bc4ac7f92d1`, frontend `05f014081887`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s3-fixes`; dump `C:\Users\Eqra\sico-backups\before-s3-fixes-build.dump` |
+| The "S3 push" row in 7e | Closed: the browser test and the live deployment are done |
+
+Open item, to fix with the next change: the kickoff minutes template shows "Agreed scope" as "proposed: …", although scope VAL.000004 is accepted.
