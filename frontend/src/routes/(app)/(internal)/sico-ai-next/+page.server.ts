@@ -1,6 +1,6 @@
 /** SICO AI Next: authenticated AI generation with approval-gated GRC case execution. */
 import { fail } from '@sveltejs/kit';
-import type { Actions } from './$types';
+import type { Actions, PageServerLoad } from './$types';
 import {
     AI_ONBOARDING_SESSION_EXPIRED,
     fetchAiOnboardingBackend,
@@ -37,6 +37,9 @@ function parsePreviousRejection(raw: unknown): Record<string, unknown> | null {
         return null;
     }
 }
+
+// The app bar and the breadcrumb read the page title from the load data.
+export const load: PageServerLoad = async () => ({ title: 'SICO AI' });
 
 export const actions = {
     // Names of the frameworks this user may read, for the framework picker. Same

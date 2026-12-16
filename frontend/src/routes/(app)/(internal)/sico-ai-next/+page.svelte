@@ -1693,8 +1693,16 @@
         if (!ssDomainId || !unFrameworkId) return 'The case has no organization or framework yet (Step 1).';
         return '';
     }
+    // Stored times are UTC; they are shown in the browser's local time zone, always as YYYY-MM-DD HH:mm.
+    const PERSON_TIME = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     function personDate(iso: string | undefined): string {
-        return iso ? iso.slice(0, 16).replace('T', ' ') : '';
+        if (!iso) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;  // a date without a time is not shifted
+        const at = new Date(iso);
+        if (Number.isNaN(at.getTime())) return iso.slice(0, 16).replace('T', ' ');
+        const p = Object.fromEntries(PERSON_TIME.formatToParts(at).map((x) => [x.type, x.value]));
+        return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
     }
     // ---- Step 1: Understand the organization (drafts only) -----------------------------------
     async function loadUnderstandInputs() {
@@ -2734,7 +2742,7 @@
                         </div>
                     {:else if hbCase.scope}
                         {@const f = hbCase.scope.fields}
-                        <dl class="cs-rating">
+                        <dl class="cs-rating cs-stack">
                             {#each SCOPE_LISTS as name (name)}<dt>{name.replaceAll('_', ' ')}</dt><dd>{(f[name] ?? []).join(', ') || '—'}</dd>{/each}
                             <dt>Evidence period</dt><dd>{f.evidence_from} → {f.evidence_to}</dd>
                             <dt>Reference date</dt><dd>{f.reference_date}</dd>
@@ -2910,7 +2918,7 @@
                             <p class="cs-note">Confirmed by {hbCase.project_plan.confirmed_by_email} on {personDate(hbCase.project_plan.confirmed_at)} · kickoff {hbCase.project_plan.kickoff.status} for {hbCase.project_plan.kickoff.planned_date}.</p>
                             <details class="cs-skipped"><summary>Kickoff minutes template (MOM) · {hbCase.project_plan.minutes_template.status}</summary>
                                 <p class="cs-note">{hbCase.project_plan.minutes_template.note}</p>
-                                <dl class="cs-rating">{#each hbCase.project_plan.minutes_template.fields as f (f.field)}<dt>{f.field}</dt><dd>{f.proposed || '—'}</dd>{/each}</dl>
+                                <dl class="cs-rating cs-stack">{#each hbCase.project_plan.minutes_template.fields as f (f.field)}<dt>{f.field}</dt><dd>{f.proposed || '—'}</dd>{/each}</dl>
                             </details>
                         {/if}
                     {/if}
@@ -3450,6 +3458,9 @@
     .cs-rating { flex-basis:100%; margin:4px 0 0; display:grid; grid-template-columns:repeat(6,auto minmax(0,1fr)); gap:4px 8px; font-size:12px; }
     .cs-rating dt { color:#9eb4c9; }
     .cs-rating dd { margin:0; color:#e9f6f8; }
+    .cs-rating.cs-stack { grid-template-columns:fit-content(240px) minmax(0,1fr); gap:6px 16px; }
+    .cs-rating.cs-stack dd { overflow-wrap:anywhere; }
+    .hb-step td > .cs-note { display:block; }
     .cs-skipped { font-size:12px; color:#9eb4c9; margin-top:8px; }
     .cs-skipped ul { margin:6px 0 0; padding-left:18px; display:grid; gap:4px; }
     .cs-preview { display:grid; gap:8px; padding:12px; border:1px solid #4b78a8; border-radius:10px; background:#18283f; }
