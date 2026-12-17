@@ -276,3 +276,82 @@ class HandbookCurrentTests(TestCase):
         self.assertEqual((saved["version"], saved["mapping"], saved["findings"]), (1, [], []))
         self.assertEqual(len(saved["questions"]), 1)
         self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hcur.DOC_STAGE).count(), 1)
+
+    # -- step 10 --------------------------------------------------------------------------------
+
+    def assets(self, case):
+        res = self.call(action="assets_draft", case_id=str(case.pk))
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data["result"]
+
+    def test_the_inventory_is_reconciled_with_the_platform_by_asset_id_first(self):
+        case = self.with_raci()
+        before = grc_state()
+        draft = self.assets(case)
+        self.assertEqual(len(draft["files"]), 1)
+        f = draft["files"][0]
+        self.assertEqual(f["file_name"], "asset_inventory.xlsx")
+        self.assertEqual((f["counts"]["file_rows"], f["counts"]["matched_by_id"], f["counts"]["matched_by_name"],
+                          f["counts"]["not_in_platform"], f["counts"]["not_in_file"]), (20, 20, 0, 0, 0))
+        unowned = sorted(f"{name} (DUMMY)" for _ref, name, _t, _d, owned in ds.ASSETS if not owned)
+        self.assertEqual(len(f["observations"]), 5)
+        self.assertEqual(sorted(o["text"].split("No owner is recorded for ")[1].split(" (")[0] + " (DUMMY)"
+                                for o in f["observations"]), unowned)
+        self.assertIn("asset_inventory.xlsx row", f["observations"][0]["text"])
+        self.assertIn("the platform record", f["observations"][0]["text"])
+        self.assertEqual([r["step"] for r in draft["requests"]], [10])
+        self.assertTrue(draft["result_key"].startswith("hb10:"))
+        self.assertEqual(self.assets(case)["reused"], True)
+        self.assertEqual(grc_state(), before)
+
+    def test_without_an_id_match_an_exact_name_match_must_be_confirmed_and_nothing_is_fuzzy(self):
+        from core.models import Asset
+
+        case = self.with_raci()
+        backup = Asset.objects.get(name="Backup server (DUMMY)", folder=self.domain)
+        backup.ref_id = "OTHER-1"
+        backup.save()
+        vpn = Asset.objects.get(name="VPN gateway (DUMMY)", folder=self.domain)
+        vpn.ref_id, vpn.name = "OTHER-2", "VPN gateways (DUMMY)"
+        vpn.save()
+        draft = self.assets(case)
+        f = draft["files"][0]
+        rows = {r["file_name"]: r for r in f["rows"]}
+        self.assertEqual((rows["Backup server (DUMMY)"]["match"], rows["Backup server (DUMMY)"]["match_label"]),
+                         ("name", "match by name — confirm"))
+        self.assertEqual(rows["VPN gateway (DUMMY)"]["match"], "not_in_platform")
+        self.assertIn("do not call it missing", rows["VPN gateway (DUMMY)"]["match_label"])
+        self.assertEqual([p["asset"]["name"] for p in f["platform_only"]], ["VPN gateways (DUMMY)"])
+        res = self.call(action="confirm_assets", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "name_match"))
+        res = self.call(action="confirm_assets", case_id=str(case.pk),
+                        data={"name_matches": {str(backup.pk): "accept"}})
+        self.assertEqual(res.status_code, 200, res.data)
+        saved = res.data["result"]
+        self.assertEqual((saved["version"], saved["findings"]), (1, []))
+        self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hcur.ASSET_STAGE).count(), 1)
+
+    def test_other_assets_from_the_files_are_candidates_only_and_each_quote_is_checked(self):
+        case = self.with_raci()
+        self.assets(case)
+        scan = self.evidence("vulnerability_scan_2026-11.csv")
+        units, _files = hcur._read_units([scan])
+        unit = units[0]
+        host = unit["text"].split("host: ")[1].split(" |")[0]
+        output = {"candidates": [
+            {"name": host, "unit": unit["id"], "quote": f"host: {host}", "why": "A host named in the scan export."},
+            {"name": "Payment gateway servers", "unit": unit["id"], "quote": f"host: {host}",
+             "why": "Named in the scan export."},
+            {"name": "Firewall cluster", "unit": unit["id"], "quote": f"host: {host}", "why": "A host in the scan."}]}
+        sel = selection(output)
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            res = self.call(action="propose_assets", case_id=str(case.pk), data={"evidence_ids": [str(scan.pk)]})
+        self.assertEqual(res.status_code, 200, res.data)
+        out = res.data["draft"]
+        self.assertEqual([(c["name"], c["state"]) for c in out["candidates"]], [(host, "candidate")])
+        self.assertEqual(sorted(r["reason"] for r in out["removed"]), ["quote_not_in_source", "quote_not_in_source"])
+        before = grc_state()
+        res = self.call(action="confirm_assets", case_id=str(case.pk), data={"keep_candidates": ["0"]})
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([c["state"] for c in res.data["result"]["candidates"]], ["candidate"])
+        self.assertEqual(grc_state(), before)  # no asset is created in the platform

@@ -27,6 +27,9 @@ action "confirm_governance": the person confirms observations, unknowns and prel
 action "documents_draft":   code inventory of policies and procedures, the approval-date question, requests (step 9).
 action "map_clauses":       AI preliminary clause mapping of the supplied document texts (quotes checked by code).
 action "confirm_documents": the person confirms the inventory, the mapping rows kept and observations.
+action "assets_draft":      code reconciliation of the supplied inventory with the platform's assets (step 10).
+action "propose_assets":    AI candidates of other assets named in the files the person picks (candidates only).
+action "confirm_assets":    the person confirms the register (each match by name accepted or rejected).
 """
 from __future__ import annotations
 
@@ -46,12 +49,14 @@ TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide",
            "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
            "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan",
-           "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents"]
+           "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents",
+           "assets_draft", "propose_assets", "confirm_assets"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
-                "documents_draft", "map_clauses", "confirm_documents"]
-AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses")
+                "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets"]
+AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
+              "propose_assets")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -184,6 +189,12 @@ class HandbookCaseView(APIView):
             elif action == "confirm_documents":
                 done = hcur.confirm_documents(user, case_id, observations=data.get("observations"),
                                               drop_mappings=data.get("drop_mappings"))
+            elif action == "assets_draft":
+                done = hcur.assets_draft(user, case_id)
+            elif action == "confirm_assets":
+                done = hcur.confirm_assets(user, case_id, name_matches=data.get("name_matches"),
+                                           keep_candidates=data.get("keep_candidates"),
+                                           observations=data.get("observations"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
@@ -193,6 +204,9 @@ class HandbookCaseView(APIView):
                                               selection=provider_selection)
             elif action == "map_clauses":
                 draft = hcur.map_clauses(user, case_id, selection=provider_selection)
+            elif action == "propose_assets":
+                draft = hcur.propose_assets(user, case_id, evidence_ids=data.get("evidence_ids"),
+                                            selection=provider_selection)
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":
@@ -201,7 +215,8 @@ class HandbookCaseView(APIView):
                 draft = hc.draft_mandate(user, values["case_id"], provider_selection(),
                                          approver_id=values.get("approver_id"), sponsor_role=values["sponsor_role"])
             return Response({"draft": draft, "case": hc.case_view(user, hc._owned_case(user, values["case_id"])),
-                             "organization_records_read": action in ("governance_draft", "map_clauses")})
+                             "organization_records_read": action in ("governance_draft", "map_clauses",
+                                                                     "propose_assets")})
         except hc.CaseError as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
         except (AiProviderError, TimeoutError) as exc:
