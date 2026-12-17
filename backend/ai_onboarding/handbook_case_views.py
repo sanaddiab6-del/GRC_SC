@@ -201,7 +201,7 @@ class HandbookCaseView(APIView):
                                            keep_candidates=data.get("keep_candidates"),
                                            observations=data.get("observations"))
             elif action == "confirm_criticality_rule":
-                done = hcur.confirm_criticality_rule(user, case_id, mapping=data.get("map"))
+                done = hcur.confirm_criticality_rule(user, case_id, mapping=data.get("map"), basis=data.get("basis"))
             elif action == "classification_draft":
                 done = hcur.classification_draft(user, case_id)
             elif action == "confirm_classification":

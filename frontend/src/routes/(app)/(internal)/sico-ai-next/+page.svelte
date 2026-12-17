@@ -162,6 +162,7 @@
     let asKeep = $state<string[]>([]);
     let asObs = $state('');
     let clRule = $state<Record<string, string>>({});
+    let clBasis = $state<string | null>(null);
     let clEdits = $state<Record<string, Record<string, any>>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
@@ -1362,7 +1363,7 @@
         pfAssumptions = ''; pfDrop = []; rgRationale = ''; rgOwner = ''; rgQuestions = ''; rgDecisions = {};
         scFields = {}; scNotes = ''; scPrefilled = ''; crEdits = {}; s2Error = ''; s2Notice = '';
         gvPick = []; gvDrop = []; gvObs = ''; gvUnknowns = ''; gvGaps = ''; dcDrop = []; dcObs = '';
-        asDecisions = {}; asPick = []; asKeep = []; asObs = ''; clRule = {}; clEdits = {};
+        asDecisions = {}; asPick = []; asKeep = []; asObs = ''; clRule = {}; clBasis = null; clEdits = {};
         rcStakeholders = []; rcActivities = []; rcNewRole = ''; rcNewUser = ''; plStart = ''; plForm = null;
         unDrafts = []; unProgress = ''; dsPlans = []; dsPlanned = []; dsResult = null; dsProgress = '';
     }
@@ -1651,12 +1652,21 @@
         s2Action('confirm_assets', { name_matches: asDecisions, keep_candidates: asKeep, observations: lines(asObs) },
             'Asset register confirmed by you and saved in the case (step 10). Nothing was written to the platform.');
     }
+    function ruleBasis(): string {
+        return clBasis ?? (hbCase?.criticality_rule?.basis_by_person ? hbCase.criticality_rule.basis : '');
+    }
+    function whyConfirmRule(): string {
+        if (hbBusy) return 'Working…';
+        const basis = ruleBasis().trim();
+        if (basis && (basis.length < 10 || basis.length > 300)) return 'Basis: 10 to 300 characters, or leave it empty for the handbook\'s rule.';
+        return '';
+    }
     function ruleValue(level: string): string {
         return clRule[level] ?? hbCase?.criticality_rule?.map?.[level] ?? hbCase?.criticality_rule_defaults?.[level] ?? '';
     }
     function confirmRule() {
         const map = Object.fromEntries(Object.keys(hbCase?.criticality_rule_defaults ?? {}).map((l) => [l, ruleValue(l)]));
-        s2Action('confirm_criticality_rule', { map }, 'Criticality rule confirmed by you for this assessment (recorded with your name and the time).', () => { clRule = {}; });
+        s2Action('confirm_criticality_rule', { map, basis: ruleBasis().trim() }, 'Criticality rule confirmed by you for this assessment (recorded with your name, the time and its basis).', () => { clRule = {}; clBasis = null; });
     }
     function draftClassification() {
         s2Action('classification_draft', {}, 'Classification prepared from the stored Understand reviews and the confirmed rule (step 11).', () => { clEdits = {}; });
@@ -3196,9 +3206,13 @@
                                 {/each}
                             </tbody>
                         </table>
+                        <label class="hb-field">Basis of the rule (optional; empty = the handbook's rule)
+                            <input type="text" maxlength="300" value={ruleBasis()} disabled={hbBusy} placeholder={hbCase.criticality_rule_default_basis ?? ''} oninput={(e) => { clBasis = (e.currentTarget as HTMLInputElement).value; }} />
+                        </label>
                         <div class="hb-actions">
-                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={confirmRule}>{hbCase.criticality_rule ? `Confirm the rule again (now v${hbCase.criticality_rule.version})` : 'Confirm the criticality rule'}</button>
-                            {#if hbCase.criticality_rule}<span class="cs-note">Rule v{hbCase.criticality_rule.version} confirmed by {hbCase.criticality_rule.confirmed_by_email} on {personDate(hbCase.criticality_rule.confirmed_at)}{hbCase.criticality_rule.edited ? ' (edited from the handbook default)' : ''}</span>{/if}
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={Boolean(whyConfirmRule())} title={whyConfirmRule()} onclick={confirmRule}>{hbCase.criticality_rule ? `Confirm the rule again (now v${hbCase.criticality_rule.version})` : 'Confirm the criticality rule'}</button>
+                            {#if hbCase.criticality_rule}<span class="cs-note">Rule v{hbCase.criticality_rule.version} confirmed by {hbCase.criticality_rule.confirmed_by_email} on {personDate(hbCase.criticality_rule.confirmed_at)}{hbCase.criticality_rule.edited ? ' (edited from the handbook default)' : ''} · basis: {hbCase.criticality_rule.basis}{hbCase.criticality_rule.basis_by_person ? ' (recorded by the assessment lead)' : ''}</span>{/if}
+                            {#if whyConfirmRule() && !hbBusy}<span class="hb-why">{whyConfirmRule()}</span>{/if}
                             <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !hbCase.asset_register || !hbCase.criticality_rule} title={!hbCase.asset_register ? 'Confirm the asset register first (step 10).' : !hbCase.criticality_rule ? 'Confirm the criticality rule first.' : ''} onclick={draftClassification}>Prepare the classification (stored Understand reviews + rule)</button>
                         </div>
                         {#if hbCase.classification_draft}
@@ -3233,7 +3247,7 @@
                             </div>
                         {/if}
                         {#if hbCase.classification}
-                            <p class="cs-note">Confirmed by {hbCase.classification.confirmed_by_email} on {personDate(hbCase.classification.confirmed_at)} · rule v{hbCase.classification.rule.version} · findings: 0 · nothing written to the platform.</p>
+                            <p class="cs-note">Confirmed by {hbCase.classification.confirmed_by_email} on {personDate(hbCase.classification.confirmed_at)} · rule v{hbCase.classification.rule.version} ({hbCase.classification.rule.basis}) · findings: 0 · nothing written to the platform.</p>
                             <ul class="un-list">{#each hbCase.classification.rows.filter((r: Record<string, any>) => r.owner_confirmation) as r (r.asset_id)}<li>{r.asset}: {r.criticality ?? '—'} · {r.owner_state}</li>{/each}</ul>
                         {/if}
                     {/if}

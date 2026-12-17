@@ -390,6 +390,17 @@ class HandbookCurrentTests(TestCase):
         self.assertEqual((res.data["result"]["edited"], res.data["result"]["version"]), (True, 2))
         res = self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={"map": {"4": "Severe"}})
         self.assertEqual((res.status_code, res.data["code"]), (400, "criticality_rule"))
+        self.assertEqual((rule["basis"], rule["basis_by_person"]), (hcur.RULE_BASIS, False))
+        basis = "handbook p.10–11 illustrative rule adapted to the platform's 1–4 scale — assessment decision"
+        res = self.call(action="confirm_criticality_rule", case_id=str(case.pk),
+                        data={"map": {"4": "Critical", "3": "High", "2": "Medium", "1": "Low"}, "basis": basis})
+        self.assertEqual(res.status_code, 200, res.data)
+        saved = res.data["result"]
+        self.assertEqual((saved["basis"], saved["basis_by_person"], saved["version"]), (basis, True, 3))
+        self.assertEqual(saved["map"], {"1": "Low", "2": "Medium", "3": "High", "4": "Critical"})
+        self.assertEqual(res.data["case"]["criticality_rule"]["basis"], basis)
+        res = self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={"basis": "short"})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "basis"))
 
     def test_classification_reuses_the_understand_reviews_and_the_lead_confirms_on_behalf_of_the_owner(self):
         case = self.with_register()

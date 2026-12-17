@@ -1157,9 +1157,24 @@ def rule_defaults() -> dict:
     return {label: HB_RULE.get(int(label)) if str(label).isdigit() else None for label in labels}
 
 
-def confirm_criticality_rule(user, case_id, *, mapping) -> dict:
+def rule_basis(value) -> tuple[str, bool]:
+    """(basis, written by the person): the person's own basis text (10-300 characters), else the handbook's."""
+    text = _words(value)
+    if not text:
+        return RULE_BASIS, False
+    if len(text) < 10 or len(text) > 300:
+        raise hc.CaseError("Basis: 10 to 300 characters, or leave it empty for the handbook's rule.", code="basis")
+    marker = hc.contains_marker(text)
+    if marker:
+        raise hc.CaseError(f"Basis: remove the check note \"{marker}\" (it is a review note).", code="internal_marker")
+    return text, True
+
+
+def confirm_criticality_rule(user, case_id, *, mapping, basis=None) -> dict:
     """Like the criteria (R4): an editable default the person confirms for this assessment; a later edit is a new
-    version."""
+    version. The person may record the rule's basis (e.g. why it differs from the handbook's); it is stored with
+    the confirmed rule."""
+    basis_text, own_basis = rule_basis(basis)
     scale, labels = _scale()
     defaults = rule_defaults()
     mapping = mapping if isinstance(mapping, dict) else {}
@@ -1172,8 +1187,8 @@ def confirm_criticality_rule(user, case_id, *, mapping) -> dict:
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         _require_s4(case, hb)
-        body = {"basis": RULE_BASIS, "scale": scale, "map": chosen, "defaults": defaults,
-                "edited": chosen != defaults}
+        body = {"basis": basis_text, "basis_by_person": own_basis, "scale": scale, "map": chosen,
+                "defaults": defaults, "edited": chosen != defaults}
         return _confirm(user, case, hb, "criticality_rule", RULE_STAGE, body, {"levels": len(chosen)})
 
 
@@ -1338,7 +1353,8 @@ def confirm_classification(user, case_id, *, rows) -> dict:
             requests.append(s4_request(hb, f"C11-{len(requests) + 1}", 11,
                                        f"{rec['name']}: the owner confirms its C/I/A and criticality (HB p.10-11).",
                                        records=[rec], teams_of=teams_of, source="step 11 owner validation"))
-        body = {"rows": out, "rule": {k: rule[k] for k in ("basis", "scale", "map", "version")},
+        kept = ("basis", "basis_by_person", "scale", "map", "version")
+        body = {"rows": out, "rule": {k: rule.get(k) for k in kept},
                 "requests": requests, "findings": [], "note": draft["note"]}
         return _confirm(user, case, hb, "classification", CLASS_STAGE, body,
                         {"assets": len(out), "owner_confirmed": len(out) - len(pending),
@@ -1367,6 +1383,7 @@ def current_view(user, case, hb, *, read_records: bool) -> dict:
            "asset_register": hb.get("asset_register"), "assets_draft": hb.get("assets_draft"),
            "previous_asset_register": len(hb.get("previous_asset_register", [])),
            "criticality_rule": hb.get("criticality_rule"), "criticality_rule_defaults": rule_defaults(),
+           "criticality_rule_default_basis": RULE_BASIS,
            "classification": hb.get("classification"), "classification_draft": hb.get("classification_draft"),
            "previous_classification": len(hb.get("previous_classification", [])),
            "s4_requests": s4_requests(hb)}
