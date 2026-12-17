@@ -435,3 +435,69 @@ class HandbookCurrentTests(TestCase):
         self.assertEqual({r["step"] for r in res.data["result"]["requests"]}, {11})
         self.assertEqual(res.data["result"]["findings"], [])
         self.assertEqual(grc_state(), before)
+
+    # -- answer key (plan section 5, Nawras Pay (DUMMY), reference date 2026-12-01) ----------------
+
+    def test_s4_on_the_dummy_organization_gives_the_expected_outcomes_and_no_finding(self):
+        from core.models import Finding
+
+        case = self.with_raci()
+        plan = self.call(action="plan_draft", case_id=str(case.pk), data={"start_date": "2027-01-04"}).data["result"]
+        if not plan["drl"]:
+            plan["drl"] = [{"request": "Access review records for the evidence period.", "owner": plan["tasks"][0]["owner"],
+                            "due": "2027-01-11"}]
+        res = self.call(action="confirm_plan", case_id=str(case.pk), data={"plan": plan})
+        self.assertEqual(res.status_code, 200, res.data)
+        case.refresh_from_db()
+        project_plan = case.plan["handbook"]["project_plan"]
+        before, findings = grc_state(), Finding.objects.count()
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):
+            # Step 8: no governance file is supplied, so requests only.
+            gov = self.call(action="governance_draft", case_id=str(case.pk), data={}).data["draft"]
+            self.assertEqual([a["state"] for a in gov["areas"]], ["requested"] * 6)
+            self.call(action="confirm_governance", case_id=str(case.pk), data={})
+            # Step 9: P-01..P-09 as in plan section 5b.
+            docs = self.documents(case)
+            by_ref = {r["record"]["ref_id"]: r for r in docs["rows"] if r["record"]}
+            expected = {"P-01": "Published; approval not recorded; last review 2021-03-14; next review 2022-03-14 passed",
+                        "P-02": "Approved 2025-04-02", "P-03": "Approved 2025-01-20", "P-04": "Draft 0.3, not approved",
+                        "P-05": "Approved 2024-08-11", "P-06": "Approved 2025-06-30", "P-07": "Approved 2025-09-15",
+                        "P-08": "Approved 2024-11-05"}
+            self.assertEqual({k: by_ref[k]["text"] for k in expected}, expected)
+            self.assertEqual({k: by_ref[k]["state"] for k in expected},
+                             {"P-01": "outdated", "P-04": "draft", **{k: "approved" for k in
+                                                                     ("P-02", "P-03", "P-05", "P-06", "P-07", "P-08")}})
+            p09 = next(r for r in docs["rows"] if r["name"] == "Vulnerability management policy or procedure")
+            self.assertEqual(p09["state_label"], "Not in the register: request; existence unverified")
+            self.assertEqual(len(docs["questions"]), 1)  # asked ONCE for the register
+            self.assertEqual(docs["questions"][0]["text"],
+                             "6 of 8 documents in document_register.docx were last approved more than 365 days ago "
+                             "(2 have no Approval date) — were they reviewed since?")
+            self.assertEqual(sorted(r["record"]["ref_id"] for r in docs["rows"] if r["question"]),
+                             ["P-02", "P-03", "P-05", "P-06", "P-07", "P-08"])
+            self.assertEqual(sorted(r["area"] for r in docs["rows"] if r["state"] == "not_in_register"),
+                             ["Asset management", "Risk management", "Vulnerability management"])
+            self.call(action="confirm_documents", case_id=str(case.pk), data={})
+            # Step 10: 20 assets against 20 inventory rows; the 5 missing owners are observations.
+            assets = self.assets(case)
+            counts = assets["files"][0]["counts"]
+            self.assertEqual((counts["file_rows"], counts["matched_by_id"], counts["not_in_platform"],
+                              counts["not_in_file"]), (20, 20, 0, 0))
+            self.assertEqual(len(assets["files"][0]["observations"]), 5)
+            self.call(action="confirm_assets", case_id=str(case.pk), data={})
+            # Step 11: the rule, then the classification from the stored reviews (none stored here: all to rate).
+            self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={})
+            cl = self.call(action="classification_draft", case_id=str(case.pk)).data["result"]
+            self.assertEqual(len(cl["rows"]), 20)
+            res = self.call(action="confirm_classification", case_id=str(case.pk), data={"rows": []})
+            self.assertEqual(res.status_code, 200, res.data)
+        view = res.data["case"]
+        for name in ("governance", "documents", "asset_register", "classification"):
+            self.assertEqual(view[name]["findings"], [], name)
+        self.assertEqual(Finding.objects.count(), findings)  # 0 findings in this stage
+        self.assertEqual(grc_state(), before)  # nothing written to platform records
+        self.assertEqual({r["step"] for r in view["s4_requests"]}, {8, 9, 10, 11})
+        case.refresh_from_db()
+        self.assertEqual(case.plan["handbook"]["project_plan"], project_plan)  # no new plan version, DRL unchanged
+        labels = [r["state_label"] for r in view["documents"]["rows"]] + [a["state"] for a in view["governance"]["areas"]]
+        self.assertFalse([x for x in labels if x.casefold().startswith("missing")])

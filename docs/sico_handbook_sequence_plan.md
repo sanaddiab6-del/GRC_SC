@@ -967,3 +967,44 @@ Expected effect on the answer key:
 | The "S3 push" row in 7e | Closed: the browser test and the live deployment are done |
 
 Open item, to fix with the next change: the kickoff minutes template shows "Agreed scope" as "proposed: …", although scope VAL.000004 is accepted.
+
+### 7g. S4 design and decisions (2026-12-17)
+
+S4 (handbook steps 8–11) is built and tested locally on `feature/sico-grc-45` (commits C0 `709118f` to C6, restore tag `before-hb-s04`). It is not built, deployed or pushed. The open item of 7f is fixed by `709118f`: once the scope is accepted, the minutes template says "agreed: scope <ref> accepted by <sponsor> on <date>: …"; the confirmed plan v2 changes only at its next confirmation.
+
+**Decisions (human, 2026-12-17):**
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where S4 writes | Case JSON only (`plan.handbook`). No write to platform records; a platform save comes later, as its own step, after human confirmation |
+| 2 | Criticality rule | The handbook's illustrative rule (HB p.10–11: highest of C, I and A; 5 Critical, 4 High, 3 Medium, 1–2 Low) as an editable default, confirmed per assessment like the criteria (R4) |
+| 3 | Owner approval (step 11) | The Assessment lead confirms on behalf of the owner and records the owner's name, how it was confirmed (meeting / email / other) and the date. Shown as "confirmed on behalf of <owner>", never as the owner's own approval. No ValidationFlow for this now |
+| 4 | Step 8 | Code checklist and requests; the AI only summarizes documents actually supplied, with sources. On Nawras: requests only |
+| 5 | S4 requests | They stay S4-stage requests, visible on the page, until step 22. Not added to the DRL; no new plan version |
+| 6 | Discovery document checks | Stay where they are (preview) until S9; not moved now |
+| 7 | Reconciliation key | Asset ID first; with no ID match, an exact name match marked "match by name — confirm". No fuzzy matching |
+
+Also approved: R2 stored results keyed by SHA, the approval-date question once per register, answer-key acceptance tests. The Understand asset reviews are reused, not moved: Step 1 keeps working unchanged. Moving the document checks: rejected for now.
+
+**Design as built:**
+
+| Step | What code does | What the AI does | What the person confirms |
+|---|---|---|---|
+| Gate | Steps 8–11 need the approved scope (step 5) and the confirmed RACI (step 6). Each confirmation is a version (`EngagementExecution` `hb08_governance`, `hb09_documents`, `hb10_assets`, `hb11_rule`, `hb11_classify`) | — | — |
+| 8 Governance (HB p.7) | The six "item to request → what to assess" rows; an item with no supplied document is a request | Only when the person picks supplied documents: statements per item, each with a word-for-word quote (checked); no claim that anything operates or is effective | Statements kept, observations, unknowns, preliminary gaps |
+| 9 Documents (HB p.7–8) | Inventory from the register (found by its column words), the document texts' control lines and the Policy / procedure records, matched by name. Statuses in the handbook's words; not supplied = request, existence unverified; the areas HB p.8 lists with no document become requests. The approval-date question once per register, at the reference date with the confirmed criterion | Preliminary clause → requirement mapping of the supplied texts; a row is kept only when the quote is in the cited unit and the requirement is in the framework | Mapping rows kept, observations |
+| 10 Assets (HB p.9–10) | Inventory ↔ platform by Asset ID, then exact name ("match by name — confirm"); one side only is never "missing"; field differences; one observation per asset without an owner | Candidates of other assets named in files the person picks; the name must be in a checked quote; they stay "candidate" | Each match by name (same / not the same), candidates kept, observations |
+| 11 Classify (HB p.10–11) | Criticality by the confirmed rule once C, I and A are rated; compared with the file's criticality; information classification shown apart, as stated in the file | Reused: the stored Understand asset reviews (C/I/A with cited sources) | The rule; levels (a change needs a reason); owner validation recorded on behalf of the owner |
+
+Stored results (R2): the step 8 summary, the step 9 inventory and mapping and the step 10 reconciliation and candidates are stored under `plan.handbook.results[<step>:<sha256 of inputs>]` (file SHA-256, rule version, reference date, criterion, records); the same inputs reuse the stored result, with no new model call.
+
+**Answer key (§5) in the tests (`test_handbook_current.py`):** P-01 "Published; approval not recorded; last review 2021-03-14; next review 2022-03-14 passed"; P-02, P-03, P-05..P-08 "Approved <date>"; P-04 "Draft 0.3, not approved"; P-09 "Not in the register: request; existence unverified"; the approval-date question once, with the expected text and the six rows; 20 of 20 assets matched by Asset ID with 5 owner observations; 0 findings; no platform record changed; the confirmed plan and its DRL unchanged.
+
+**Open points:**
+
+| Item | Note |
+|---|---|
+| Two more "not in the register" rows | Besides vulnerability management (P-09), HB p.8's list also gives risk management and asset management requests on Nawras. They are requests, not deficiencies; the answer key does not list them |
+| Criticality on the platform scale | The platform scale is 1–4, so the handbook default gives at most High; "Critical" needs an edited rule |
+| Owner validations | Recorded by the lead on behalf of the owner; a native approval by the owner (ValidationFlow) is not built |
+| Live | Not built or deployed; the browser checks are listed in the S4 report |
