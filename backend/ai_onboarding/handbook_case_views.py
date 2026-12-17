@@ -30,6 +30,9 @@ action "confirm_documents": the person confirms the inventory, the mapping rows 
 action "assets_draft":      code reconciliation of the supplied inventory with the platform's assets (step 10).
 action "propose_assets":    AI candidates of other assets named in the files the person picks (candidates only).
 action "confirm_assets":    the person confirms the register (each match by name accepted or rejected).
+action "confirm_criticality_rule": the person confirms the criticality rule (handbook default, editable; step 11).
+action "classification_draft": C/I/A from the stored Understand reviews, criticality by the confirmed rule.
+action "confirm_classification": the lead confirms; owner validation recorded on behalf of the owner.
 """
 from __future__ import annotations
 
@@ -50,11 +53,13 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
            "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan",
            "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents",
-           "assets_draft", "propose_assets", "confirm_assets"]
+           "assets_draft", "propose_assets", "confirm_assets", "confirm_criticality_rule", "classification_draft",
+           "confirm_classification"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
-                "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets"]
+                "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets",
+                "confirm_criticality_rule", "classification_draft", "confirm_classification"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets")
 
@@ -195,6 +200,12 @@ class HandbookCaseView(APIView):
                 done = hcur.confirm_assets(user, case_id, name_matches=data.get("name_matches"),
                                            keep_candidates=data.get("keep_candidates"),
                                            observations=data.get("observations"))
+            elif action == "confirm_criticality_rule":
+                done = hcur.confirm_criticality_rule(user, case_id, mapping=data.get("map"))
+            elif action == "classification_draft":
+                done = hcur.classification_draft(user, case_id)
+            elif action == "confirm_classification":
+                done = hcur.confirm_classification(user, case_id, rows=data.get("rows"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

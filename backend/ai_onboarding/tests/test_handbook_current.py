@@ -355,3 +355,83 @@ class HandbookCurrentTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual([c["state"] for c in res.data["result"]["candidates"]], ["candidate"])
         self.assertEqual(grc_state(), before)  # no asset is created in the platform
+
+    # -- step 11 --------------------------------------------------------------------------------
+
+    def with_register(self):
+        case = self.with_raci()
+        self.assets(case)
+        res = self.call(action="confirm_assets", case_id=str(case.pk), data={})
+        self.assertEqual(res.status_code, 200, res.data)
+        return case
+
+    def review(self, case, name, c, i, a):
+        from ai_onboarding import handbook_scope as hs
+        from core.models import Asset
+
+        asset = Asset.objects.get(name=f"{name} (DUMMY)", folder=self.domain)
+        rating = lambda level: {"level": level, "native_value": None, "rationale": "Rated from the profile.",  # noqa
+                                "sources": []}
+        hs.work_put(self.c.admin, case, "understand", None, f"asset:{asset.pk}",
+                    {"kind": "asset", "asset": asset.name, "asset_id": str(asset.pk),
+                     "ratings": {"confidentiality": rating(c), "integrity": rating(i), "availability": rating(a)}})
+        return asset
+
+    def test_the_criticality_rule_is_the_handbooks_default_confirmed_per_assessment(self):
+        case = self.with_register()
+        res = self.call(action="classification_draft", case_id=str(case.pk))
+        self.assertEqual((res.status_code, res.data["code"]), (409, "criticality_rule_required"))
+        res = self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={})
+        self.assertEqual(res.status_code, 200, res.data)
+        rule = res.data["result"]
+        self.assertEqual(rule["map"], {"1": "Low", "2": "Low", "3": "Medium", "4": "High"})
+        self.assertEqual((rule["edited"], rule["version"]), (False, 1))
+        res = self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={"map": {"4": "Critical"}})
+        self.assertEqual((res.data["result"]["edited"], res.data["result"]["version"]), (True, 2))
+        res = self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={"map": {"4": "Severe"}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "criticality_rule"))
+
+    def test_classification_reuses_the_understand_reviews_and_the_lead_confirms_on_behalf_of_the_owner(self):
+        case = self.with_register()
+        wallet = self.review(case, "Production wallet database", "4", "3", "3")
+        vpn = self.review(case, "VPN gateway", "3", "not_rated", "4")
+        case.refresh_from_db()
+        understand = case.plan["handbook"]["work"]["understand"]
+        self.call(action="confirm_criticality_rule", case_id=str(case.pk), data={})
+        res = self.call(action="classification_draft", case_id=str(case.pk))
+        self.assertEqual(res.status_code, 200, res.data)
+        rows = {r["asset_id"]: r for r in res.data["result"]["rows"]}
+        self.assertEqual(len(rows), 20)
+        w = rows[str(wallet.pk)]
+        self.assertEqual((w["ratings"]["confidentiality"]["level"], w["highest"], w["criticality"]), ("4", "4", "High"))
+        self.assertTrue(w["file_criticality"])
+        self.assertTrue(w["criticality_comparison"])
+        self.assertTrue(w["information_classification"]["source"].startswith("as stated in asset_inventory.xlsx"))
+        v = rows[str(vpn.pk)]
+        self.assertIsNone(v["criticality"])
+        self.assertIn("integrity not rated", v["criticality_note"])
+        case.refresh_from_db()
+        self.assertEqual(case.plan["handbook"]["work"]["understand"], understand)  # step 1's store is unchanged
+        before = grc_state()
+        bad = [{"asset_id": str(wallet.pk), "levels": {"confidentiality": "3"}}]
+        res = self.call(action="confirm_classification", case_id=str(case.pk), data={"rows": bad})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "reason"))
+        future = [{"asset_id": str(wallet.pk), "owner_confirmation": {"owner": "Rami Haddad (DUMMY)",
+                                                                      "method": "meeting", "on": "2999-01-01"}}]
+        res = self.call(action="confirm_classification", case_id=str(case.pk), data={"rows": future})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "owner_confirmation"))
+        good = [{"asset_id": str(wallet.pk), "owner_confirmation": {"owner": "Rami Haddad (DUMMY)", "method": "meeting",
+                                                                    "on": "2026-12-10"}},
+                {"asset_id": str(vpn.pk), "levels": {"integrity": "3"}, "reason": "Agreed with IT at the kickoff."}]
+        res = self.call(action="confirm_classification", case_id=str(case.pk), data={"rows": good})
+        self.assertEqual(res.status_code, 200, res.data)
+        saved = {r["asset_id"]: r for r in res.data["result"]["rows"]}
+        self.assertTrue(saved[str(wallet.pk)]["owner_state"].startswith("confirmed on behalf of Rami Haddad (DUMMY) by "))
+        self.assertTrue(saved[str(wallet.pk)]["owner_state"].endswith("(meeting, 2026-12-10)"))
+        self.assertEqual(saved[str(vpn.pk)]["criticality"], "High")
+        self.assertEqual(saved[str(vpn.pk)]["ratings"]["integrity"]["from"], "set by the assessment lead")
+        self.assertEqual(saved[str(vpn.pk)]["owner_state"], "awaiting the owner's confirmation")
+        self.assertEqual(len(res.data["result"]["requests"]), 19)
+        self.assertEqual({r["step"] for r in res.data["result"]["requests"]}, {11})
+        self.assertEqual(res.data["result"]["findings"], [])
+        self.assertEqual(grc_state(), before)

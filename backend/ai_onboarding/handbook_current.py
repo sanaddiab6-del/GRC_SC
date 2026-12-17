@@ -35,6 +35,14 @@ marked "match by name — confirm"; nothing fuzzy. Rows found on one side only a
 missing ("Do not call them missing until confirmed"); field differences are listed; each asset with no owner is
 an observation. The AI may propose other assets named in files the person picks: they stay "candidate" and
 nothing is added to the platform.
+
+Step 11 (HB p.10-11): C/I/A from the stored whole-organization Understand asset reviews (reused as they are; Step 1
+keeps working unchanged), criticality by the confirmed rule: the handbook's illustrative rule (highest of C, I and
+A; 5 Critical, 4 High, 3 Medium, 1-2 Low) is an editable default the person confirms per assessment, like the
+criteria (R4). The result is compared with the inventory file's own criticality; the information classification
+is shown separately, as stated in the file. The owner validates: the assessment lead records it ON BEHALF of the
+owner (owner's name, meeting / email / other, date) and it is shown as "confirmed on behalf of <owner>", never as
+the owner's own approval (decided 2026-12-17). Nothing is written to Asset.security_objectives here.
 """
 from __future__ import annotations
 
@@ -1123,9 +1131,223 @@ def confirm_assets(user, case_id, *, name_matches, keep_candidates, observations
                          "owner_observations": owner_obs, "candidates": len(candidates), "findings": 0})
 
 
+# ------------------------------------------------------------------------------- step 11: classification
+
+CLASS_STAGE = "hb11_classify"
+RULE_STAGE = "hb11_rule"
+CRITICALITY = ("Critical", "High", "Medium", "Low")
+# HB p.10-11, the handbook's illustrative rule: criticality from the highest of C, I and A on a 1-5 scale.
+HB_RULE = {5: "Critical", 4: "High", 3: "Medium", 2: "Low", 1: "Low"}
+RULE_BASIS = ("Highest of confidentiality, integrity and availability (HB p.10-11 illustrative rule: 5 Critical, "
+              "4 High, 3 Medium, 1-2 Low), as confirmed for this assessment")
+METHODS = ("meeting", "email", "other")
+DIMENSIONS = ("confidentiality", "integrity", "availability")
+
+
+def _scale() -> tuple[str, list[str]]:
+    from . import org_understanding as ou
+
+    name, labels, _values = ou.security_scale()
+    return name, labels
+
+
+def rule_defaults() -> dict:
+    """Scale label -> criticality by the handbook's rule; a label that is not a number 1-5 has no default."""
+    _name, labels = _scale()
+    return {label: HB_RULE.get(int(label)) if str(label).isdigit() else None for label in labels}
+
+
+def confirm_criticality_rule(user, case_id, *, mapping) -> dict:
+    """Like the criteria (R4): an editable default the person confirms for this assessment; a later edit is a new
+    version."""
+    scale, labels = _scale()
+    defaults = rule_defaults()
+    mapping = mapping if isinstance(mapping, dict) else {}
+    chosen = {}
+    for label in labels:
+        value = mapping.get(label, defaults[label])
+        if value not in CRITICALITY:
+            raise hc.CaseError(f"Choose the criticality for level {label}.", code="criticality_rule")
+        chosen[label] = value
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        _require_s4(case, hb)
+        body = {"basis": RULE_BASIS, "scale": scale, "map": chosen, "defaults": defaults,
+                "edited": chosen != defaults}
+        return _confirm(user, case, hb, "criticality_rule", RULE_STAGE, body, {"levels": len(chosen)})
+
+
+def _reviews(case) -> dict[str, dict]:
+    """The stored whole-organization Understand asset reviews (reused as they are, by asset id)."""
+    items = hs.work_items(case, "understand", None) or []
+    return {str(i.get("asset_id")): i for i in items if i.get("kind") == "asset" and i.get("asset_id")}
+
+
+def criticality_of(levels: dict, rule: dict, labels: list[str]) -> tuple[str | None, str | None]:
+    """(criticality, highest level) by the confirmed rule, or (None, None) while a dimension is not rated."""
+    if any(levels.get(d) not in labels for d in DIMENSIONS):
+        return None, None
+    highest = max((levels[d] for d in DIMENSIONS), key=labels.index)
+    return rule["map"][highest], highest
+
+
+def _register_assets(register: dict) -> list[dict]:
+    """The platform assets of the confirmed register, with the file row they were matched to (if accepted)."""
+    out, seen = [], set()
+    for f in register["files"]:
+        for r in f["rows"]:
+            if r["asset"] and r.get("name_match") != "reject" and r["asset"]["id"] not in seen:
+                seen.add(r["asset"]["id"])
+                out.append({**r["asset"], "file": {"file_name": f["file_name"], "row": r["file_row"],
+                                                   "criticality": r["file_criticality"],
+                                                   "classification": r["file_classification"]}})
+        for p in f["platform_only"]:
+            if p["asset"]["id"] not in seen:
+                seen.add(p["asset"]["id"])
+                out.append({**p["asset"], "file": None})
+        for r in f["rows"]:
+            if r["asset"] and r.get("name_match") == "reject" and r["asset"]["id"] not in seen:
+                seen.add(r["asset"]["id"])
+                out.append({**r["asset"], "file": None})
+    return out
+
+
+def classification_row(asset: dict, review: dict | None, rule: dict, labels: list[str]) -> dict:
+    ratings = {}
+    for d in DIMENSIONS:
+        r = ((review or {}).get("ratings") or {}).get(d) or {}
+        level = r.get("level") if r.get("level") in labels else None
+        ratings[d] = {"level": level, "rationale": r.get("rationale"), "sources": r.get("sources", []),
+                      "from": "AI review (Understand), not yet confirmed" if level else "not rated"}
+    levels = {d: ratings[d]["level"] for d in DIMENSIONS}
+    crit, highest = criticality_of(levels, rule, labels)
+    missing = [d for d in DIMENSIONS if not levels[d]]
+    file = asset.get("file") or {}
+    compare = None
+    if file.get("criticality"):
+        compare = ("same as the inventory file" if crit and _same(crit, file["criticality"])
+                   else f"the inventory file says {file['criticality']}")
+    return {"asset_id": asset["id"], "asset": asset["name"], "ref_id": asset.get("ref_id", ""),
+            "owners": asset.get("owners", []), "ratings": ratings, "highest": highest, "criticality": crit,
+            "criticality_note": (f"{', '.join(missing)} not rated: rate {'it' if len(missing) == 1 else 'them'} "
+                                 "to compute the criticality") if missing else f"highest level {highest}",
+            "file_criticality": file.get("criticality") or None, "criticality_comparison": compare,
+            "information_classification": ({"value": file["classification"],
+                                            "source": f"as stated in {file['file_name']} row {file['row'].get('row')}"}
+                                           if file.get("classification") else None),
+            "file_row": file.get("row"), "review_stored": review is not None}
+
+
+def classification_draft(user, case_id) -> dict:
+    """C/I/A from the stored Understand asset reviews (reused, not moved), criticality by the confirmed rule,
+    compared with the inventory file's own columns. Information classification is kept separate (HB p.10-11)."""
+    case = hc._owned_case(user, case_id)
+    hb = hc._hb(case)
+    _require_s4(case, hb)
+    if not hb.get("asset_register"):
+        raise hc.CaseError("Confirm the asset register first (step 10).", http_status=409,
+                           code="asset_register_required")
+    rule = hb.get("criticality_rule")
+    if not rule:
+        raise hc.CaseError("Confirm the criticality rule first (step 11).", http_status=409,
+                           code="criticality_rule_required")
+    _name, labels = _scale()
+    reviews = _reviews(case)
+    rows = [classification_row(a, reviews.get(a["id"]), rule, labels) for a in _register_assets(hb["asset_register"])]
+    draft = {"rows": rows, "rule_version": rule["version"], "scale": rule["scale"], "levels": labels,
+             "reviews_found": sum(1 for r in rows if r["review_stored"]), "drafted_at": _now(),
+             "note": "The owner validates the classification (HB p.10-11); information classification is separate "
+                     "from criticality.",
+             "source": "the stored Understand asset reviews (AI, with cited sources) and the confirmed criticality "
+                       "rule (code)"}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        hb["classification_draft"] = draft
+        hc._save_hb(case, hb)
+    return draft
+
+
+def _owner_confirmation(value, asset: str) -> dict | None:
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise hc.CaseError(f"{asset}: the owner confirmation is not readable.", code="owner_confirmation")
+    owner = hp._short(value.get("owner"), f"{asset}: owner name", 3, 120)
+    method = value.get("method")
+    if method not in METHODS:
+        raise hc.CaseError(f"{asset}: how the owner confirmed it (meeting, email or other).", code="owner_confirmation")
+    on = hp._date(value.get("on"), f"{asset}: date of the owner's confirmation")
+    if on > timezone.localdate():
+        raise hc.CaseError(f"{asset}: the owner's confirmation cannot be in the future.", code="owner_confirmation")
+    note = _words(value.get("note"))[:300]
+    return {"owner": owner, "method": method, "on": on.isoformat(), "note": note}
+
+
+def confirm_classification(user, case_id, *, rows) -> dict:
+    """The assessment lead confirms the classification. A level that differs from the AI review needs a reason.
+    An owner's validation is recorded by the lead ON BEHALF of the owner (name, how, when), never shown as the
+    owner's own approval (decided 2026-12-17); without it the row awaits the owner."""
+    edits = {str(r.get("asset_id")): r for r in rows or [] if isinstance(r, dict)} if isinstance(rows, list) else {}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        _require_s4(case, hb)
+        draft, rule = hb.get("classification_draft"), hb.get("criticality_rule")
+        if not draft:
+            raise hc.CaseError("Prepare the classification first (step 11).", http_status=409,
+                               code="classification_draft_required")
+        if not rule or rule["version"] != draft["rule_version"]:
+            raise hc.CaseError("The criticality rule changed: prepare the classification again.", http_status=409,
+                               code="criticality_rule_changed")
+        labels, lead = draft["levels"], hb["raci"]["stakeholders"]
+        lead_row = next((s for s in lead if s["kind"] == "lead"), {})
+        out, teams_of, pending = [], {}, []
+        for row in draft["rows"]:
+            edit = edits.get(row["asset_id"], {})
+            levels = {d: row["ratings"][d]["level"] for d in DIMENSIONS}
+            ratings = {d: dict(row["ratings"][d]) for d in DIMENSIONS}
+            changed = []
+            for d, value in (edit.get("levels") or {}).items():
+                if d in DIMENSIONS and value not in (None, "") and value != levels[d]:
+                    if value not in labels:
+                        raise hc.CaseError(f"{row['asset']}: {d} must be one of {', '.join(labels)}.", code="levels")
+                    levels[d] = value
+                    ratings[d] = {**ratings[d], "level": value, "from": "set by the assessment lead"}
+                    changed.append(d)
+            reason = _words(edit.get("reason"))[:300]
+            if changed and len(reason) < 10:
+                raise hc.CaseError(f"{row['asset']}: give the reason for changing {', '.join(changed)}.",
+                                   code="reason")
+            crit, highest = criticality_of(levels, rule, labels)
+            confirmation = _owner_confirmation(edit.get("owner_confirmation"), row["asset"])
+            if confirmation:
+                state = (f"confirmed on behalf of {confirmation['owner']} by {lead_row.get('person', 'the lead')} "
+                         f"({confirmation['method']}, {confirmation['on']})")
+            else:
+                state = "awaiting the owner's confirmation"
+                pending.append({"kind": "asset", "id": row["asset_id"], "name": row["asset"]})
+            out.append({**row, "ratings": ratings, "highest": highest, "criticality": crit, "change_reason": reason,
+                        "changed": changed, "owner_confirmation": confirmation, "owner_state": state,
+                        "criticality_comparison": (None if not row["file_criticality"] else
+                                                   "same as the inventory file" if crit and _same(
+                                                       crit, row["file_criticality"])
+                                                   else f"the inventory file says {row['file_criticality']}")})
+        assets = {a["id"]: a for a in platform_assets(user, case)}
+        teams_of = {k: set(a["owner_teams"]) for k, a in assets.items()}
+        requests = []
+        for rec in pending:
+            requests.append(s4_request(hb, f"C11-{len(requests) + 1}", 11,
+                                       f"{rec['name']}: the owner confirms its C/I/A and criticality (HB p.10-11).",
+                                       records=[rec], teams_of=teams_of, source="step 11 owner validation"))
+        body = {"rows": out, "rule": {k: rule[k] for k in ("basis", "scale", "map", "version")},
+                "requests": requests, "findings": [], "note": draft["note"]}
+        return _confirm(user, case, hb, "classification", CLASS_STAGE, body,
+                        {"assets": len(out), "owner_confirmed": len(out) - len(pending),
+                         "awaiting_owner": len(pending), "findings": 0})
+
+
 # ------------------------------------------------------------------------------- view
 
-STEP_RECORDS = (("governance", 8), ("documents", 9), ("asset_register", 10))
+STEP_RECORDS = (("governance", 8), ("documents", 9), ("asset_register", 10), ("classification", 11))
 
 
 def s4_requests(hb) -> list[dict]:
@@ -1144,6 +1366,9 @@ def current_view(user, case, hb, *, read_records: bool) -> dict:
            "previous_documents": len(hb.get("previous_documents", [])),
            "asset_register": hb.get("asset_register"), "assets_draft": hb.get("assets_draft"),
            "previous_asset_register": len(hb.get("previous_asset_register", [])),
+           "criticality_rule": hb.get("criticality_rule"), "criticality_rule_defaults": rule_defaults(),
+           "classification": hb.get("classification"), "classification_draft": hb.get("classification_draft"),
+           "previous_classification": len(hb.get("previous_classification", [])),
            "s4_requests": s4_requests(hb)}
     if read_records and hb.get("raci"):
         out["evidence_choices"] = evidence_choices(user, case)
