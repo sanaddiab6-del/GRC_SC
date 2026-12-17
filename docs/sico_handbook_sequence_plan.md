@@ -1010,3 +1010,24 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 | Live (2026-12-17) | Built and deployed from `9eb6d63` (backend `2bbadecfb8db`, frontend `3d09f232ba6d`; rollback tags `sanadcom-{backend,frontend}:before-s4`, dump `before-s4-build.dump`). Browser test a–g FAILED: the page's server action (`+page.server.ts`, `HANDBOOK_ACTIONS`) does not list the S4 actions, so each one is answered "Unknown request." and never reaches the backend. Nothing was written. Fix pending approval |
 | Criticality rule basis | The basis text is fixed by code; the page has no field to record an assessment's own basis (e.g. "adapted to the platform's 1–4 scale — assessment decision"). Only `edited: true` shows the change |
 | Intermittent test | `test_handbook_case.py::test_the_objective_draft_removes_only_the_offending_sentence_and_allows_framework_numbers` failed once in a combined run (`removed` reasons `invented_name` ×2 instead of `invented_name` + `invented_number`); it passed alone, on HEAD before S4 and in later combined runs. Cause not found |
+
+### 7h. S4 status (2026-12-17)
+
+**S4 is DONE.** It was browser-tested on the live stack on 2026-12-17 (Nawras Pay (DUMMY), case `a8d06710`) and accepted by the human after the screenshot review. Checks b–g passed. Check a failed only on the script's label check; the page behaved correctly.
+
+| Item | Value |
+|---|---|
+| Commits | `709118f..3508d9d`. The fixes after the first live test are `5b90854` (the page's server action lists the S4 actions; a vitest compares that list with the backend's) and `3508d9d` (optional basis for the criticality rule, stored with the confirmed rule) |
+| Images | backend `5cbe63ae1b7a`, frontend `1c2ba2b17377`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s4`; dump `C:\Users\Eqra\sico-backups\before-s4-build.dump` |
+| The "Live" and "Criticality rule basis" rows in 7g | Closed by `5b90854` and `3508d9d` |
+
+**Open items:**
+
+| Item | Note |
+|---|---|
+| (a) Browser-test label check | The test script expects "no AI" in the step 8 button label. The label is "Prepare the governance review (code: requests only)". This is a script issue only |
+| (b) Intermittent test | `test_handbook_case.py::test_the_objective_draft_removes_only_the_offending_sentence_and_allows_framework_numbers` (see 7g) |
+| (c) Production wallet database | The AI-proposed C/I/A is 3/3/3, so its criticality is High. The owner's review may raise it. This is a human decision, not a code change |
+| (d) Unrated assets at step 11 | Step 11 was confirmed while 4 of 20 assets had C/I/A "not rated" and no criticality: AWS cloud account, Firewall cluster, HR information system and Call recording archive. Proposal: keep confirmation allowed, but show a clear warning next to it: "N of 20 assets not rated — criticality pending". The handbook does not state this as a rule. Decision pending (human) |
+| (e) Date inputs | Date inputs show mm/dd/yyyy (browser locale). Cosmetic |
