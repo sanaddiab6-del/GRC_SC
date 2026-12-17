@@ -149,6 +149,20 @@
     let rcNewUser = $state('');
     let plStart = $state('');
     let plForm = $state<Record<string, any> | null>(null);
+    // Handbook steps 8-11 (S4): case JSON only; S4 requests stay on this page until step 22 (not in the DRL).
+    const CRITICALITY = ['Critical', 'High', 'Medium', 'Low'];
+    const DIMENSIONS = ['confidentiality', 'integrity', 'availability'];
+    let gvPick = $state<string[]>([]);
+    let gvDrop = $state<string[]>([]);
+    let gvObs = $state(''); let gvUnknowns = $state(''); let gvGaps = $state('');
+    let dcDrop = $state<string[]>([]);
+    let dcObs = $state('');
+    let asDecisions = $state<Record<string, string>>({});
+    let asPick = $state<string[]>([]);
+    let asKeep = $state<string[]>([]);
+    let asObs = $state('');
+    let clRule = $state<Record<string, string>>({});
+    let clEdits = $state<Record<string, Record<string, any>>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1347,6 +1361,8 @@
     function resetStepForms() {
         pfAssumptions = ''; pfDrop = []; rgRationale = ''; rgOwner = ''; rgQuestions = ''; rgDecisions = {};
         scFields = {}; scNotes = ''; scPrefilled = ''; crEdits = {}; s2Error = ''; s2Notice = '';
+        gvPick = []; gvDrop = []; gvObs = ''; gvUnknowns = ''; gvGaps = ''; dcDrop = []; dcObs = '';
+        asDecisions = {}; asPick = []; asKeep = []; asObs = ''; clRule = {}; clEdits = {};
         rcStakeholders = []; rcActivities = []; rcNewRole = ''; rcNewUser = ''; plStart = ''; plForm = null;
         unDrafts = []; unProgress = ''; dsPlans = []; dsPlanned = []; dsResult = null; dsProgress = '';
     }
@@ -1583,6 +1599,106 @@
         for (const [i, d] of plForm.drl.entries()) if ((d.request ?? '').trim().length < 10 || !d.owner || !d.due) return `Request ${i + 1}: text (10+ characters), owner and due date.`;
         if (!plForm.kickoff.planned_date || !plForm.kickoff.attendees.length) return 'Plan the kickoff date and invite at least one stakeholder.';
         return '';
+    }
+    // ---- Handbook steps 8-11 (S4) ------------------------------------------------------------------
+    function stakeholder(key: string): string {
+        const st = (hbCase?.raci?.stakeholders ?? []).find((x: Record<string, any>) => x.key === key);
+        return st ? `${st.role}${st.person ? ` — ${st.person}` : ''}` : key;
+    }
+    function toggle(list: string[], value: string): string[] {
+        return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+    }
+    function where(src: Record<string, any> | null | undefined): string {
+        if (!src) return '';
+        const loc = src.locator ? Object.entries(src.locator).map(([k, v]) => `${k} ${v}`).join(', ') : '';
+        return `${src.file_name ?? ''}${loc ? ` (${loc})` : ''}`;
+    }
+    function draftGovernance() {
+        s2Action('governance_draft', { evidence_ids: gvPick }, gvPick.length
+            ? 'Governance review prepared: the AI summarized only the documents you chose; every quote was checked against its source.'
+            : 'Governance review prepared by code: no document was chosen, so every item is a request (no AI).', () => { gvDrop = []; });
+    }
+    function confirmGovernance() {
+        s2Action('confirm_governance', { observations: lines(gvObs), unknowns: lines(gvUnknowns), preliminary_gaps: lines(gvGaps), drop: gvDrop },
+            'Governance review confirmed by you and saved in the case (step 8). No finding is created at this step.');
+    }
+    function draftDocuments() {
+        s2Action('documents_draft', {}, 'Document inventory prepared by code from the supplied files and the platform records (step 9).', () => { dcDrop = []; });
+    }
+    function mapClauses() {
+        s2Action('map_clauses', {}, 'Preliminary clause mapping proposed by the AI from the supplied texts only; each quote and requirement was checked.');
+    }
+    function confirmDocuments() {
+        s2Action('confirm_documents', { observations: lines(dcObs), drop_mappings: dcDrop },
+            'Document inventory confirmed by you and saved in the case (step 9). Nothing is called missing before step 32.');
+    }
+    function draftAssets() {
+        s2Action('assets_draft', {}, 'Assets reconciled by code: Asset ID first, then exact names to confirm; nothing fuzzy (step 10).', () => { asDecisions = {}; asKeep = []; });
+    }
+    function proposeAssets() {
+        s2Action('propose_assets', { evidence_ids: asPick }, 'Other assets proposed by the AI from the files you chose: candidates only, nothing is added to the platform.');
+    }
+    function nameMatches(): Record<string, any>[] {
+        return (hbCase?.assets_draft?.files ?? []).flatMap((f: Record<string, any>) => f.rows.filter((r: Record<string, any>) => r.match === 'name'));
+    }
+    function whyConfirmAssets(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.assets_draft) return 'Reconcile the assets first.';
+        const open = nameMatches().find((r) => !['accept', 'reject'].includes(asDecisions[r.asset.id]));
+        return open ? `Accept or reject the match by name of ${open.file_name}.` : '';
+    }
+    function confirmAssets() {
+        s2Action('confirm_assets', { name_matches: asDecisions, keep_candidates: asKeep, observations: lines(asObs) },
+            'Asset register confirmed by you and saved in the case (step 10). Nothing was written to the platform.');
+    }
+    function ruleValue(level: string): string {
+        return clRule[level] ?? hbCase?.criticality_rule?.map?.[level] ?? hbCase?.criticality_rule_defaults?.[level] ?? '';
+    }
+    function confirmRule() {
+        const map = Object.fromEntries(Object.keys(hbCase?.criticality_rule_defaults ?? {}).map((l) => [l, ruleValue(l)]));
+        s2Action('confirm_criticality_rule', { map }, 'Criticality rule confirmed by you for this assessment (recorded with your name and the time).', () => { clRule = {}; });
+    }
+    function draftClassification() {
+        s2Action('classification_draft', {}, 'Classification prepared from the stored Understand reviews and the confirmed rule (step 11).', () => { clEdits = {}; });
+    }
+    function clEdit(id: string): Record<string, any> {
+        return clEdits[id] ?? { levels: {}, reason: '', owner: '', method: 'meeting', on: '' };
+    }
+    function setCl(id: string, change: (e: Record<string, any>) => void) {
+        const next = JSON.parse(JSON.stringify(clEdit(id)));
+        change(next);
+        clEdits = { ...clEdits, [id]: next };
+    }
+    function clLevel(row: Record<string, any>, dim: string): string {
+        return clEdits[row.asset_id]?.levels?.[dim] || row.ratings[dim].level || '';
+    }
+    function clCriticality(row: Record<string, any>): string {
+        const levels: string[] = hbCase?.classification_draft?.levels ?? [];
+        const chosen = DIMENSIONS.map((d) => clLevel(row, d));
+        if (chosen.some((l) => !levels.includes(l))) return '';
+        const highest = chosen.reduce((a, b) => (levels.indexOf(b) > levels.indexOf(a) ? b : a));
+        return hbCase?.criticality_rule?.map?.[highest] ?? '';
+    }
+    function changedDims(row: Record<string, any>): string[] {
+        return DIMENSIONS.filter((d) => (clEdits[row.asset_id]?.levels?.[d] ?? '') !== '' && clEdits[row.asset_id].levels[d] !== row.ratings[d].level);
+    }
+    function whyConfirmClassification(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.classification_draft) return 'Prepare the classification first.';
+        for (const row of hbCase.classification_draft.rows) {
+            const e = clEdits[row.asset_id];
+            if (changedDims(row).length && (e?.reason ?? '').trim().length < 10) return `${row.asset}: give the reason for the changed level (10+ characters).`;
+            if (e?.owner?.trim() && !e.on) return `${row.asset}: the date the owner confirmed it.`;
+        }
+        return '';
+    }
+    function confirmClassification() {
+        const rows = (hbCase?.classification_draft?.rows ?? []).map((row: Record<string, any>) => {
+            const e = clEdits[row.asset_id] ?? {};
+            return { asset_id: row.asset_id, levels: e.levels ?? {}, reason: e.reason ?? '',
+                owner_confirmation: e.owner?.trim() ? { owner: e.owner.trim(), method: e.method || 'meeting', on: e.on } : null };
+        });
+        s2Action('confirm_classification', { rows }, 'Classification confirmed by you (step 11). Owner validations are recorded on behalf of the owners; nothing was written to the platform.');
     }
     function whyConfirmProfile(): string {
         if (hbBusy) return 'Working…';
@@ -2923,6 +3039,214 @@
                         {/if}
                     {/if}
                 </div>
+                <div class="hb-step" aria-label="Step 8 governance review">
+                    <h3>Step 8 · Governance review {#if hbCase.governance}<span class="status-pill">Confirmed v{hbCase.governance.version}</span>{/if} <span class="footnote">HB p.7 · a document shows what is written, not that it operates · no finding here</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Steps 8–11 follow the confirmed RACI (step 6): it says who supplies the records.</p>
+                    {:else}
+                        <p class="cs-note">Tick the supplied governance documents, if any. The AI summarizes only those (every quote is checked word for word); an item with no document becomes a request. With nothing ticked there is no AI call.</p>
+                        {#if (hbCase.evidence_choices ?? []).length}
+                            <details class="cs-skipped"><summary>Supplied files of the organization ({gvPick.length} chosen)</summary>
+                                <ul class="un-list">{#each hbCase.evidence_choices as e (e.id)}<li><label><input type="checkbox" checked={gvPick.includes(e.id)} disabled={hbBusy} onchange={() => { gvPick = toggle(gvPick, e.id); }} /> {e.name}{#if e.file_name} <span class="cs-note">{e.file_name}</span>{/if}</label></li>{/each}</ul>
+                            </details>
+                        {/if}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftGovernance}>Prepare the governance review{gvPick.length ? ' (AI summary of the chosen documents)' : ' (code: requests only)'}</button>
+                        </div>
+                        {#if hbCase.governance_draft}
+                            {@const gd = hbCase.governance_draft}
+                            {#if gd.reused}<p class="cs-note">Stored result reused (same files): no new AI call.</p>{/if}
+                            <table class="ss-files">
+                                <thead><tr><th>Item to request</th><th>What to assess</th><th>State</th><th>What the documents state / request</th></tr></thead>
+                                <tbody>
+                                    {#each gd.areas as a (a.key)}
+                                        <tr>
+                                            <td>{a.item}</td><td>{a.assess}</td><td>{a.state}</td>
+                                            <td>
+                                                {#each a.statements as st, i (i)}
+                                                    <p class="cs-note"><label><input type="checkbox" checked={!gvDrop.includes(`${a.key}:${i}`)} disabled={hbBusy} onchange={() => { gvDrop = toggle(gvDrop, `${a.key}:${i}`); }} /> {st.text}</label> <em>“{st.quote}”</em> · {where(st.source)}</p>
+                                                {/each}
+                                                {#if a.request}{a.request.text}<span class="cs-note">{a.request.key} · {stakeholder(a.request.owner)} · {a.request.owner_note}</span>{/if}
+                                            </td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            {#if gd.removed?.length}<details class="cs-skipped"><summary>{gd.removed.length} AI statements removed by the checks</summary><ul class="un-list">{#each gd.removed as r, i (i)}<li>{r.sentence} <span class="cs-note">{r.reason}</span></li>{/each}</ul></details>{/if}
+                            <p class="cs-note">{gd.note}</p>
+                            <div class="hb-grid">
+                                <label class="hb-field">Confirmed observations (one per line)<textarea rows="3" maxlength="6000" bind:value={gvObs} disabled={hbBusy}></textarea></label>
+                                <label class="hb-field">Unknowns (one per line)<textarea rows="3" maxlength="6000" bind:value={gvUnknowns} disabled={hbBusy}></textarea></label>
+                                <label class="hb-field">Preliminary gaps, not findings (one per line)<textarea rows="3" maxlength="6000" bind:value={gvGaps} disabled={hbBusy}></textarea></label>
+                            </div>
+                            <div class="hb-actions"><button type="button" class="hb-btn" disabled={hbBusy} onclick={confirmGovernance}>{hbCase.governance ? 'Confirm the changed governance review (new version)' : 'Confirm the governance review'}</button></div>
+                        {/if}
+                        {#if hbCase.governance}<p class="cs-note">Confirmed by {hbCase.governance.confirmed_by_email} on {personDate(hbCase.governance.confirmed_at)} · {hbCase.governance.requests.length} requests · findings: 0.</p>{/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 9 document inventory">
+                    <h3>Step 9 · Policies and procedures {#if hbCase.documents}<span class="status-pill">Confirmed v{hbCase.documents.version}</span>{/if} <span class="footnote">HB p.7–8 · not supplied = request, existence unverified · never "missing" before step 32</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
+                    {:else}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftDocuments}>Prepare the document inventory (code)</button>
+                            {#if hbCase.documents_draft}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={mapClauses}>Propose a preliminary clause mapping (AI, supplied texts only)</button>{/if}
+                        </div>
+                        {#if hbCase.documents_draft}
+                            {@const dd = hbCase.documents_draft}
+                            <p class="cs-note">Reference date {dd.reference_date}{dd.reused ? ' · stored result reused (same files and records)' : ''}.</p>
+                            <table class="ss-files">
+                                <thead><tr><th>Document</th><th>Platform record</th><th>Status</th><th>What the files state</th></tr></thead>
+                                <tbody>
+                                    {#each dd.rows as r, i (i)}
+                                        <tr>
+                                            <td>{r.name}{#if r.match}<span class="cs-note">{r.match}</span>{/if}</td>
+                                            <td>{r.record ? `${r.record.ref_id} · ${r.record.native_status}` : '—'}</td>
+                                            <td>{r.state_label}{#if r.question}<span class="cs-note">Needs clarification (approval-date question)</span>{/if}</td>
+                                            <td>{r.text}{#if !r.content_supplied && r.in_register}<span class="cs-note">content not supplied</span>{/if}{#each r.sources as src, k (k)}<span class="cs-note">{where(src)}</span>{/each}</td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            {#each dd.questions as q, i (i)}<p class="cs-new" role="status">Question (asked once for the register): {q.text}</p>{/each}
+                            {#if dd.mapping}
+                                <p><strong>Preliminary clause mapping</strong> <span class="cs-note">{dd.mapping.note}{dd.mapping.reused ? ' · stored result reused' : ''}</span></p>
+                                {#if dd.mapping.mappings.length}
+                                    <ul class="un-list">{#each dd.mapping.mappings as m, i (i)}<li><label><input type="checkbox" checked={!dcDrop.includes(String(i))} disabled={hbBusy} onchange={() => { dcDrop = toggle(dcDrop, String(i)); }} /> {m.ref_id} {m.requirement}</label> <em>“{m.quote}”</em> · {where(m.source)}</li>{/each}</ul>
+                                {:else}<p class="cs-note">No clause was mapped.</p>{/if}
+                            {/if}
+                            <label class="hb-field">Document review observations (one per line)<textarea rows="3" maxlength="6000" bind:value={dcObs} disabled={hbBusy}></textarea></label>
+                            <div class="hb-actions"><button type="button" class="hb-btn" disabled={hbBusy} onclick={confirmDocuments}>{hbCase.documents ? 'Confirm the changed inventory (new version)' : 'Confirm the document inventory'}</button></div>
+                        {/if}
+                        {#if hbCase.documents}<p class="cs-note">Confirmed by {hbCase.documents.confirmed_by_email} on {personDate(hbCase.documents.confirmed_at)} · {hbCase.documents.rows.length} documents · {hbCase.documents.requests.length} requests · findings: 0.</p>{/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 10 asset reconciliation">
+                    <h3>Step 10 · Assets {#if hbCase.asset_register}<span class="status-pill">Confirmed v{hbCase.asset_register.version}</span>{/if} <span class="footnote">HB p.9–10 · Asset ID first, exact name to confirm, nothing fuzzy · do not call them missing until confirmed</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
+                    {:else}
+                        <div class="hb-actions"><button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftAssets}>Reconcile the assets (code)</button></div>
+                        {#if hbCase.assets_draft}
+                            {@const ad = hbCase.assets_draft}
+                            {#if !ad.files.length}<p class="hb-why">No asset inventory was found among the supplied files: it is requested.</p>{/if}
+                            {#each ad.files as f (f.evidence_id)}
+                                <p class="cs-note">{f.file_name}: {f.counts.file_rows} rows · {f.counts.matched_by_id} matched by Asset ID · {f.counts.matched_by_name} by name (to confirm) · {f.counts.not_in_platform} only in the file · {f.counts.not_in_file} only in the platform ({f.counts.platform_assets} platform assets) · {f.counts.with_differences} with differences{ad.reused ? ' · stored result reused' : ''}</p>
+                                <table class="ss-files">
+                                    <thead><tr><th>Row</th><th>In the file</th><th>Platform asset</th><th>Match</th><th>Differences</th></tr></thead>
+                                    <tbody>
+                                        {#each f.rows as r, i (i)}
+                                            <tr>
+                                                <td>{r.file_row?.row}</td>
+                                                <td>{r.file_id ? `${r.file_id} · ` : ''}{r.file_name}<span class="cs-note">{r.file_owner || 'no owner'}{r.file_criticality ? ` · ${r.file_criticality}` : ''}{r.file_classification ? ` · ${r.file_classification}` : ''}</span></td>
+                                                <td>{r.asset ? `${r.asset.ref_id ? r.asset.ref_id + ' · ' : ''}${r.asset.name}` : '—'}{#if r.asset}<span class="cs-note">{r.asset.owners.join(', ') || 'no owner'}</span>{/if}</td>
+                                                <td>{r.match_label}
+                                                    {#if r.match === 'name'}
+                                                        <select value={asDecisions[r.asset.id] ?? ''} disabled={hbBusy} aria-label="Match by name of {r.file_name}" onchange={(e) => { asDecisions = { ...asDecisions, [r.asset.id]: (e.currentTarget as HTMLSelectElement).value }; }}>
+                                                            <option value="">Decide…</option><option value="accept">Same asset</option><option value="reject">Not the same</option>
+                                                        </select>
+                                                    {/if}
+                                                </td>
+                                                <td>{#each r.differences as d, k (k)}<span class="cs-note">{d.field}: file “{d.file}” · platform “{d.platform}”</span>{/each}</td>
+                                            </tr>
+                                        {/each}
+                                    </tbody>
+                                </table>
+                                {#if f.platform_only.length}<p class="cs-note">Only in the platform (confirm): {f.platform_only.map((p: Record<string, any>) => p.asset.name).join(', ')}</p>{/if}
+                                {#if f.observations.length}
+                                    <p><strong>Observations</strong> <span class="cs-note">{f.observations.length} of {f.counts.file_rows} assets without an owner</span></p>
+                                    <ul class="un-list">{#each f.observations as o, k (k)}<li>{o.text}</li>{/each}</ul>
+                                {/if}
+                            {/each}
+                            {#if (hbCase.evidence_choices ?? []).length}
+                                <details class="cs-skipped"><summary>Other assets named in the files (AI, candidates only) · {asPick.length} files chosen</summary>
+                                    <ul class="un-list">{#each hbCase.evidence_choices as e (e.id)}<li><label><input type="checkbox" checked={asPick.includes(e.id)} disabled={hbBusy} onchange={() => { asPick = toggle(asPick, e.id); }} /> {e.name}</label></li>{/each}</ul>
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !asPick.length} title={!asPick.length ? 'Choose at least one file.' : ''} onclick={proposeAssets}>Look for other assets in these files</button>
+                                </details>
+                            {/if}
+                            {#if ad.candidates}
+                                <p><strong>Candidates</strong> <span class="cs-note">{ad.candidates.note}</span></p>
+                                {#if ad.candidates.candidates.length}
+                                    <ul class="un-list">{#each ad.candidates.candidates as c, i (i)}<li><label><input type="checkbox" checked={asKeep.includes(String(i))} disabled={hbBusy} onchange={() => { asKeep = toggle(asKeep, String(i)); }} /> keep {c.name}</label> <span class="cs-note">{c.why} · “{c.quote}” · {where(c.source)}</span></li>{/each}</ul>
+                                {:else}<p class="cs-note">No candidate.</p>{/if}
+                            {/if}
+                            <label class="hb-field">Other observations (one per line)<textarea rows="2" maxlength="6000" bind:value={asObs} disabled={hbBusy}></textarea></label>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmAssets())} title={whyConfirmAssets()} onclick={confirmAssets}>{hbCase.asset_register ? 'Confirm the changed register (new version)' : 'Confirm the asset register'}</button>
+                                {#if whyConfirmAssets()}<span class="hb-why">{whyConfirmAssets()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.asset_register}<p class="cs-note">Confirmed by {hbCase.asset_register.confirmed_by_email} on {personDate(hbCase.asset_register.confirmed_at)} · findings: 0 · nothing written to the platform.</p>{/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 11 classification and criticality">
+                    <h3>Step 11 · Classification and criticality {#if hbCase.classification}<span class="status-pill">Confirmed v{hbCase.classification.version}</span>{/if} <span class="footnote">HB p.10–11 · the owner validates · information classification is separate from criticality</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
+                    {:else}
+                        <p class="cs-note">Criticality rule: highest of C, I and A (the handbook's illustrative rule: 5 Critical, 4 High, 3 Medium, 1–2 Low). Edit it if the organization has another approved method, then confirm it for this assessment.</p>
+                        <table class="ss-files">
+                            <thead><tr><th>Highest C/I/A level</th><th>Criticality</th></tr></thead>
+                            <tbody>
+                                {#each Object.keys(hbCase.criticality_rule_defaults ?? {}) as level (level)}
+                                    <tr><td>{level}</td><td><select value={ruleValue(level)} disabled={hbBusy} aria-label="Criticality for level {level}" onchange={(e) => { clRule = { ...clRule, [level]: (e.currentTarget as HTMLSelectElement).value }; }}>
+                                        <option value="">Choose…</option>{#each CRITICALITY as c (c)}<option value={c}>{c}</option>{/each}
+                                    </select></td></tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={confirmRule}>{hbCase.criticality_rule ? `Confirm the rule again (now v${hbCase.criticality_rule.version})` : 'Confirm the criticality rule'}</button>
+                            {#if hbCase.criticality_rule}<span class="cs-note">Rule v{hbCase.criticality_rule.version} confirmed by {hbCase.criticality_rule.confirmed_by_email} on {personDate(hbCase.criticality_rule.confirmed_at)}{hbCase.criticality_rule.edited ? ' (edited from the handbook default)' : ''}</span>{/if}
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !hbCase.asset_register || !hbCase.criticality_rule} title={!hbCase.asset_register ? 'Confirm the asset register first (step 10).' : !hbCase.criticality_rule ? 'Confirm the criticality rule first.' : ''} onclick={draftClassification}>Prepare the classification (stored Understand reviews + rule)</button>
+                        </div>
+                        {#if hbCase.classification_draft}
+                            {@const cd = hbCase.classification_draft}
+                            <p class="cs-note">{cd.reviews_found} of {cd.rows.length} assets have a stored Understand review · scale {cd.scale}. {cd.note}</p>
+                            <table class="ss-files">
+                                <thead><tr><th>Asset</th>{#each DIMENSIONS as d (d)}<th>{d}</th>{/each}<th>Criticality</th><th>Inventory file</th><th>Owner validation (recorded on behalf of the owner)</th></tr></thead>
+                                <tbody>
+                                    {#each cd.rows as row (row.asset_id)}
+                                        <tr>
+                                            <td>{row.asset}<span class="cs-note">{row.owners.join(', ') || 'no owner'}</span></td>
+                                            {#each DIMENSIONS as d (d)}
+                                                <td><select value={clLevel(row, d)} disabled={hbBusy} aria-label="{d} of {row.asset}" onchange={(e) => setCl(row.asset_id, (x) => { x.levels[d] = (e.currentTarget as HTMLSelectElement).value; })}>
+                                                    <option value="">not rated</option>{#each cd.levels as l (l)}<option value={l}>{l}</option>{/each}
+                                                </select>{#if row.ratings[d].rationale}<span class="cs-note" title={row.ratings[d].rationale}>{row.ratings[d].from}</span>{/if}</td>
+                                            {/each}
+                                            <td>{clCriticality(row) || '—'}{#if !clCriticality(row)}<span class="cs-note">{row.criticality_note}</span>{/if}
+                                                {#if changedDims(row).length}<input type="text" maxlength="300" placeholder="Reason for the change" value={clEdits[row.asset_id]?.reason ?? ''} disabled={hbBusy} aria-label="Reason for {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.reason = (e.currentTarget as HTMLInputElement).value; })} />{/if}</td>
+                                            <td>{row.file_criticality ?? '—'}{#if row.file_criticality}<span class="cs-note">{clCriticality(row) && clCriticality(row) === row.file_criticality ? 'same' : 'differs'}</span>{/if}{#if row.information_classification}<span class="cs-note">Information classification: {row.information_classification.value} ({row.information_classification.source})</span>{/if}</td>
+                                            <td>
+                                                <input type="text" maxlength="120" placeholder="Owner's name" value={clEdits[row.asset_id]?.owner ?? ''} disabled={hbBusy} aria-label="Owner of {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.owner = (e.currentTarget as HTMLInputElement).value; })} />
+                                                <select value={clEdits[row.asset_id]?.method ?? 'meeting'} disabled={hbBusy} aria-label="How the owner confirmed {row.asset}" onchange={(e) => setCl(row.asset_id, (x) => { x.method = (e.currentTarget as HTMLSelectElement).value; })}><option value="meeting">meeting</option><option value="email">email</option><option value="other">other</option></select>
+                                                <input type="date" value={clEdits[row.asset_id]?.on ?? ''} disabled={hbBusy} aria-label="Date the owner confirmed {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.on = (e.currentTarget as HTMLInputElement).value; })} />
+                                            </td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmClassification())} title={whyConfirmClassification()} onclick={confirmClassification}>{hbCase.classification ? 'Confirm the changed classification (new version)' : 'Confirm the classification'}</button>
+                                {#if whyConfirmClassification()}<span class="hb-why">{whyConfirmClassification()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.classification}
+                            <p class="cs-note">Confirmed by {hbCase.classification.confirmed_by_email} on {personDate(hbCase.classification.confirmed_at)} · rule v{hbCase.classification.rule.version} · findings: 0 · nothing written to the platform.</p>
+                            <ul class="un-list">{#each hbCase.classification.rows.filter((r: Record<string, any>) => r.owner_confirmation) as r (r.asset_id)}<li>{r.asset}: {r.criticality ?? '—'} · {r.owner_state}</li>{/each}</ul>
+                        {/if}
+                    {/if}
+                </div>
+                {#if (hbCase.s4_requests ?? []).length}
+                    <div class="hb-step" aria-label="S4 requests">
+                        <h3>Requests from steps 8–11 <span class="footnote">they stay here until step 22 · not added to the step 7 DRL</span></h3>
+                        <table class="ss-files">
+                            <thead><tr><th>Key</th><th>Step</th><th>Request</th><th>Owner</th></tr></thead>
+                            <tbody>{#each hbCase.s4_requests as r (r.key)}<tr><td>{r.key}</td><td>{r.step}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
+                        </table>
+                    </div>
+                {/if}
             {/if}
             {#if ssDomainId && unFrameworkId}
                 <div class="ds-part" aria-label="Checks and discovered issues">
