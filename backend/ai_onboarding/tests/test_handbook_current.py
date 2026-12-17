@@ -183,3 +183,96 @@ class HandbookCurrentTests(TestCase):
         res = self.call(action="governance_draft", case_id=str(case.pk),
                         data={"evidence_ids": ["00000000-0000-0000-0000-000000000000"]})
         self.assertEqual((res.status_code, res.data["code"]), (400, "evidence_ids"))
+
+    # -- step 9 ---------------------------------------------------------------------------------
+
+    def documents(self, case):
+        res = self.call(action="documents_draft", case_id=str(case.pk))
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data["result"]
+
+    def test_document_inventory_statuses_come_from_the_register_the_text_and_the_records(self):
+        case = self.with_raci()
+        before = grc_state()
+        draft = self.documents(case)
+        rows = {r["name"]: r for r in draft["rows"]}
+        policy = rows["Information security policy"]
+        self.assertEqual((policy["state"], policy["text"]), (
+            "outdated", "Published; approval not recorded; last review 2021-03-14; next review 2022-03-14 passed"))
+        self.assertEqual(policy["record"]["ref_id"], "P-01")
+        self.assertEqual(policy["match"], "matched by name — confirm")
+        self.assertEqual((rows["Incident response procedure"]["state"], rows["Incident response procedure"]["text"]),
+                         ("draft", "Draft 0.3, not approved"))
+        self.assertEqual((rows["Access control procedure"]["state"], rows["Access control procedure"]["text"]),
+                         ("approved", "Approved 2025-04-02"))
+        self.assertFalse(rows["Access control procedure"]["content_supplied"])
+        self.assertEqual(rows["Vulnerability management policy or procedure"]["state"], "not_in_register")
+        self.assertNotIn("missing", " ".join(r["state_label"].casefold() for r in draft["rows"]))
+        # The approval-date question is asked ONCE for the register, not once per document.
+        self.assertEqual([q["text"] for q in draft["questions"]], [
+            "6 of 8 documents in document_register.docx were last approved more than 365 days ago "
+            "(2 have no Approval date) — were they reviewed since?"])
+        self.assertEqual(sorted(r["record"]["ref_id"] for r in draft["rows"] if r["question"]),
+                         ["P-02", "P-03", "P-05", "P-06", "P-07", "P-08"])
+        self.assertEqual({r["step"] for r in draft["requests"]}, {9})
+        self.assertEqual(grc_state(), before)
+
+    def test_a_document_that_is_not_supplied_is_requested_never_called_missing(self):
+        from core.models import Policy
+
+        case = self.with_raci()
+        Policy.objects.create(folder=self.domain, name="Cryptography policy (test)", ref_id="T-1", status="active")
+        draft = self.documents(case)
+        row = next(r for r in draft["rows"] if r["name"] == "Cryptography policy (test)")
+        self.assertEqual(row["state"], "not_supplied")
+        self.assertIn("existence unverified", row["state_label"])
+        request = next(r for r in draft["requests"] if r["records"] and r["records"][0]["id"] == row["record"]["id"])
+        self.assertIn("its existence is unverified", request["text"])
+
+    def test_the_inventory_is_stored_under_its_key_and_reused(self):
+        from core.models import Policy
+
+        case = self.with_raci()
+        first = self.documents(case)
+        self.assertTrue(first["result_key"].startswith("hb09:"))
+        self.assertFalse(first["reused"])
+        case.refresh_from_db()
+        stored = case.plan["handbook"]["results"][first["result_key"]]
+        self.assertEqual((stored["step"], stored["inputs"]["reference_date"]), ("hb09", "2026-12-01"))
+        again = self.documents(case)
+        self.assertEqual((again["result_key"], again["reused"]), (first["result_key"], True))
+        Policy.objects.create(folder=self.domain, name="Cryptography policy (test)", ref_id="T-1", status="active")
+        changed = self.documents(case)  # another record: another key
+        self.assertNotEqual(changed["result_key"], first["result_key"])
+
+    def test_the_clause_mapping_keeps_only_exact_quotes_of_framework_requirements(self):
+        case = self.with_raci()
+        self.documents(case)
+        policy = self.evidence("information_security_policy.pdf")
+        unit, _units = self.unit_with(policy, "owns this policy")
+        ref = next(iter(hcur.requirement_index(case).values()))["ref_id"]
+        output = {"mappings": [
+            {"unit": unit["id"], "quote": "owns this policy", "ref_id": ref},
+            {"unit": unit["id"], "quote": "owns this policy", "ref_id": "Z.99.99"},
+            {"unit": unit["id"], "quote": "the board approves it", "ref_id": ref}]}
+        sel = selection(output)
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            res = self.call(action="map_clauses", case_id=str(case.pk))
+        self.assertEqual(res.status_code, 200, res.data)
+        mapping = res.data["draft"]
+        self.assertEqual(len(sel.provider.calls), 1)
+        files = {u["file"] for u in sel.provider.calls[0]["user_payload"]["units"]}
+        self.assertEqual(files, {unit["file_name"]})  # the register's metadata rows are not sent
+        self.assertEqual([(m["ref_id"], m["state"]) for m in mapping["mappings"]], [(ref, "preliminary")])
+        self.assertEqual(sorted(r["reason"] for r in mapping["removed"]),
+                         ["quote_not_in_source", "requirement_not_in_framework"])
+        again = selection({"mappings": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
+            res = self.call(action="map_clauses", case_id=str(case.pk))
+        self.assertEqual((again.provider.calls, res.data["draft"]["reused"]), ([], True))
+        res = self.call(action="confirm_documents", case_id=str(case.pk), data={"drop_mappings": ["0"]})
+        self.assertEqual(res.status_code, 200, res.data)
+        saved = res.data["result"]
+        self.assertEqual((saved["version"], saved["mapping"], saved["findings"]), (1, [], []))
+        self.assertEqual(len(saved["questions"]), 1)
+        self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hcur.DOC_STAGE).count(), 1)
