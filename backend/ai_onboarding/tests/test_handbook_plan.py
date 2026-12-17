@@ -371,3 +371,20 @@ class HandbookPlanTests(TestCase):
         self.assertTrue(overview)
         for r in overview:  # the process overview questions name their assets by id too
             self.assertEqual([x["name"] for x in r["records"]], r["about"])
+
+    # -- kickoff minutes: the scope is agreed once its approval is in force (7f) -------------------
+
+    def test_the_minutes_say_the_scope_is_agreed_when_it_is_accepted(self):
+        case = self.with_raci()
+        res = self.confirm_plan(case, self.plan_draft(case))
+        self.assertEqual(res.status_code, 200, res.data)
+        fields = {f["field"]: f["proposed"] for f in res.data["result"]["minutes_template"]["fields"]}
+        case.refresh_from_db()
+        ref = case.plan["handbook"]["scope"]["ref_id"]
+        sponsor = next(s["person"] for s in case.plan["handbook"]["raci"]["stakeholders"] if s["kind"] == "sponsor")
+        self.assertTrue(fields["Agreed scope"].startswith(f"agreed: scope {ref} accepted by {sponsor} on "),
+                        fields["Agreed scope"])
+        self.assertNotIn("proposed", fields["Agreed scope"])
+        hb = case.plan["handbook"]  # without an approval in force the template keeps "proposed"
+        self.assertTrue(hp.minutes_template(hb, hb["project_plan"]["kickoff"], hb["project_plan"]["tasks"])
+                        ["fields"][3]["proposed"].startswith("proposed: "))

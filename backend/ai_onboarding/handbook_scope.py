@@ -667,7 +667,8 @@ def scope_state(case) -> dict:
     if accepted is None or accepted.event_actor_id != flow.approver_id:
         return {"in_force": False, "status": flow.status, "reason": "No acceptance by the approver is recorded."}
     return {"in_force": True, "status": flow.status, "reason": f"Scope {flow.ref_id} approved.", "ref_id": flow.ref_id,
-            "reference_date": scope["fields"]["reference_date"], "evidence_from": scope["fields"]["evidence_from"],
+            "accepted_at": accepted.created_at.isoformat(), "reference_date": scope["fields"]["reference_date"],
+            "evidence_from": scope["fields"]["evidence_from"],
             "evidence_to": scope["fields"]["evidence_to"]}
 
 

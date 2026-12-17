@@ -405,8 +405,19 @@ def plan_proposal(user, case_id, *, start_date) -> dict:
     return draft
 
 
-def minutes_template(hb, kickoff: dict, tasks: list[dict]) -> dict:
-    """The kickoff minutes TEMPLATE (HB p.7): proposed content only. It is never a record of a held meeting."""
+def _agreed_scope(hb, scope_fields: dict, scope_state: dict | None) -> str:
+    departments = ", ".join(scope_fields.get("departments", []))
+    if not (scope_state or {}).get("in_force"):
+        return "proposed: " + departments
+    sponsor = next((s["person"] for s in hb["raci"]["stakeholders"] if s["kind"] == "sponsor"), None) \
+        or "the sponsor"
+    return (f"agreed: scope {scope_state['ref_id']} accepted by {sponsor} on {scope_state['accepted_at'][:10]}: "
+            + departments)
+
+
+def minutes_template(hb, kickoff: dict, tasks: list[dict], scope_state: dict | None = None) -> dict:
+    """The kickoff minutes TEMPLATE (HB p.7): proposed content only. It is never a record of a held meeting.
+    The scope is "agreed" when its approval is in force (scope_state from handbook_scope.scope_state)."""
     people = {s["key"]: s for s in hb["raci"]["stakeholders"]}
     scope = (hb.get("scope") or {}).get("fields", {})
     milestones = [f"{t['name']} by {t['end']}" for t in tasks if t["milestone"]]
@@ -415,7 +426,7 @@ def minutes_template(hb, kickoff: dict, tasks: list[dict]) -> dict:
                            "confirmed when the meeting takes place)",
         "Attendees": "invited: " + ", ".join(f"{people[k]['person']} ({people[k]['role']})" for k in kickoff["attendees"]),
         "Objective": (hb.get("objective") or {}).get("text", ""),
-        "Agreed scope": "proposed: " + ", ".join(scope.get("departments", [])),
+        "Agreed scope": _agreed_scope(hb, scope, scope_state),
         "Evidence": "owners provide records through the agreed secure channel (initial data request list)",
         "Testing limitation": " ".join(str(hb["mandate"]["fields"].get("testing_permissions", "")).split()),
         "Responsibilities": "as in the RACI (step 6)",
@@ -427,7 +438,7 @@ def minutes_template(hb, kickoff: dict, tasks: list[dict]) -> dict:
                     "are recorded after the meeting and confirmed by the participants."}
 
 
-def clean_plan(hb, plan: dict, teams_of: dict[str, set[str]] | None = None) -> dict:
+def clean_plan(hb, plan: dict, teams_of: dict[str, set[str]] | None = None, scope_state: dict | None = None) -> dict:
     """teams_of: asset id -> owning Team ids (record_teams) for the records the data requests name."""
     plan = plan if isinstance(plan, dict) else {}
     kickoff = plan.get("kickoff") if isinstance(plan.get("kickoff"), dict) else {}
@@ -507,7 +518,7 @@ def clean_plan(hb, plan: dict, teams_of: dict[str, set[str]] | None = None) -> d
     kick = {"status": "planned", "planned_date": planned.isoformat(), "duration_minutes": minutes,
             "attendees": attendees, "agenda": agenda}
     return {"start_date": start.isoformat(), "tasks": tasks, "drl": drl, "kickoff": kick,
-            "minutes_template": minutes_template(hb, kick, tasks)}
+            "minutes_template": minutes_template(hb, kick, tasks, scope_state)}
 
 
 def _no_cycle(by_key: dict) -> None:
@@ -536,7 +547,7 @@ def confirm_plan(user, case_id, *, plan: dict) -> dict:
                                code="raci_required")
         raw_drl = plan.get("drl") if isinstance(plan, dict) and isinstance(plan.get("drl"), list) else []
         named = [r for d in raw_drl if isinstance(d, dict) for r in clean_records(d.get("records"))]
-        body = clean_plan(hb, plan, record_teams(user, case, named))
+        body = clean_plan(hb, plan, record_teams(user, case, named), hs.scope_state(case))
         digest = hs._digest(body)
         version = len(hb.get("previous_plans", [])) + 1 + (1 if hb.get("project_plan") else 0)
         if hb.get("project_plan"):
