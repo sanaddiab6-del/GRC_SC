@@ -808,6 +808,7 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
     """The case as the page shows it. full=True adds the stored Understand / Discover results (large)."""
     from core.models import ValidationFlow
 
+    from . import handbook_current as hcur
     from . import handbook_plan as hp
     from . import handbook_scope as hs
 
@@ -821,7 +822,8 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
             "mandate": mandate_view(flow, mandate) if flow else None, "mandate_draft": hb.get("mandate_draft"),
             "mandate_in_force": state["in_force"], "mandate_reason": state["reason"],
             "previous_mandates": len(hb.get("previous_mandates", [])),
-            **hs.steps_view(user, case, mandate_in_force=state["in_force"], full=full), **hp.plan_view(hb)}
+            **hs.steps_view(user, case, mandate_in_force=state["in_force"], full=full), **hp.plan_view(hb),
+            **hcur.current_view(user, case, hb, read_records=state["in_force"])}
 
 
 def approvals_for(user) -> list[dict]:

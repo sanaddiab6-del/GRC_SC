@@ -21,6 +21,9 @@ action "raci_draft":        code proposal of the stakeholder register and RACI f
 action "confirm_raci":      the person confirms them; one accountable role per activity is checked by code.
 action "plan_draft":        code proposal of the project plan, initial DRL and kickoff agenda (step 7).
 action "confirm_plan":      the person confirms them; the kickoff stays planned and the minutes a template.
+S4 (handbook steps 8-11, see handbook_current.py), after the RACI; nothing is written to platform records:
+action "governance_draft":  code checklist and requests (step 8); AI summaries of the supplied documents chosen.
+action "confirm_governance": the person confirms observations, unknowns and preliminary gaps.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import handbook_case as hc
+from . import handbook_current as hcur
 from . import handbook_plan as hp
 from . import handbook_scope as hs
 from . import org_understanding as ou
@@ -38,10 +42,12 @@ from .llm_errors import AiProviderError
 TYPE_LABELS = dict(ou.ASSESSMENT_TYPES)
 ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandate", "submit_mandate", "decide",
            "confirm_profile", "propose_obligations", "confirm_register", "scope_draft",
-           "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan"]
+           "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan",
+           "governance_draft", "confirm_governance"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
-                "raci_draft", "confirm_raci", "plan_draft", "confirm_plan"]
+                "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance"]
+AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -165,11 +171,18 @@ class HandbookCaseView(APIView):
                 done = hp.plan_proposal(user, case_id, start_date=data.get("start_date"))
             elif action == "confirm_plan":
                 done = hp.confirm_plan(user, case_id, plan=data.get("plan") if isinstance(data.get("plan"), dict) else {})
-            if action not in ("draft_objective", "draft_mandate", "propose_obligations"):
+            elif action == "confirm_governance":
+                done = hcur.confirm_governance(user, case_id, observations=data.get("observations"),
+                                               unknowns=data.get("unknowns"),
+                                               preliminary_gaps=data.get("preliminary_gaps"), drop=data.get("drop"))
+            if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
 
-            if action == "draft_objective":
+            if action == "governance_draft":  # the model is called only for chosen documents not yet summarized
+                draft = hcur.governance_draft(user, case_id, evidence_ids=data.get("evidence_ids"),
+                                              selection=provider_selection)
+            elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":
                 draft = hs.propose_obligations(user, values["case_id"], provider_selection())
@@ -177,7 +190,7 @@ class HandbookCaseView(APIView):
                 draft = hc.draft_mandate(user, values["case_id"], provider_selection(),
                                          approver_id=values.get("approver_id"), sponsor_role=values["sponsor_role"])
             return Response({"draft": draft, "case": hc.case_view(user, hc._owned_case(user, values["case_id"])),
-                             "organization_records_read": False})
+                             "organization_records_read": action == "governance_draft"})
         except hc.CaseError as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
         except (AiProviderError, TimeoutError) as exc:
