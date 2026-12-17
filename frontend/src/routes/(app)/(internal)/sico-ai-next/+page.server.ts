@@ -1,5 +1,6 @@
 /** SICO AI Next: authenticated AI generation with approval-gated GRC case execution. */
 import { fail } from '@sveltejs/kit';
+import { HANDBOOK_ACTIONS } from '$lib/utils/sicoHandbookActions';
 import type { Actions, PageServerLoad } from './$types';
 import {
     AI_ONBOARDING_SESSION_EXPIRED,
@@ -1070,9 +1071,6 @@ function planWeaknesses(raw: unknown): { sentence: string; subject_words: string
 const PRE_ASSESSMENT_MAX_FACTS = 13;
 
 const PRE_ASSESSMENT_UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HANDBOOK_ACTIONS = ['get', 'start', 'draft_objective', 'approve_objective', 'draft_mandate', 'submit_mandate', 'decide',
-    'confirm_profile', 'propose_obligations', 'confirm_register', 'scope_draft', 'confirm_criteria',
-    'submit_scope', 'raci_draft', 'confirm_raci', 'plan_draft', 'confirm_plan'];
 const HANDBOOK_MANDATE_FIELDS = ['sponsor', 'authority', 'confidentiality', 'access_boundaries', 'testing_permissions', 'escalation'];
 
 function preAssessmentMessage(data: Record<string, any>): string {
