@@ -36,7 +36,7 @@ action "confirm_classification": the lead confirms; owner validation recorded on
 S5 (handbook steps 12-15, see handbook_risk.py), after the RACI; no platform risk record is written:
 action "methodology_draft": code proposal of the methodology from the loaded matrix and existing registers (step 12).
 action "submit_methodology": the methodology request: native ValidationFlow to the RACI's sponsor (Q1).
-action "threats_draft":     AI picks catalogue threats per asset, one batch of assets per call (step 13, R5).
+action "threats_draft":     AI picks catalogue threats for one asset per call, one call per request (step 13, R5).
 action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept).
 action "weaknesses_draft":  code part of the weakness register: report vs records, departures vs accounts (step 14).
 action "confirm_weaknesses": the person confirms the register (statuses, drops); proposals stay proposals.
@@ -252,13 +252,13 @@ class HandbookCaseView(APIView):
                                             selection=provider_selection)
             elif action == "threats_draft":  # one batch of assets; the model is called only for assets not done
                 draft = hr.threats_draft(user, case_id, selection=provider_selection,
-                                         batch_size=data.get("batch_size") or hr.THREAT_BATCH,
                                          restart=bool(data.get("restart")))
             elif action == "propose_weaknesses":
                 draft = hr.propose_weaknesses(user, case_id, evidence_ids=data.get("evidence_ids"),
-                                              selection=provider_selection)
+                                              selection=provider_selection, restart=bool(data.get("restart")))
             elif action == "scenarios_draft":
-                draft = hr.scenarios_draft(user, case_id, selection=provider_selection)
+                draft = hr.scenarios_draft(user, case_id, selection=provider_selection,
+                                           restart=bool(data.get("restart")))
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":

@@ -177,6 +177,8 @@
     let wkNotes = $state<Record<string, string>>({});
     let wkPick = $state<string[]>([]);
     let scDrop = $state<string[]>([]);
+    let wkProgress = $state('');
+    let scProgress = $state('');
     let scAccept = $state<string[]>([]);
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
@@ -1749,18 +1751,23 @@
         return '';
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
+    // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
+    async function aiLoop(action: string, data: Record<string, any>, progress: (text: string) => void) {
+        let res = await handbookCall({ action, case_id: hbCase?.id, data });
+        let guard = 0;
+        while (res.draft && res.draft.progress.done < res.draft.progress.total && guard < 200) {
+            progress(`${res.draft.progress.done} of ${res.draft.progress.total} done · now: ${(res.draft.progress.current ?? []).join(', ')}`);
+            applyHandbookCase(res.case ?? hbCase);
+            res = await handbookCall({ action, case_id: hbCase?.id, data: { ...data, restart: false } });
+            guard += 1;
+        }
+        applyHandbookCase(res.case ?? hbCase);
+        progress(res.draft ? `${res.draft.progress.done} of ${res.draft.progress.total} done` : '');
+        return res;
+    }
     function identifyThreats(restart = false) {
         void s2Run(async () => {
-            let res = await handbookCall({ action: 'threats_draft', case_id: hbCase?.id, data: { restart } });
-            let guard = 0;
-            while (res.draft && res.draft.progress.done < res.draft.progress.total && guard < 60) {
-                thProgress = `${res.draft.progress.done} of ${res.draft.progress.total} assets done · now: ${(res.draft.progress.current ?? []).join(', ')}`;
-                applyHandbookCase(res.case ?? hbCase);
-                res = await handbookCall({ action: 'threats_draft', case_id: hbCase?.id, data: {} });
-                guard += 1;
-            }
-            applyHandbookCase(res.case ?? hbCase);
-            thProgress = res.draft ? `${res.draft.progress.done} of ${res.draft.progress.total} assets done` : '';
+            await aiLoop('threats_draft', { restart }, (t) => { thProgress = t; });
             thDrop = []; thKeep = []; thRel = {};
             s2Notice = 'Threats proposed from the loaded catalogue (AI; every quote checked by code). Review them, then confirm.';
         });
@@ -1785,9 +1792,11 @@
         s2Action('confirm_weaknesses', { drop: wkDrop, states: wkStates, notes: wkNotes },
             'Weakness register confirmed by you (step 14). Proposals stay proposals; requests stay with step 14. Nothing was written to the platform.');
     }
-    function proposeWeaknesses() {
-        s2Action('propose_weaknesses', { evidence_ids: wkPick },
-            'Weakness hypotheses added (AI, checked by code): each one quotes a chosen file or a confirmed observation and stays a request until records confirm or disprove it. Nothing was changed in the platform.');
+    function proposeWeaknesses(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('propose_weaknesses', { evidence_ids: wkPick, restart }, (t) => { wkProgress = t; });
+            s2Notice = 'Weakness hypotheses added (AI, one asset at a time, checked by code): each one quotes a chosen file or a confirmed observation and stays a request until records confirm or disprove it. Nothing was changed in the platform.';
+        });
     }
     function weaknessItems(): Record<string, any>[] {
         const d = hbCase?.weaknesses_draft;
@@ -1804,9 +1813,12 @@
         return '';
     }
     // ---- Handbook step 15 (S5): risk scenarios ----------------------------------------------------------
-    function draftScenarios() {
-        s2Action('scenarios_draft', {}, 'Risk scenarios drafted (AI links confirmed threats and weaknesses; code checks every link and writes the statement). Not rated; nothing was changed in the platform.',
-            () => { scDrop = []; scAccept = []; });
+    function draftScenarios(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('scenarios_draft', { restart }, (t) => { scProgress = t; });
+            scDrop = []; scAccept = [];
+            s2Notice = 'Risk scenarios drafted (AI, one asset at a time; code checks every link and writes the statement). Not rated; nothing was changed in the platform.';
+        });
     }
     function confirmScenarios() {
         s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept },
@@ -1816,6 +1828,7 @@
         if (hbBusy) return 'Working…';
         if (!hbCase?.scenarios_draft) return 'Draft the risk scenarios first.';
         const d = hbCase.scenarios_draft;
+        if (d.progress && d.progress.done < d.progress.total) return `${d.progress.total - d.progress.done} assets are not processed yet: continue the drafting.`;
         if (d.items.every((it: Record<string, any>) => scDrop.includes(it.key)) && !scAccept.length) return 'Keep at least one scenario or accept one link.';
         return '';
     }
@@ -3518,10 +3531,12 @@
                                     <ul class="un-list">{#each hbCase.evidence_choices as e (e.id)}<li><label><input type="checkbox" checked={wkPick.includes(e.id)} disabled={hbBusy} onchange={() => { wkPick = toggle(wkPick, e.id); }} /> {e.name}{#if e.file_name} <span class="cs-note">{e.file_name}</span>{/if}</label></li>{/each}</ul>
                                 {/if}
                                 <div class="hb-actions">
-                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={proposeWeaknesses}>Look for weaknesses in these files (AI, hypotheses only)</button>
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => proposeWeaknesses(false)}>Look for weaknesses in these files (AI, hypotheses only)</button>
+                                    {#if wd.hypotheses}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => proposeWeaknesses(true)}>Start again (stored results are reused)</button>{/if}
+                                    {#if wkProgress}<span class="cs-note" role="status">{wkProgress}</span>{/if}
                                 </div>
                                 {#if wd.hypotheses}
-                                    <p class="cs-note">{wd.hypotheses.reused ? 'Stored result reused (same files): no new AI call. · ' : ''}{wd.hypotheses.note}</p>
+                                    <p class="cs-note">{wd.hypotheses.progress.done} of {wd.hypotheses.progress.total} groups processed · {wd.hypotheses.reused ? 'stored results reused: no new AI call · ' : ''}{wd.hypotheses.note}</p>
                                     {#if wd.hypotheses.removed.length}
                                         <ul class="un-list">{#each wd.hypotheses.removed as r, k (k)}<li>Removed: {r.asset} — "{r.weakness}" ({String(r.reason).replace(/_/g, ' ')})</li>{/each}</ul>
                                     {/if}
@@ -3550,11 +3565,13 @@
                     {:else}
                         <p class="cs-note">The AI links one asset, one of its confirmed threats (T-…) and one confirmed weakness (W-…), and writes the consequence; code writes the statement, checks every link, removes duplicates and any “every threat × every weakness” set, and takes the owner from the RACI. Existing scenarios of the organization are shown, not duplicated: a link to one is kept only if you accept it.</p>
                         <div class="hb-actions">
-                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftScenarios}>Draft the risk scenarios (AI links, code checks)</button>
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftScenarios(false)}>{hbCase.scenarios_draft ? 'Continue / refresh the scenarios (AI, one asset at a time)' : 'Draft the risk scenarios (AI links, code checks)'}</button>
+                            {#if hbCase.scenarios_draft}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftScenarios(true)}>Start again (stored results are reused)</button>{/if}
+                            {#if scProgress}<span class="cs-note" role="status">{scProgress}</span>{/if}
                         </div>
                         {#if hbCase.scenarios_draft}
                             {@const sd = hbCase.scenarios_draft}
-                            <p class="cs-note">{sd.reused ? 'Stored result reused (same threats and weaknesses): no new AI call. · ' : ''}{sd.note}</p>
+                            <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
                             <table class="ss-files">
                                 <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements</th></tr></thead>
                                 <tbody>
