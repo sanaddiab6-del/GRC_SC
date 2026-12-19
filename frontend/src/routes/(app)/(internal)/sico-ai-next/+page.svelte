@@ -175,6 +175,7 @@
     let wkDrop = $state<string[]>([]);
     let wkStates = $state<Record<string, string>>({});
     let wkNotes = $state<Record<string, string>>({});
+    let wkPick = $state<string[]>([]);
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1781,6 +1782,10 @@
     function confirmWeaknesses() {
         s2Action('confirm_weaknesses', { drop: wkDrop, states: wkStates, notes: wkNotes },
             'Weakness register confirmed by you (step 14). Proposals stay proposals; requests stay with step 14. Nothing was written to the platform.');
+    }
+    function proposeWeaknesses() {
+        s2Action('propose_weaknesses', { evidence_ids: wkPick },
+            'Weakness hypotheses added (AI, checked by code): each one quotes a chosen file or a confirmed observation and stays a request until records confirm or disprove it. Nothing was changed in the platform.');
     }
     function weaknessItems(): Record<string, any>[] {
         const d = hbCase?.weaknesses_draft;
@@ -3489,7 +3494,21 @@
                                     {/each}
                                 </tbody>
                             </table>
-                            <!-- S5-C4-HYPOTHESES -->
+                            <details class="cs-skipped"><summary>AI hypotheses from supplied files and confirmed observations (HB p.14){wd.hypotheses ? ` · ${wd.hypotheses.items.length} kept, ${wd.hypotheses.removed.length} removed` : ''}</summary>
+                                <p class="cs-note">Tick the files to read. The AI may name a weakness only with a word-for-word quote from a chosen file or from the observations of steps 8–10 (always included); code checks every quote, removes any claim that it happened or that it is settled, and sets the status (reported from a file, suspected from an observation). Each one becomes a request, never a finding.</p>
+                                {#if (hbCase.evidence_choices ?? []).length}
+                                    <ul class="un-list">{#each hbCase.evidence_choices as e (e.id)}<li><label><input type="checkbox" checked={wkPick.includes(e.id)} disabled={hbBusy} onchange={() => { wkPick = toggle(wkPick, e.id); }} /> {e.name}{#if e.file_name} <span class="cs-note">{e.file_name}</span>{/if}</label></li>{/each}</ul>
+                                {/if}
+                                <div class="hb-actions">
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={proposeWeaknesses}>Look for weaknesses in these files (AI, hypotheses only)</button>
+                                </div>
+                                {#if wd.hypotheses}
+                                    <p class="cs-note">{wd.hypotheses.reused ? 'Stored result reused (same files): no new AI call. · ' : ''}{wd.hypotheses.note}</p>
+                                    {#if wd.hypotheses.removed.length}
+                                        <ul class="un-list">{#each wd.hypotheses.removed as r, k (k)}<li>Removed: {r.asset} — "{r.weakness}" ({String(r.reason).replace(/_/g, ' ')})</li>{/each}</ul>
+                                    {/if}
+                                {/if}
+                            </details>
                             <div class="hb-actions">
                                 <button type="button" class="hb-btn" disabled={Boolean(whyConfirmWeaknesses())} title={whyConfirmWeaknesses()} onclick={confirmWeaknesses}>{hbCase.weaknesses ? 'Confirm the changed register (new version)' : 'Confirm the weakness register'}</button>
                                 {#if whyConfirmWeaknesses()}<span class="hb-why">{whyConfirmWeaknesses()}</span>{/if}

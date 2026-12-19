@@ -373,3 +373,53 @@ class HandbookWeaknessTests(HandbookRiskBase):
         self.assertEqual(saved["findings"], [])
         self.assertEqual(grc_state(), before)
         self.assertEqual(risk_records(), records)
+
+    def test_ai_hypotheses_come_from_the_picked_files_with_checked_quotes_and_a_status_set_by_code(self):
+        from ai_onboarding import handbook_current as hcur
+        from core.models import Evidence
+
+        case = self.with_classification()
+        self.draft(case)
+        register = Evidence.objects.get(name=next(f[1] for f in ds.FILES if f[0] == "supplier_register.xlsx"),
+                                        folder=self.domain)
+        units, _files = hcur._read_units([register])
+        nile = next(u for u in units if "Nile Contact Center" in u["text"])
+        case.refresh_from_db()
+        obs = hr.s4_observation_units(case.plan["handbook"])
+        self.assertTrue(obs and obs[0]["id"] == "S1")
+        output = {"weaknesses": [
+            {"asset": "Customer records (DUMMY)", "weakness": "The call center supplier with access to customer "
+             "records has no security clauses and no NDA.", "unit": nile["id"], "quote": "Nile Contact Center",
+             "why": "The register row shows No for clauses and NDA."},
+            {"asset": "Customer records (DUMMY)", "weakness": "Supplier contracts are weak.", "unit": nile["id"],
+             "quote": "weak supplier contracts", "why": "Not in the unit."},
+            {"asset": "Customer records (DUMMY)", "weakness": "Missing NDA is verified for the supplier.",
+             "unit": nile["id"], "quote": "Nile Contact Center", "why": "Settled wording."},
+            {"asset": "Backup server (DUMMY)", "weakness": "No owner is recorded for the backup server.",
+             "unit": obs[0]["id"], "quote": obs[0]["text"][:40].rsplit(" ", 1)[0], "why": "Step 10 observation."},
+            {"asset": "Payroll data (DUMMY)", "weakness": "Payroll data was breached through the supplier.",
+             "unit": nile["id"], "quote": "Nile Contact Center", "why": "Occurrence."}]}
+        before, records = grc_state(), risk_records()
+        sel = selection(output)
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            res = self.ok(action="propose_weaknesses", case_id=str(case.pk), data={"evidence_ids": [str(register.pk)]})
+        hyp = res["draft"]
+        self.assertEqual(len(sel.provider.calls), 1)
+        self.assertEqual([(h["asset"], h["hb_state"], h["key"]) for h in hyp["items"]],
+                         [("Customer records (DUMMY)", "reported", "H1"), ("Backup server (DUMMY)", "suspected", "H2")])
+        self.assertEqual(hyp["items"][0]["evidence"][0]["source"]["file_name"], "supplier_register.xlsx")
+        self.assertTrue(hyp["items"][0]["request"].endswith("Provide the records that confirm or disprove it (HB p.14)."))
+        self.assertEqual(sorted(r["reason"] for r in hyp["removed"]),
+                         ["claims_it_happened", "claims_it_is_settled", "quote_not_in_source"])
+        again = selection({"weaknesses": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
+            res = self.ok(action="propose_weaknesses", case_id=str(case.pk), data={"evidence_ids": [str(register.pk)]})
+        self.assertEqual((again.provider.calls, res["draft"]["reused"]), ([], True))  # R2
+        self.draft(case)  # preparing the code part again keeps the hypotheses
+        saved = self.ok(action="confirm_weaknesses", case_id=str(case.pk), data={"drop": ["H2"]})["result"]
+        ai = [i for i in saved["items"] if i.get("origin") == "ai"]
+        self.assertEqual([(i["asset"], i["hb_state"]) for i in ai], [("Customer records (DUMMY)", "reported")])
+        self.assertEqual(len(saved["requests"]), 4)  # V-02, V-06, departures, and the hypothesis
+        self.assertEqual(saved["findings"], [])
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)
