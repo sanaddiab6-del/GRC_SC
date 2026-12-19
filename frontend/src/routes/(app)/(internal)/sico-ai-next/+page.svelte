@@ -176,6 +176,8 @@
     let wkStates = $state<Record<string, string>>({});
     let wkNotes = $state<Record<string, string>>({});
     let wkPick = $state<string[]>([]);
+    let scDrop = $state<string[]>([]);
+    let scAccept = $state<string[]>([]);
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1799,6 +1801,22 @@
             if (st && st !== it.hb_state && (wkNotes[it.key] ?? '').trim().length < 10) return `${it.description}: give the reason for the status ${st}.`;
             if (st === 'verified' && !(it.evidence ?? []).length) return `${it.description}: "verified" needs evidence.`;
         }
+        return '';
+    }
+    // ---- Handbook step 15 (S5): risk scenarios ----------------------------------------------------------
+    function draftScenarios() {
+        s2Action('scenarios_draft', {}, 'Risk scenarios drafted (AI links confirmed threats and weaknesses; code checks every link and writes the statement). Not rated; nothing was changed in the platform.',
+            () => { scDrop = []; scAccept = []; });
+    }
+    function confirmScenarios() {
+        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept },
+            'Initial risk register confirmed by you (step 15). The six questions went to the owners as requests; accepted links are kept in the case only. Nothing was written to the platform.');
+    }
+    function whyConfirmScenarios(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.scenarios_draft) return 'Draft the risk scenarios first.';
+        const d = hbCase.scenarios_draft;
+        if (d.items.every((it: Record<string, any>) => scDrop.includes(it.key)) && !scAccept.length) return 'Keep at least one scenario or accept one link.';
         return '';
     }
     function evidenceText(e: Record<string, any>): string {
@@ -3520,6 +3538,72 @@
                                 <table class="ss-files">
                                     <thead><tr><th>Key</th><th>Request (step 14)</th><th>Owner</th></tr></thead>
                                     <tbody>{#each hbCase.weaknesses.requests as r (r.key)}<tr><td>{r.key}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 15 risk scenarios">
+                    <h3>Step 15 · Risk scenarios {#if hbCase.scenarios}<span class="status-pill">Confirmed v{hbCase.scenarios.version}</span>{/if} <span class="footnote">HB p.15–16 · [threat] could affect [asset] because of [weakness], resulting in [consequence] · no full product · not rated here (step 17)</span></h3>
+                    {#if !hbCase.threats || !hbCase.weaknesses}
+                        <p class="hb-why">Confirm the threats (step 13) and the weakness register (step 14) first.</p>
+                    {:else}
+                        <p class="cs-note">The AI links one asset, one of its confirmed threats (T-…) and one confirmed weakness (W-…), and writes the consequence; code writes the statement, checks every link, removes duplicates and any “every threat × every weakness” set, and takes the owner from the RACI. Existing scenarios of the organization are shown, not duplicated: a link to one is kept only if you accept it.</p>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftScenarios}>Draft the risk scenarios (AI links, code checks)</button>
+                        </div>
+                        {#if hbCase.scenarios_draft}
+                            {@const sd = hbCase.scenarios_draft}
+                            <p class="cs-note">{sd.reused ? 'Stored result reused (same threats and weaknesses): no new AI call. · ' : ''}{sd.note}</p>
+                            <table class="ss-files">
+                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements</th></tr></thead>
+                                <tbody>
+                                    {#each sd.items as it (it.key)}
+                                        <tr>
+                                            <td><input type="checkbox" checked={!scDrop.includes(it.key)} disabled={hbBusy} aria-label="Keep {it.summary}" onchange={() => { scDrop = toggle(scDrop, it.key); }} /></td>
+                                            <td>{it.asset}{#if it.criticality_pending}<span class="hb-warn">criticality pending</span>{/if}</td>
+                                            <td><strong>{it.summary}</strong><span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
+                                            <td>{it.threat.key} {it.threat.name}{#if it.threat.candidate} <span class="cs-note">candidate</span>{/if}<span class="cs-note">{it.weakness.id} · {it.weakness.hb_state}</span></td>
+                                            <td>{stakeholder(it.owner)}<span class="cs-note">{it.owner_note}</span></td>
+                                            <td>{#each it.requirements as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">none proposed</span>{/each}{#if it.requirements_not_in_framework.length}<span class="cs-note">Not in the framework (dropped): {it.requirements_not_in_framework.join(', ')}</span>{/if}</td>
+                                        </tr>
+                                    {:else}
+                                        <tr><td colspan="6" class="cs-note">No new scenario proposed.</td></tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <h4>Existing scenarios of the organization ({sd.prior.length})</h4>
+                            <table class="ss-files">
+                                <thead><tr><th>Existing</th><th>Assets</th><th>Proposed links (accept to keep in the case)</th></tr></thead>
+                                <tbody>
+                                    {#each sd.prior as p (p.key)}
+                                        <tr>
+                                            <td>{p.key} {p.name}<span class="cs-note">{p.register} · {p.treatment || 'no treatment recorded'} · linked in the platform: {p.threats_linked} threats, {p.weaknesses_linked} weaknesses</span></td>
+                                            <td>{p.assets.map((a: Record<string, any>) => a.name).join(', ')}</td>
+                                            <td>{#each sd.links.filter((l: Record<string, any>) => l.existing === p.key) as l (l.key)}<label class="cs-note"><input type="checkbox" checked={scAccept.includes(l.key)} disabled={hbBusy} onchange={() => { scAccept = toggle(scAccept, l.key); }} /> {l.asset}: {l.threat.key} {l.threat.name} + {l.weakness.id} — {l.summary}</label>{:else}<span class="cs-note">no link proposed</span>{/each}</td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            {#if sd.removed.length}
+                                <details class="cs-skipped"><summary>Removed by the checks ({sd.removed.length})</summary>
+                                    <ul class="un-list">{#each sd.removed as r, k (k)}<li>{r.asset ?? '—'}: "{r.summary}" ({String(r.reason).replace(/_/g, ' ')})</li>{/each}</ul>
+                                </details>
+                            {/if}
+                            <details class="cs-skipped"><summary>Six questions for any asset (HB p.16): sent to each owner as one request on confirmation</summary>
+                                <ol>{#each sd.six_questions as q (q)}<li>{q}</li>{/each}</ol>
+                            </details>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmScenarios())} title={whyConfirmScenarios()} onclick={confirmScenarios}>{hbCase.scenarios ? 'Confirm the changed register (new version)' : 'Confirm the initial risk register'}</button>
+                                {#if whyConfirmScenarios()}<span class="hb-why">{whyConfirmScenarios()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.scenarios}
+                            <p class="cs-note">Confirmed by {hbCase.scenarios.confirmed_by_email} on {personDate(hbCase.scenarios.confirmed_at)} · {hbCase.scenarios.scenarios.length} new scenarios · {hbCase.scenarios.links.length} accepted links to existing scenarios · not rated (step 17) · findings: 0 · nothing written to the platform.</p>
+                            {#if hbCase.scenarios.requests.length}
+                                <table class="ss-files">
+                                    <thead><tr><th>Key</th><th>Request (step 15)</th><th>Owner</th></tr></thead>
+                                    <tbody>{#each hbCase.scenarios.requests as r (r.key)}<tr><td>{r.key}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
                                 </table>
                             {/if}
                         {/if}

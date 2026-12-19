@@ -423,3 +423,160 @@ class HandbookWeaknessTests(HandbookRiskBase):
         self.assertEqual(saved["findings"], [])
         self.assertEqual(grc_state(), before)
         self.assertEqual(risk_records(), records)
+
+
+class PayloadProvider:
+    """A fake model that answers step 13 from the payload: the given catalogue threats for the named assets."""
+    def __init__(self, picks):
+        self.picks, self.calls = picks, []
+
+    def generate_structured(self, **kw):
+        self.calls.append(kw)
+        p = kw["user_payload"]
+        out = []
+        for a in p["assets"]:
+            for ref, words, event in self.picks.get(a["name"], []):
+                unit = next(u for u in a["units"] + p["organization_units"] if words in u["text"])
+                out.append({"ref": ref, "asset": a["key"], "agent": "Criminal group", "event": event,
+                            "outcome": "Harm to the asset", "relevance": "high", "unit": unit["id"], "quote": words,
+                            "why": "The unit names the asset."})
+        return {"threats": out, "candidates": []}
+
+
+class HandbookScenarioTests(HandbookRiskBase):
+    draft = HandbookWeaknessTests.draft
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        load_catalogue()
+
+    def confirmed_steps_13_14(self):
+        """Steps 13 and 14 confirmed through the real service: three assets with threats, the code weaknesses and
+        the supplier hypothesis on the customer records."""
+        from ai_onboarding import handbook_current as hcur
+        from core.models import Evidence
+
+        case = self.with_classification(reviews=[("Customer records", "4", "3", "2")])
+        picks = {"Customer records (DUMMY)": [
+                     ("ICT-003", "remote access to customer records", "A supplier with remote access exposes the records"),
+                     ("ICT-001", "Customer records", "Ransomware encrypts the customer records")],
+                 "Active Directory (DUMMY)": [("ICT-005", "Active Directory", "A former employee uses an open account")],
+                 "Production wallet database (DUMMY)": [
+                     ("ICT-001", "Production wallet database", "Ransomware encrypts the wallet database")]}
+        sel = SimpleNamespace(provider=PayloadProvider(picks),
+                              config=SimpleNamespace(model="fake", timeout_seconds=60, max_output_tokens=2000))
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            draft = self.ok(action="threats_draft", case_id=str(case.pk), data={"batch_size": 6})["draft"]
+            while draft["progress"]["done"] < draft["progress"]["total"]:
+                draft = self.ok(action="threats_draft", case_id=str(case.pk), data={"batch_size": 6})["draft"]
+        threats = self.ok(action="confirm_threats", case_id=str(case.pk), data={})["result"]["threats"]
+        self.draft(case)
+        register = Evidence.objects.get(name=next(f[1] for f in ds.FILES if f[0] == "supplier_register.xlsx"),
+                                        folder=self.domain)
+        units, _files = hcur._read_units([register])
+        nile = next(u for u in units if "Nile Contact Center" in u["text"])
+        hyp = {"weaknesses": [{"asset": "Customer records (DUMMY)", "weakness": "The call center supplier with "
+                               "access to customer records has no security clauses and no NDA.", "unit": nile["id"],
+                               "quote": "Nile Contact Center", "why": "The register row shows No for both."}]}
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=selection(hyp)):
+            self.ok(action="propose_weaknesses", case_id=str(case.pk), data={"evidence_ids": [str(register.pk)]})
+        weak = self.ok(action="confirm_weaknesses", case_id=str(case.pk), data={})["result"]["items"]
+        t = {(x["asset"], x["threat"]["ref_id"]): x["key"] for x in threats}
+        w = {"supplier": next(x["id"] for x in weak if x.get("origin") == "ai"),
+             "leavers": next(x["id"] for x in weak if x["kind"] == "record_comparison"),
+             "wallet": next(x["id"] for x in weak if x["asset"] == "Production wallet database (DUMMY)")}
+        case.refresh_from_db()
+        return case, t, w
+
+    def test_step_15_needs_confirmed_threats_and_weaknesses(self):
+        case = self.with_classification()
+        res = self.call(action="scenarios_draft", case_id=str(case.pk))
+        self.assertEqual((res.status_code, res.data["code"]), (409, "threats_required"))
+
+    def test_scenarios_link_confirmed_keys_in_the_handbook_formula_and_reuse_the_existing_register(self):
+        from ai_onboarding import handbook_current as hcur
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr, ad, wallet = "Customer records (DUMMY)", "Active Directory (DUMMY)", "Production wallet database (DUMMY)"
+        assets = {a["name"]: f"A{i + 1}" for i, a in enumerate(hr._require_assets(case.plan["handbook"])[0])}
+        reqs = [r["ref_id"] for r in hcur.requirement_index(case).values() if "supplier" in r["name"].lower()][:2]
+        self.assertEqual(len(reqs), 2)
+
+        def scen(asset, threat, weakness, title, existing="new", requirements=()):
+            return {"asset": assets[asset], "threat": t[threat], "weakness": w[weakness], "summary": title,
+                    "consequence": "exposure of customer data and regulatory penalties", "requirements":
+                    list(requirements), "existing": existing, "why": "The supplier has remote access to the records."}
+
+        output = {"scenarios": [
+            scen(cr, (cr, "ICT-003"), "supplier", "Customer data exposure through the outsourced call center",
+                 requirements=[*reqs, "Z.99"]),
+            scen(ad, (ad, "ICT-005"), "leavers", "Former personnel keep access", existing="R-01"),
+            scen(cr, (cr, "ICT-003"), "supplier", "Same scenario again"),
+            scen(wallet, (wallet, "ICT-001"), "supplier", "Wallet ransomware through the supplier"),
+            scen(cr, (wallet, "ICT-001"), "supplier", "Wallet threat on the records"),
+            scen(cr, (cr, "ICT-001"), "supplier", "Customer data was breached by the call center"),
+            scen(cr, (cr, "ICT-001"), "supplier", "Ransomware on the records", existing="R-03"),
+            scen(cr, (cr, "ICT-001"), "supplier", "Theft of a laptop exposes customer data (DUMMY)")]}
+        before, records = grc_state(), risk_records()
+        sel = selection(output)
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            draft = self.ok(action="scenarios_draft", case_id=str(case.pk))["draft"]
+        self.assertEqual(len(sel.provider.calls), 1)
+        payload = sel.provider.calls[0]["user_payload"]
+        self.assertEqual(sorted(a["name"] for a in payload["assets"]), sorted([cr, ad, wallet]))
+        self.assertEqual([p["key"] for p in draft["prior"]], ["R-01", "R-02", "R-03", "R-05", "R-06", "R-07",
+                                                             "R-08", "R-09"])  # R-04 has no record
+        self.assertEqual(sorted(r["reason"] for r in draft["removed"]),
+                         ["already_in_the_existing_register", "asset_not_in_existing_scenario", "claims_it_happened",
+                          "duplicate", "threat_of_another_asset", "weakness_of_another_asset"])
+        [item] = draft["items"]
+        self.assertEqual((item["asset"], item["existing"]), (cr, "new"))
+        self.assertEqual(item["statement"], "A supplier with remote access exposes the records could affect "
+                         "Customer records (DUMMY) because of the call center supplier with access to customer records "
+                         "has no security clauses and no NDA, resulting in exposure of customer data and regulatory "
+                         "penalties.".replace("because of the", "because of The"))
+        self.assertEqual([r["ref_id"] for r in item["requirements"]], reqs)
+        self.assertEqual({r["state"] for r in item["requirements"]}, {"preliminary"})
+        self.assertEqual(item["requirements_not_in_framework"], ["Z.99"])
+        self.assertIn("not verified", " ".join(item["assumptions"]))
+        self.assertTrue(item["owner"])
+        self.assertTrue(item["owner_note"])
+        self.assertFalse(item["criticality_pending"])  # rated in step 11
+        [link] = draft["links"]
+        self.assertEqual((link["existing"], link["asset"], link["threat"]["key"], link["weakness"]["id"]),
+                         ("R-01", ad, t[(ad, "ICT-005")], w["leavers"]))
+        self.assertTrue(link["criticality_pending"])  # Q6: not rated, still linked
+        again = selection({"scenarios": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
+            redo = self.ok(action="scenarios_draft", case_id=str(case.pk))["draft"]
+        self.assertEqual((again.provider.calls, redo["reused"], len(redo["items"])), ([], True, 1))  # R2
+        res = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
+        self.assertEqual((len(res["scenarios"]), res["links"]), (1, []))  # Q8: a link is kept only when accepted
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={"accept_links": ["L1"]})["result"]
+        self.assertEqual((saved["version"], saved["scenarios"][0]["id"], saved["scenarios"][0]["rating"]),
+                         (2, "RS-001", "not rated (step 17)"))
+        self.assertEqual([(e["key"], [x["threat"] for x in e["links"]]) for e in saved["existing"]][:2],
+                         [("R-01", [t[(ad, "ICT-005")]]), ("R-02", [])])
+        [req] = saved["requests"]
+        self.assertEqual((req["key"], req["step"], saved["scenarios"][0]["request_key"]), ("R15-1", 15, "R15-1"))
+        for q in hr.SIX_QUESTIONS:
+            self.assertIn(q, req["text"])
+        self.assertEqual(saved["findings"], [])
+        self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.SCEN_STAGE).count(), 2)
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)
+
+    def test_every_threat_with_every_weakness_of_an_asset_is_removed(self):
+        asset = {"id": "a1", "name": "Server"}
+        threats = [{"key": f"T-00{i}", "asset_id": "a1", "name": f"Threat {i}", "event": f"Event {i}"} for i in (1, 2)]
+        weaknesses = [{"id": f"W-00{i}", "asset_id": "a1", "description": f"Weakness {i}", "hb_state": "reported"}
+                      for i in (1, 2)]
+        item = lambda tk, wk: {"asset": "A1", "threat": tk, "weakness": wk, "summary": f"{tk} {wk}",  # noqa
+                               "consequence": "outage", "requirements": [], "existing": "new", "why": "Linked."}
+        full = {"scenarios": [item(a, b) for a in ("T-001", "T-002") for b in ("W-001", "W-002")]}
+        kept, removed = hr.gate_scenarios(full, {"A1": asset}, threats, weaknesses, {}, {})
+        self.assertEqual((kept, {r["reason"] for r in removed}), ([], {"full_product_of_threats_and_weaknesses"}))
+        chosen = {"scenarios": [item("T-001", "W-001"), item("T-002", "W-002")]}
+        kept, removed = hr.gate_scenarios(chosen, {"A1": asset}, threats, weaknesses, {}, {})
+        self.assertEqual((len(kept), removed), (2, []))

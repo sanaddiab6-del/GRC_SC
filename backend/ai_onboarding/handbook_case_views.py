@@ -41,6 +41,8 @@ action "confirm_threats":   the person confirms the threat catalogue (drops, rel
 action "weaknesses_draft":  code part of the weakness register: report vs records, departures vs accounts (step 14).
 action "confirm_weaknesses": the person confirms the register (statuses, drops); proposals stay proposals.
 action "propose_weaknesses": AI weakness hypotheses from the files the person picks and the S4 observations.
+action "scenarios_draft":   AI links confirmed threats and weaknesses into risk scenarios (step 15), checked by code.
+action "confirm_scenarios": the person confirms the initial risk register and accepts links to existing scenarios.
 """
 from __future__ import annotations
 
@@ -65,16 +67,17 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "assets_draft", "propose_assets", "confirm_assets", "confirm_criticality_rule", "classification_draft",
            "confirm_classification", "methodology_draft", "submit_methodology",
            "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
-           "propose_weaknesses"]
+           "propose_weaknesses", "scenarios_draft", "confirm_scenarios"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
                 "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets",
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
                 "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
-                "propose_weaknesses"]
+                "propose_weaknesses", "scenarios_draft", "confirm_scenarios"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
-              "propose_assets", "threats_draft", "propose_weaknesses")
+              "propose_assets", "threats_draft", "propose_weaknesses",
+              "scenarios_draft")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -232,6 +235,9 @@ class HandbookCaseView(APIView):
             elif action == "confirm_weaknesses":
                 done = hr.confirm_weaknesses(user, case_id, drop=data.get("drop"), states=data.get("states"),
                                              notes=data.get("notes"))
+            elif action == "confirm_scenarios":
+                done = hr.confirm_scenarios(user, case_id, drop=data.get("drop"),
+                                            accept_links=data.get("accept_links"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
@@ -251,6 +257,8 @@ class HandbookCaseView(APIView):
             elif action == "propose_weaknesses":
                 draft = hr.propose_weaknesses(user, case_id, evidence_ids=data.get("evidence_ids"),
                                               selection=provider_selection)
+            elif action == "scenarios_draft":
+                draft = hr.scenarios_draft(user, case_id, selection=provider_selection)
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":
@@ -261,7 +269,7 @@ class HandbookCaseView(APIView):
             return Response({"draft": draft, "case": hc.case_view(user, hc._owned_case(user, values["case_id"])),
                              "organization_records_read": action in ("governance_draft", "map_clauses",
                                                                      "propose_assets", "threats_draft",
-                                                                     "propose_weaknesses")})
+                                                                     "propose_weaknesses", "scenarios_draft")})
         except hc.CaseError as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
         except (AiProviderError, TimeoutError) as exc:
