@@ -3,6 +3,7 @@ written to platform risk records (Threat, Vulnerability, RiskScenario, RiskAsses
 is the methodology's native ValidationFlow (step 12, decision Q1). Test DB only; the model is a fake."""
 import io
 import shutil
+from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,6 +36,22 @@ class FakeProvider:
 def selection(*outputs):
     return SimpleNamespace(provider=FakeProvider(outputs),
                            config=SimpleNamespace(model="fake", timeout_seconds=60, max_output_tokens=2000))
+
+
+def load_catalogue():
+    """The threat catalogue, loaded the way it was loaded live (StoredLibrary.load(), plan section 7i)."""
+    from django.conf import settings
+
+    from core.models import StoredLibrary
+
+    from ai_onboarding.handbook_risk import CATALOGUE_URN
+
+    stored = StoredLibrary.objects.filter(urn=CATALOGUE_URN).first()
+    if stored is None:
+        path = Path(settings.BASE_DIR) / "library" / "libraries" / "intuitem-common-catalog.yaml"
+        stored, error = StoredLibrary.store_library_file(path, builtin=True)
+        assert stored is not None, error
+    assert stored.load() is None
 
 
 def risk_records():
@@ -78,6 +95,31 @@ class HandbookRiskBase(TestCase):
         draft = self.ok(action="raci_draft", case_id=str(case.pk))["result"]
         self.ok(action="confirm_raci", case_id=str(case.pk),
                 data={"stakeholders": draft["stakeholders"], "activities": draft["activities"]})
+        return case
+
+    def review(self, case, name, c, i, a):
+        from ai_onboarding import handbook_scope as hs
+        from core.models import Asset
+
+        asset = Asset.objects.get(name=f"{name} (DUMMY)", folder=self.domain)
+        rating = lambda level: {"level": level, "native_value": None, "rationale": f"{name} rated from the profile.",  # noqa
+                                "sources": []}
+        hs.work_put(self.c.admin, case, "understand", None, f"asset:{asset.pk}",
+                    {"kind": "asset", "asset": asset.name, "asset_id": str(asset.pk),
+                     "ratings": {"confidentiality": rating(c), "integrity": rating(i), "availability": rating(a)}})
+        return asset
+
+    def with_classification(self, reviews=()):
+        """Steps 8-11 confirmed through the real service (no governance or document file chosen)."""
+        case = self.with_raci()
+        for review in reviews:
+            self.review(case, *review)
+        self.ok(action="assets_draft", case_id=str(case.pk))
+        self.ok(action="confirm_assets", case_id=str(case.pk), data={})
+        self.ok(action="confirm_criticality_rule", case_id=str(case.pk), data={})
+        self.ok(action="classification_draft", case_id=str(case.pk))
+        self.ok(action="confirm_classification", case_id=str(case.pk), data={"rows": []})
+        case.refresh_from_db()
         return case
 
     def methodology_fields(self, case):
@@ -171,3 +213,105 @@ class HandbookMethodologyTests(HandbookRiskBase):
         # A new request after a revocation keeps the old one as history.
         view = self.ok(action="submit_methodology", case_id=str(case.pk), data={"fields": fields})["case"]
         self.assertEqual((view["methodology"]["status"], view["previous_methodologies"]), ("submitted", 1))
+
+
+class HandbookThreatTests(HandbookRiskBase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        load_catalogue()
+
+    def units(self, case):
+        hb = case.plan["handbook"]
+        assets, rows = hr._require_assets(hb)
+        units, org = hr.asset_units(self.c.admin, case, hb, assets, rows)
+        return assets, units, org
+
+    def unit(self, units, asset, words):
+        return next(u for u in units[asset["id"]] if words in u["text"])
+
+    def test_step_13_follows_the_register_and_the_classification(self):
+        case = self.with_raci()
+        res = self.call(action="threats_draft", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "asset_register_required"))
+
+    def test_threats_come_from_the_catalogue_with_a_checked_quote_and_never_as_events_that_happened(self):
+        case = self.with_classification(reviews=[("Production wallet database", "4", "3", "3")])
+        assets, units, org = self.units(case)
+        self.assertEqual(len(assets), 20)
+        gw, wallet, ad = assets[:3]
+        nile = next(u for u in org if "remote access to customer records" in u["text"])
+        w = self.unit(units, wallet, "Production wallet database")
+        output = {"threats": [
+            {"ref": "ICT-001", "asset": "A2", "agent": "Criminal group", "event": "Ransomware encrypts the database",
+             "outcome": "Wallet data unavailable", "relevance": "high", "unit": w["id"],
+             "quote": "Production wallet database", "why": "The database holds the wallet data."},
+            {"ref": "ICT-005", "asset": "A2", "agent": "Insider", "event": "Misuse of administrator access",
+             "outcome": "Unauthorized change", "relevance": "medium", "unit": w["id"], "quote": "admin console",
+             "why": "Administrators can change it."},
+            {"ref": "ICT-002", "asset": "A1", "agent": "Phisher", "event": "The gateway was attacked last year",
+             "outcome": "Fraud", "relevance": "high", "unit": self.unit(units, gw, "Payment gateway servers")["id"],
+             "quote": "Payment gateway servers", "why": "It processes payments."},
+            {"ref": "ICT-003", "asset": "A1", "agent": "Supplier", "event": "Supplier compromise",
+             "outcome": "Exposure", "relevance": "low", "unit": w["id"], "quote": "Production wallet database",
+             "why": "Another asset's unit."},
+            {"ref": "ICT-001", "asset": "A2", "agent": "Criminal group", "event": "Ransomware again",
+             "outcome": "Wallet data unavailable", "relevance": "high", "unit": w["id"],
+             "quote": "Production wallet database", "why": "Duplicate of the first."},
+            {"ref": "ICT-003", "asset": "A3", "agent": "Supplier", "event": "Supplier access to records",
+             "outcome": "Exposure of records", "relevance": "medium", "unit": nile["id"],
+             "quote": "remote access to customer records", "why": "A third party has remote access."}],
+            "candidates": [
+            {"name": "Former employee keeps access", "asset": "A3", "agent": "Former employee",
+             "event": "Use of an account not disabled", "outcome": "Unauthorized access", "relevance": "high",
+             "unit": self.unit(units, ad, "Active Directory")["id"], "quote": "Active Directory",
+             "why": "Accounts are managed here."}]}
+        before, records = grc_state(), risk_records()
+        sel = selection(output, {"threats": [], "candidates": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            draft = self.ok(action="threats_draft", case_id=str(case.pk), data={})["draft"]
+        self.assertEqual(len(sel.provider.calls), 1)
+        payload = sel.provider.calls[0]["user_payload"]
+        self.assertEqual(len(payload["catalogue"]), 23)
+        self.assertEqual([a["name"] for a in payload["assets"]], [a["name"] for a in assets[:3]])
+        self.assertEqual(draft["progress"], {"done": 3, "total": 20, "current": [a["name"] for a in assets[:3]]})
+        rows = {r["asset_id"]: r for r in draft["rows"]}
+        kept = rows[wallet["id"]]["threats"]
+        self.assertEqual([(t["threat"]["ref_id"], t["candidate"]) for t in kept], [("ICT-001", False)])
+        self.assertEqual((kept[0]["agent"], kept[0]["event"], kept[0]["outcome"]),
+                         ("Criminal group", "Ransomware encrypts the database", "Wallet data unavailable"))
+        self.assertFalse(rows[wallet["id"]]["criticality_pending"])  # rated in step 11
+        self.assertTrue(rows[gw["id"]]["criticality_pending"])  # Q6: not rated, still processed
+        self.assertEqual(rows[gw["id"]]["threats"], [])
+        ad_threats = rows[ad["id"]]["threats"]
+        self.assertEqual([(t["name"], t["candidate"]) for t in ad_threats],
+                         [("Third-Party / Supply Chain Attacks", False), ("Former employee keeps access", True)])
+        self.assertTrue(ad_threats[1]["state"].startswith("candidate: not in the threat catalogue"))
+        self.assertEqual(ad_threats[0]["source"]["kind"], "third party (platform record)")
+        removed = sorted(r["reason"] for row in draft["rows"] for r in row["removed"])
+        self.assertEqual(removed, ["claims_it_happened", "duplicate", "quote_not_in_source", "unit_not_supplied"])
+        res = self.call(action="confirm_threats", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "threats_pending"))
+        # The page calls again until every asset is processed (batches, R5).
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=sel):
+            while draft["progress"]["done"] < draft["progress"]["total"]:
+                draft = self.ok(action="threats_draft", case_id=str(case.pk), data={})["draft"]
+        self.assertEqual(len(sel.provider.calls), 7)
+        # R2: a restart reuses every stored asset result, no model call.
+        again = selection({"threats": [], "candidates": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
+            redo = self.ok(action="threats_draft", case_id=str(case.pk), data={"restart": True})["draft"]
+        self.assertEqual((again.provider.calls, redo["progress"]["done"]), ([], 20))
+        ad_key = f"{ad['id']}:1"
+        saved = self.ok(action="confirm_threats", case_id=str(case.pk),
+                        data={"keep_candidates": [ad_key], "relevance": {f"{wallet['id']}:0": "medium"}})["result"]
+        self.assertEqual([(t["key"], t["name"], t["relevance"]) for t in saved["threats"]],
+                         [("T-001", "Ransomware", "medium"), ("T-002", "Third-Party / Supply Chain Attacks", "medium"),
+                          ("T-003", "Former employee keeps access", "high")])
+        self.assertTrue(saved["threats"][2]["state"].startswith("candidate"))
+        self.assertEqual(saved["findings"], [])
+        dropped = self.ok(action="confirm_threats", case_id=str(case.pk), data={})["result"]
+        self.assertEqual((dropped["version"], len(dropped["threats"])), (2, 2))  # candidates not kept by default
+        self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.THREAT_STAGE).count(), 2)
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)

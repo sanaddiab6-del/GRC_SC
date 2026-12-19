@@ -168,6 +168,10 @@
     // S5 (handbook steps 12-15)
     let mtFields = $state<Record<string, any>>({});
     let mtNotes = $state('');
+    let thDrop = $state<string[]>([]);
+    let thKeep = $state<string[]>([]);
+    let thRel = $state<Record<string, string>>({});
+    let thProgress = $state('');
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1736,6 +1740,34 @@
             if ((l.appetite ?? '').trim().length < 3) return `Write the appetite of level ${l.level}.`;
             if ((l.authority ?? '').trim().length < 3) return `Write who may accept a risk of level ${l.level}.`;
         }
+        return '';
+    }
+    // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
+    function identifyThreats(restart = false) {
+        void s2Run(async () => {
+            let res = await handbookCall({ action: 'threats_draft', case_id: hbCase?.id, data: { restart } });
+            let guard = 0;
+            while (res.draft && res.draft.progress.done < res.draft.progress.total && guard < 60) {
+                thProgress = `${res.draft.progress.done} of ${res.draft.progress.total} assets done · now: ${(res.draft.progress.current ?? []).join(', ')}`;
+                applyHandbookCase(res.case ?? hbCase);
+                res = await handbookCall({ action: 'threats_draft', case_id: hbCase?.id, data: {} });
+                guard += 1;
+            }
+            applyHandbookCase(res.case ?? hbCase);
+            thProgress = res.draft ? `${res.draft.progress.done} of ${res.draft.progress.total} assets done` : '';
+            thDrop = []; thKeep = []; thRel = {};
+            s2Notice = 'Threats proposed from the loaded catalogue (AI; every quote checked by code). Review them, then confirm.';
+        });
+    }
+    function confirmThreats() {
+        s2Action('confirm_threats', { drop: thDrop, keep_candidates: thKeep, relevance: thRel },
+            'Threat catalogue of the assessment confirmed by you (step 13). Nothing was written to the platform.');
+    }
+    function whyConfirmThreats(): string {
+        if (hbBusy) return 'Working…';
+        const p = hbCase?.threats_draft?.progress;
+        if (!p) return 'Identify the threats first.';
+        if (p.done < p.total) return `${p.total - p.done} assets are not processed yet: continue the identification.`;
         return '';
     }
     function toggleTreatment(key: string) {
@@ -3349,6 +3381,52 @@
                                 <button type="button" class="hb-btn" disabled={Boolean(whySubmitMethodology())} title={whySubmitMethodology()} onclick={submitMethodology}>Submit the methodology to {md.sponsor?.person ?? 'the sponsor'}</button>
                                 {#if whySubmitMethodology()}<span class="hb-why">{whySubmitMethodology()}</span>{/if}
                             </div>
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 13 threats">
+                    <h3>Step 13 · Threats {#if hbCase.threats}<span class="status-pill">Confirmed v{hbCase.threats.version}</span>{/if} <span class="footnote">HB p.12–13 · from the loaded threat catalogue only · a threat could happen; it is never said to have happened</span></h3>
+                    {#if !hbCase.classification}
+                        <p class="hb-why">Confirm the asset register (step 10) and the classification (step 11) first.</p>
+                    {:else}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => identifyThreats(false)}>{hbCase.threats_draft ? 'Continue / refresh the threat identification (AI, catalogue only)' : 'Identify threats per asset (AI, catalogue only)'}</button>
+                            {#if hbCase.threats_draft}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => identifyThreats(true)}>Start again (stored results are reused)</button>{/if}
+                            {#if thProgress}<span class="cs-note" role="status">{thProgress}</span>{/if}
+                        </div>
+                        {#if hbCase.threats_draft}
+                            {@const td = hbCase.threats_draft}
+                            <p class="cs-note">{td.progress.done} of {td.progress.total} assets processed · catalogue {td.catalogue.urn} v{td.catalogue.version} ({td.catalogue.threats} threats) · {td.note}</p>
+                            <table class="ss-files">
+                                <thead><tr><th>Asset</th><th>Threat</th><th>Agent · event · outcome</th><th>Relevance</th><th>Source (quote checked)</th></tr></thead>
+                                <tbody>
+                                    {#each td.rows as row (row.asset_id)}
+                                        {#each row.threats as t, i (i)}
+                                            {@const key = `${row.asset_id}:${i}`}
+                                            <tr>
+                                                <td>{row.asset}<span class="cs-note">{row.criticality_pending ? 'criticality pending' : `criticality ${row.criticality}`}</span></td>
+                                                <td>{#if t.candidate}<label><input type="checkbox" checked={thKeep.includes(key)} disabled={hbBusy} onchange={() => { thKeep = toggle(thKeep, key); }} /> keep {t.name}</label><span class="cs-note">{t.state}</span>{:else}<label><input type="checkbox" checked={!thDrop.includes(key)} disabled={hbBusy} onchange={() => { thDrop = toggle(thDrop, key); }} /> {t.threat.ref_id} {t.threat.name}</label>{/if}</td>
+                                                <td>{t.agent || '—'} · {t.event} · {t.outcome || '—'}<span class="cs-note">{t.why}</span></td>
+                                                <td><select value={thRel[key] ?? t.relevance} disabled={hbBusy} aria-label="Relevance of {t.name} for {row.asset}" onchange={(e) => { thRel = { ...thRel, [key]: (e.currentTarget as HTMLSelectElement).value }; }}><option value="high">high</option><option value="medium">medium</option><option value="low">low</option></select></td>
+                                                <td>“{t.quote}”<span class="cs-note">{t.source.kind}</span></td>
+                                            </tr>
+                                        {/each}
+                                        {#if row.done && !row.threats.length}<tr><td>{row.asset}<span class="cs-note">{row.criticality_pending ? 'criticality pending' : `criticality ${row.criticality}`}</span></td><td colspan="4" class="cs-note">No catalogue threat supported by this asset's context.</td></tr>{/if}
+                                    {/each}
+                                </tbody>
+                            </table>
+                            {#if td.rows.some((r: Record<string, any>) => r.removed.length)}
+                                <details class="hb-removed"><summary>Removed by the checks ({td.rows.reduce((n: number, r: Record<string, any>) => n + r.removed.length, 0)})</summary>
+                                    <ul>{#each td.rows as row (row.asset_id)}{#each row.removed as r, k (k)}<li>{row.asset}: {r.threat} — {r.reason}</li>{/each}{/each}</ul>
+                                </details>
+                            {/if}
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmThreats())} title={whyConfirmThreats()} onclick={confirmThreats}>{hbCase.threats ? 'Confirm the changed threats (new version)' : 'Confirm the threats'}</button>
+                                {#if whyConfirmThreats()}<span class="hb-why">{whyConfirmThreats()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.threats}
+                            <p class="cs-note">Confirmed by {hbCase.threats.confirmed_by_email} on {personDate(hbCase.threats.confirmed_at)} · {hbCase.threats.threats.length} threats{hbCase.threats.criticality_pending.length ? ` · criticality pending for ${hbCase.threats.criticality_pending.length} assets` : ''} · findings: 0 · nothing written to the platform.</p>
                         {/if}
                     {/if}
                 </div>

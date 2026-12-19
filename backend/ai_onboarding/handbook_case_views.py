@@ -36,6 +36,8 @@ action "confirm_classification": the lead confirms; owner validation recorded on
 S5 (handbook steps 12-15, see handbook_risk.py), after the RACI; no platform risk record is written:
 action "methodology_draft": code proposal of the methodology from the loaded matrix and existing registers (step 12).
 action "submit_methodology": the methodology request: native ValidationFlow to the RACI's sponsor (Q1).
+action "threats_draft":     AI picks catalogue threats per asset, one batch of assets per call (step 13, R5).
+action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept).
 """
 from __future__ import annotations
 
@@ -58,15 +60,16 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan",
            "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents",
            "assets_draft", "propose_assets", "confirm_assets", "confirm_criticality_rule", "classification_draft",
-           "confirm_classification", "methodology_draft", "submit_methodology"]
+           "confirm_classification", "methodology_draft", "submit_methodology",
+           "threats_draft", "confirm_threats"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
                 "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets",
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
-                "submit_methodology"]
+                "submit_methodology", "threats_draft", "confirm_threats"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
-              "propose_assets")
+              "propose_assets", "threats_draft")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -216,6 +219,9 @@ class HandbookCaseView(APIView):
             elif action == "submit_methodology":
                 done = hr.submit_methodology(user, case_id, fields=data.get("fields") if isinstance(
                     data.get("fields"), dict) else {}, notes=values["notes"])
+            elif action == "confirm_threats":
+                done = hr.confirm_threats(user, case_id, drop=data.get("drop"), relevance=data.get("relevance"),
+                                          keep_candidates=data.get("keep_candidates"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
@@ -228,6 +234,10 @@ class HandbookCaseView(APIView):
             elif action == "propose_assets":
                 draft = hcur.propose_assets(user, case_id, evidence_ids=data.get("evidence_ids"),
                                             selection=provider_selection)
+            elif action == "threats_draft":  # one batch of assets; the model is called only for assets not done
+                draft = hr.threats_draft(user, case_id, selection=provider_selection,
+                                         batch_size=data.get("batch_size") or hr.THREAT_BATCH,
+                                         restart=bool(data.get("restart")))
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":
@@ -237,7 +247,7 @@ class HandbookCaseView(APIView):
                                          approver_id=values.get("approver_id"), sponsor_role=values["sponsor_role"])
             return Response({"draft": draft, "case": hc.case_view(user, hc._owned_case(user, values["case_id"])),
                              "organization_records_read": action in ("governance_draft", "map_clauses",
-                                                                     "propose_assets")})
+                                                                     "propose_assets", "threats_draft")})
         except hc.CaseError as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
         except (AiProviderError, TimeoutError) as exc:
