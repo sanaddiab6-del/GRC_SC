@@ -38,6 +38,8 @@ action "methodology_draft": code proposal of the methodology from the loaded mat
 action "submit_methodology": the methodology request: native ValidationFlow to the RACI's sponsor (Q1).
 action "threats_draft":     AI picks catalogue threats per asset, one batch of assets per call (step 13, R5).
 action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept).
+action "weaknesses_draft":  code part of the weakness register: report vs records, departures vs accounts (step 14).
+action "confirm_weaknesses": the person confirms the register (statuses, drops); proposals stay proposals.
 """
 from __future__ import annotations
 
@@ -61,13 +63,13 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents",
            "assets_draft", "propose_assets", "confirm_assets", "confirm_criticality_rule", "classification_draft",
            "confirm_classification", "methodology_draft", "submit_methodology",
-           "threats_draft", "confirm_threats"]
+           "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
                 "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets",
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
-                "submit_methodology", "threats_draft", "confirm_threats"]
+                "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets", "threats_draft")
 
@@ -222,6 +224,11 @@ class HandbookCaseView(APIView):
             elif action == "confirm_threats":
                 done = hr.confirm_threats(user, case_id, drop=data.get("drop"), relevance=data.get("relevance"),
                                           keep_candidates=data.get("keep_candidates"))
+            elif action == "weaknesses_draft":
+                done = hr.weaknesses_draft(user, case_id)
+            elif action == "confirm_weaknesses":
+                done = hr.confirm_weaknesses(user, case_id, drop=data.get("drop"), states=data.get("states"),
+                                             notes=data.get("notes"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

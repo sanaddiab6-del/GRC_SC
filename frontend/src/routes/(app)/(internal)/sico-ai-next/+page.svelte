@@ -172,6 +172,9 @@
     let thKeep = $state<string[]>([]);
     let thRel = $state<Record<string, string>>({});
     let thProgress = $state('');
+    let wkDrop = $state<string[]>([]);
+    let wkStates = $state<Record<string, string>>({});
+    let wkNotes = $state<Record<string, string>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1769,6 +1772,34 @@
         if (!p) return 'Identify the threats first.';
         if (p.done < p.total) return `${p.total - p.done} assets are not processed yet: continue the identification.`;
         return '';
+    }
+    // ---- Handbook step 14 (S5): weakness register ------------------------------------------------------
+    function draftWeaknesses() {
+        s2Action('weaknesses_draft', {}, 'Weakness register prepared by code from the supplied report, the platform records and the departures / accounts comparison (no AI). Nothing was changed in the platform.',
+            () => { wkDrop = []; wkStates = {}; wkNotes = {}; });
+    }
+    function confirmWeaknesses() {
+        s2Action('confirm_weaknesses', { drop: wkDrop, states: wkStates, notes: wkNotes },
+            'Weakness register confirmed by you (step 14). Proposals stay proposals; requests stay with step 14. Nothing was written to the platform.');
+    }
+    function weaknessItems(): Record<string, any>[] {
+        const d = hbCase?.weaknesses_draft;
+        return d ? [...(d.items ?? []), ...((d.hypotheses?.items) ?? [])] : [];
+    }
+    function whyConfirmWeaknesses(): string {
+        if (hbBusy) return 'Working…';
+        if (!hbCase?.weaknesses_draft) return 'Prepare the weakness register first.';
+        for (const it of weaknessItems()) {
+            const st = wkStates[it.key];
+            if (st && st !== it.hb_state && (wkNotes[it.key] ?? '').trim().length < 10) return `${it.description}: give the reason for the status ${st}.`;
+            if (st === 'verified' && !(it.evidence ?? []).length) return `${it.description}: "verified" needs evidence.`;
+        }
+        return '';
+    }
+    function evidenceText(e: Record<string, any>): string {
+        if (e.departure_row) return `${e.person}: left ${e.departed_on} (${e.departure_row.file_name} row ${e.departure_row.row}) · account ${e.account_state} (${e.account_row.file_name} row ${e.account_row.row})`;
+        const at = e.source ? `${e.source.file_name} row ${e.source.row}` : '';
+        return `${e.id || at} · ${e.cve_id} on ${e.host_name} · ${e.tech_severity || '—'} · ${e.state ?? '—'}${e.first_seen_on ? ` since ${e.first_seen_on}` : ''}${e.days_open_at_reference != null ? ` (${e.days_open_at_reference} days at the reference date)` : ''} · ${at}`;
     }
     function toggleTreatment(key: string) {
         const now: string[] = mtFields.treatment_options ?? [];
@@ -3427,6 +3458,51 @@
                         {/if}
                         {#if hbCase.threats}
                             <p class="cs-note">Confirmed by {hbCase.threats.confirmed_by_email} on {personDate(hbCase.threats.confirmed_at)} · {hbCase.threats.threats.length} threats{hbCase.threats.criticality_pending.length ? ` · criticality pending for ${hbCase.threats.criticality_pending.length} assets` : ''} · findings: 0 · nothing written to the platform.</p>
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 14 weaknesses">
+                    <h3>Step 14 · Vulnerabilities and weaknesses {#if hbCase.weaknesses}<span class="status-pill">Confirmed v{hbCase.weaknesses.version}</span>{/if} <span class="footnote">HB p.13–14 · evidence-linked · statuses suspected / reported / supported / verified / disproved / remediated · missing evidence is not proof of a missing control</span></h3>
+                    {#if !hbCase.classification}
+                        <p class="hb-why">Confirm the asset register (step 10) and the classification (step 11) first.</p>
+                    {:else}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftWeaknesses}>Prepare the weakness register (code: report vs records, departures vs accounts · no AI)</button>
+                        </div>
+                        {#if hbCase.weaknesses_draft}
+                            {@const wd = hbCase.weaknesses_draft}
+                            <p class="cs-note">Reference date {wd.reference_date} · report: {wd.scan_files.join(', ') || 'none supplied'} · departures / accounts: {wd.comparison.files.join(' ↔ ') || 'not supplied'}{wd.reused?.scan ? ' · stored results reused' : ''} · {wd.note}</p>
+                            {#if wd.hosts_to_confirm.length}<p class="cs-note">Hosts with no linked asset (asset to confirm, never guessed): {wd.hosts_to_confirm.join(', ')}</p>{/if}
+                            <table class="ss-files">
+                                <thead><tr><th>Keep</th><th>Asset</th><th>Weakness</th><th>Status (HB p.14)</th><th>Outcome</th><th>Evidence</th></tr></thead>
+                                <tbody>
+                                    {#each weaknessItems() as it (it.key)}
+                                        <tr>
+                                            <td><input type="checkbox" checked={!wkDrop.includes(it.key)} disabled={hbBusy} aria-label="Keep {it.description}" onchange={() => { wkDrop = toggle(wkDrop, it.key); }} /></td>
+                                            <td>{it.asset}<span class="cs-note">{it.asset_link}</span></td>
+                                            <td>{it.description}{#if it.record}<span class="cs-note">record {it.record.ref_id || it.record.name}: {it.record.recorded_label}</span>{/if}{#if it.origin === 'ai'}<span class="cs-note">AI hypothesis · “{it.quote}”</span>{/if}</td>
+                                            <td><select value={wkStates[it.key] ?? it.hb_state} disabled={hbBusy} aria-label="Status of {it.description}" onchange={(e) => { wkStates = { ...wkStates, [it.key]: (e.currentTarget as HTMLSelectElement).value }; }}>{#each wd.statuses as s (s)}<option value={s}>{s}</option>{/each}</select>
+                                                {#if wkStates[it.key] && wkStates[it.key] !== it.hb_state}<input type="text" maxlength="300" placeholder="Reason for the status" value={wkNotes[it.key] ?? ''} disabled={hbBusy} aria-label="Reason for the status of {it.description}" oninput={(e) => { wkNotes = { ...wkNotes, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} />{/if}</td>
+                                            <td>{it.outcome}{#if it.proposal}<span class="cs-note">Proposal for a person: {it.proposal.kind === 'new_record' ? `new record (${it.proposal.to})` : `status ${it.proposal.from} → ${it.proposal.to}`} · not applied</span>{/if}{#if it.request}<span class="cs-note">Request: {it.request}</span>{/if}</td>
+                                            <td>{#if (it.evidence ?? []).length}<details><summary>{it.evidence.length} row{it.evidence.length === 1 ? '' : 's'}</summary><ul class="un-list">{#each it.evidence as e, k (k)}<li>{evidenceText(e)}</li>{/each}</ul></details>{:else}<span class="cs-note">no supplied evidence</span>{/if}</td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                            <!-- S5-C4-HYPOTHESES -->
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmWeaknesses())} title={whyConfirmWeaknesses()} onclick={confirmWeaknesses}>{hbCase.weaknesses ? 'Confirm the changed register (new version)' : 'Confirm the weakness register'}</button>
+                                {#if whyConfirmWeaknesses()}<span class="hb-why">{whyConfirmWeaknesses()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.weaknesses}
+                            <p class="cs-note">Confirmed by {hbCase.weaknesses.confirmed_by_email} on {personDate(hbCase.weaknesses.confirmed_at)} · {hbCase.weaknesses.items.length} weaknesses · {hbCase.weaknesses.proposals.length} proposals for a person (not applied) · findings: 0 · nothing written to the platform.</p>
+                            {#if hbCase.weaknesses.requests.length}
+                                <table class="ss-files">
+                                    <thead><tr><th>Key</th><th>Request (step 14)</th><th>Owner</th></tr></thead>
+                                    <tbody>{#each hbCase.weaknesses.requests as r (r.key)}<tr><td>{r.key}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
                         {/if}
                     {/if}
                 </div>

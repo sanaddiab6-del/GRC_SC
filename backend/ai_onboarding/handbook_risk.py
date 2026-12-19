@@ -18,6 +18,12 @@ handled like the mandate and the scope (accept / request changes / reject / revo
 Step 13 (HB p.12-13): threats per asset, ONLY from the loaded threat catalogue (Q5), each with a word-for-word quote
 of the asset's context; anything else is a "candidate". Agent / event / outcome are kept apart; no threat is said
 to have happened. Assets with no criticality yet are processed and marked "criticality pending" (Q6).
+
+Step 14 (HB p.13-14): the weakness register with the handbook's verification statuses. Code reconciles a supplied
+vulnerability report with the platform's Vulnerability records by CVE and compares departures with accounts
+(Q4); results are stored under R2 keys for S6 and S9. A recorded status is never changed: a difference is a
+proposal for a person or a request for evidence. Unknown scan hosts are "asset to confirm" (Q2); non-critical open
+rows are one "reported" weakness per asset (Q3).
 """
 from __future__ import annotations
 
@@ -584,6 +590,425 @@ def confirm_threats(user, case_id, *, drop, relevance, keep_candidates) -> dict:
                               "assets": len(draft["rows"]), "findings": 0})
 
 
+
+# ------------------------------------------------------------------------------- step 14: weaknesses (code part)
+#
+# HB p.13-14: "identify possible weaknesses by asking how assets are protected, then verify using reports and actual
+# evidence". Explicit statuses: suspected / reported / supported / verified / disproved / remediated. "Missing
+# evidence is not proof of missing control." "A vulnerability scanner's technical severity is not the same as
+# business risk severity." "Never invent an actual vulnerability."
+#
+# Code reads two kinds of supplied evidence, each result stored under its R2 key (reused later by S6 and S9, Q4):
+# - a vulnerability report (a table with CVE identifiers), reconciled with the platform's Vulnerability records
+#   by CVE. A scan host is linked to an asset only through a platform record of the same CVE; any other host is
+#   "asset to confirm" (Q2: never guessed). Critical open rows are one weakness each; the other open rows are one
+#   "reported" weakness per asset, the row list kept as evidence (Q3). A recorded status is never changed here: a
+#   difference is a proposal for a person, or a request for evidence.
+# - "Record comparison: HR departures versus active accounts" (HB p.14): a departures list joined with an account
+#   export by their shared identifier; a departed person whose account is enabled is a weakness that "requires
+#   testing" (HB p.14, V-005): "confirm ... no continuing authorized access before concluding". Not a finding.
+
+WEAK_STAGE = "hb14_weaknesses"
+SCAN_RULE = "hb14-scan-v1"
+LEAVERS_RULE = "hb14-leavers-v1"
+HB_STATES = ("suspected", "reported", "supported", "verified", "disproved", "remediated")
+_CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
+HOST_WORDS = tuple("host hostname server machine device node".split())
+SEVERITY_WORDS = tuple("sever criticality priority".split())
+FIRST_WORDS = tuple("first detected discovered found opened".split())
+LAST_WORDS = tuple("last seen".split())
+OPEN_VALUES = frozenset("open active new reopened unresolved unpatched outstanding".split())
+FIXED_VALUES = frozenset("fixed closed resolved remediated patched".split())
+TOP_SEVERITY = frozenset("critical".split())
+LEAVE_WORDS = tuple("leav left termin depart separat exit".split())
+ENABLED_VALUES = frozenset("enabled active".split())
+DISABLED_VALUES = frozenset("disabled inactive locked deleted removed suspended".split())
+RECORD_OPEN = ("exploitable", "potential")
+SCAN_NOTE = ("A scanner's technical severity is not the same as business risk severity (HB p.14); the risk is "
+             "rated later (step 17).")
+
+
+def _hwords(text: str) -> list[str]:
+    """Header words, camelCase split: "AccountStatus" -> account, status."""
+    return re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", str(text or "")).casefold())
+
+
+def _hhas(text: str, stems) -> bool:
+    return any(w.startswith(s) for w in _hwords(text) for s in stems)
+
+
+def _tables(user, case) -> list[dict]:
+    """Every table of the organization's supplied files (platform reader, exact row locators)."""
+    from . import scope_sources as ss
+
+    out = []
+    for e in hcur.scope_evidences(user, case):
+        read = ss.read_evidence(e)
+        if not ss.was_read(read):
+            continue
+        tables: dict = {}
+        for u in read["units"]:
+            if u["values"]:
+                where = u["locator"].get("table") or u["locator"].get("sheet") or 0
+                tables.setdefault(where, []).append(u)
+        for rows in tables.values():
+            out.append({"evidence_id": str(e.pk), "name": e.name, "file_name": read["file_name"],
+                        "sha256": read["sha256"], "columns": list(rows[0]["values"]), "rows": rows})
+    return out
+
+
+def _values(rows, column) -> list[str]:
+    return [_words(r["values"].get(column, "")) for r in rows]
+
+
+def _value_col(table, test, share: float = 0.6) -> str | None:
+    for c in table["columns"]:
+        vals = [v for v in _values(table["rows"], c) if v]
+        if vals and sum(1 for v in vals if test(v)) >= share * len(vals):
+            return c
+    return None
+
+
+def scan_columns(table: dict) -> dict | None:
+    """The columns of a vulnerability report: CVE (by its values) and host, or None."""
+    cve = _value_col(table, lambda v: bool(_CVE.fullmatch(v)))
+    cols = table["columns"]
+    host = next((c for c in cols if _hhas(c, HOST_WORDS) and c != cve), None)
+    if not (cve and host):
+        return None
+
+    def dated(c):
+        return _value_col({"columns": [c], "rows": table["rows"]}, lambda v: hcur._date(v) is not None, 0.8)
+
+    state = next((c for c in cols if _hhas(c, hcur.STATE_WORDS)), None)
+    return {"cve_id": cve, "host_name": host, "state": state,
+            "tech_severity": next((c for c in cols if _hhas(c, SEVERITY_WORDS)), None),
+            "id": next((c for c in cols if _hhas(c, hcur.ID_WORDS) and c not in (cve, host)), None),
+            "first": next((c for c in cols if _hhas(c, FIRST_WORDS) and dated(c)), None),
+            "last": next((c for c in cols if _hhas(c, LAST_WORDS) and not _hhas(c, FIRST_WORDS) and dated(c)), None),
+            "name": next((c for c in cols if _hhas(c, tuple("title name description summary".split()))), None)}
+
+
+def _state(value: str) -> str | None:
+    words = set(_hwords(value))
+    return "open" if words & OPEN_VALUES else "fixed" if words & FIXED_VALUES else None
+
+
+def platform_vulnerabilities(user, case) -> list[dict]:
+    from core.models import Vulnerability
+
+    readable = hcur._readable(user, Vulnerability)
+    out = []
+    for v in (Vulnerability.objects.filter(folder_id=case.folder_id).prefetch_related("assets")
+              .order_by("ref_id", "name")):
+        if str(v.pk) not in readable:
+            continue
+        text = " ".join([v.ref_id or "", v.name, v.description or ""])
+        out.append({"id": str(v.pk), "ref_id": v.ref_id or "", "name": v.name, "recorded": v.status,
+                    "recorded_label": v.get_status_display(), "tech_severity": v.severity,
+                    "description": _words(v.description)[:300],
+                    "cves": sorted({c.upper() for c in _CVE.findall(text)}),
+                    "assets": [{"id": str(a.pk), "name": a.name} for a in v.assets.all()]})
+    return out
+
+
+def scan_weaknesses(scans: list[dict], records: list[dict], reference: date, register_ids: set[str]) -> dict:
+    """Code reconciliation of the vulnerability reports with the platform's Vulnerability records (by CVE)."""
+    by_cve = {}
+    for r in records:
+        for c in r["cves"]:
+            by_cve.setdefault(c, []).append(r)
+    host_asset: dict = {}
+    for s in scans:  # a host is linked to an asset only by a platform record of the same CVE (Q2)
+        cols = s["columns"]
+        for row in s["rows"]:
+            cve = _words(row["values"].get(cols["cve_id"], "")).upper()
+            host = _words(row["values"].get(cols["host_name"], ""))
+            for rec in by_cve.get(cve, []):
+                if len(rec["assets"]) == 1 and host:
+                    host_asset.setdefault(hcur._norm(host), {**rec["assets"][0], "how": f"platform record "
+                                                             f"{rec['ref_id'] or rec['name']} (same CVE)"})
+    items, groups, seen_records, unknown_hosts = [], {}, set(), set()
+    for s in scans:
+        cols = s["columns"]
+        for row in s["rows"]:
+            v = row["values"]
+            cve = _words(v.get(cols["cve_id"], "")).upper()
+            host = _words(v.get(cols["host_name"], ""))
+            state = _state(v.get(cols["state"], "")) if cols["state"] else None
+            severity = _words(v.get(cols["tech_severity"], "")) if cols["tech_severity"] else ""
+            first = hcur._date(v.get(cols["first"], "")) if cols["first"] else None
+            last = hcur._date(v.get(cols["last"], "")) if cols["last"] else None
+            ident = _words(v.get(cols["id"], "")) if cols["id"] else ""
+            label = ident or f"row {row['locator'].get('row')}"
+            asset = host_asset.get(hcur._norm(host))
+            where = {"evidence_id": s["evidence_id"], "file_name": s["file_name"], **row["locator"]}
+            evidence = {"source": where, "id": ident, "cve_id": cve, "host_name": host, "tech_severity": severity,
+                        "state": state,
+                        "first_seen_on": first.isoformat() if first else None,
+                        "last_seen_on": last.isoformat() if last else None,
+                        "days_open_at_reference": (reference - first).days if first and state == "open" else None}
+            recs = by_cve.get(cve, [])
+            if recs:
+                for rec in recs:
+                    seen_records.add(rec["id"])
+                    items.append(_record_item(rec, evidence, label))
+                continue
+            if state != "open":
+                continue  # a closed row with no record needs nothing
+            target = asset or {"id": None, "name": f"asset to confirm (host {host})", "how": "no platform record "
+                                                                                           "links this host"}
+            if not asset:
+                unknown_hosts.add(host)
+            if set(_hwords(severity)) & TOP_SEVERITY:
+                items.append({"kind": "scan_new", "asset_id": target["id"], "asset": target["name"],
+                              "asset_link": target["how"], "record": None,
+                              "description": f"{cve} on {host} ({label}): open in the report since "
+                                             f"{evidence['first_seen_on'] or 'an unrecorded date'}",
+                              "hb_state": "reported", "tech_severity": severity, "evidence": [evidence],
+                              "outcome": f"Not in the platform's records: proposed new weakness (potential) from "
+                                         f"{label}, for a person to approve",
+                              "proposal": {"kind": "new_record", "to": "potential", "cve_id": cve,
+                                           "asset_id": target["id"]},
+                              "request": None})
+            else:
+                group = groups.setdefault((target["id"], target["name"]), {"how": set(), "rows": []})
+                group["how"].add(target["how"])
+                group["rows"].append(evidence)
+    for (asset_id, name), group in groups.items():
+        rows, how = group["rows"], "; ".join(sorted(group["how"]))
+        levels = sorted({r["tech_severity"] for r in rows if r["tech_severity"]})
+        items.append({"kind": "scan_group", "asset_id": asset_id, "asset": name, "asset_link": how, "record": None,
+                      "description": f"{len(rows)} open finding(s) of the vulnerability report on {name} "
+                                     f"({', '.join(levels) or 'severity not stated'})",
+                      "hb_state": "reported", "tech_severity": ", ".join(levels), "evidence": rows,
+                      "outcome": "Reported by the scan; one weakness for this asset, the rows kept as evidence (Q3)",
+                      "proposal": None, "request": None})
+    for rec in records:
+        if rec["id"] in seen_records:
+            continue
+        verb = "fixed" if rec["recorded"] == "fixed" else f"{rec['recorded_label'].lower()}"
+        items.append({"kind": "record_unverified", "asset_id": (rec["assets"] or [{}])[0].get("id"),
+                      "asset": ", ".join(a["name"] for a in rec["assets"]) or "no asset linked",
+                      "asset_link": "platform record", "record": _rec(rec), "description": rec["name"],
+                      "hb_state": "remediated" if rec["recorded"] == "fixed" else "reported",
+                      "tech_severity": rec["tech_severity"], "evidence": [],
+                      "outcome": f"Recorded as {verb}; not re-verified: no supplied file covers it",
+                      "proposal": None,
+                      "request": f"{rec['name']}: provide the evidence for its recorded status "
+                                 f"({rec['recorded_label']}) (HB p.14)."})
+    for it in items:
+        it["in_register"] = it["asset_id"] in register_ids if it["asset_id"] else False
+    return {"items": items, "hosts_to_confirm": sorted(unknown_hosts),
+            "host_links": {h: a["name"] for h, a in host_asset.items()}}
+
+
+def _rec(rec: dict) -> dict:
+    return {k: rec[k] for k in ("id", "ref_id", "name", "recorded", "recorded_label")}
+
+
+def _record_item(rec: dict, evidence: dict, label: str) -> dict:
+    """One platform record against one report row of the same CVE (the recorded status is never changed here)."""
+    state, recorded = evidence["state"], rec["recorded"]
+    seen = evidence["last_seen_on"] or "the report"
+    proposal, request = None, None
+    if recorded in RECORD_OPEN and state == "open":
+        outcome, hb_state = f"Matches {label}; status unchanged", "supported"
+    elif recorded == "fixed" and state == "fixed":
+        outcome, hb_state = f"Matches {label}; no action", "remediated"
+    elif recorded == "fixed" and state == "open":
+        outcome, hb_state = f"Recorded as fixed; the scan of {seen} shows it open", "supported"
+        proposal = {"kind": "status_change", "from": recorded, "to": "exploitable",
+                    "note": "a proposal for a person; the record is not changed"}
+    elif recorded == "mitigated" and state == "open":
+        outcome, hb_state = "Recorded as mitigated; the measure is not evidenced", "reported"
+        request = (f"{rec['name']}: provide evidence of the mitigating measure recorded "
+                   f"(\"{rec['description']}\") (HB p.14).")
+    elif state == "fixed":
+        outcome, hb_state = f"Recorded as {rec['recorded_label'].lower()}; the scan of {seen} shows it fixed", "remediated"
+        proposal = {"kind": "status_change", "from": recorded, "to": "fixed",
+                    "note": "a proposal for a person; the record is not changed"}
+    else:
+        outcome, hb_state = f"Recorded as {rec['recorded_label'].lower()}; the report state is not stated", "reported"
+    asset = (rec["assets"] or [{}])[0]
+    return {"kind": "record_vs_scan", "asset_id": asset.get("id"),
+            "asset": ", ".join(a["name"] for a in rec["assets"]) or "no asset linked", "asset_link": "platform record",
+            "record": _rec(rec), "description": rec["name"], "hb_state": hb_state,
+            "tech_severity": evidence["tech_severity"] or rec["tech_severity"], "evidence": [evidence], "outcome": outcome,
+            "proposal": proposal, "request": request}
+
+
+def _last_working(header: str) -> bool:
+    words = _hwords(header)
+    return "last" in words and any(w.startswith("work") for w in words)
+
+
+def leaver_tables(tables: list[dict], reference: date) -> tuple[dict, dict, dict] | None:
+    """(departures table + its columns, accounts table + its columns, join) by code, or None. The join is the
+    pair of columns, one in each table, sharing the most values (an identifier column first on a tie)."""
+    best = None
+    for left in tables:
+        leave = next((c for c in left["columns"] if (_hhas(c, LEAVE_WORDS) or _last_working(c))
+                      and _value_col({"columns": [c], "rows": left["rows"]}, lambda v: hcur._date(v) is not None,
+                                     0.8)), None)
+        if not leave:
+            continue
+        for right in tables:
+            if right is left:
+                continue
+            state = _value_col(right, lambda v: bool(set(_hwords(v)) & (ENABLED_VALUES | DISABLED_VALUES)), 0.9)
+            if not state:
+                continue
+            for lc in left["columns"]:
+                lv = {hcur._norm(x) for x in _values(left["rows"], lc) if x}
+                if not lv or lc == leave:
+                    continue
+                for rc in right["columns"]:
+                    overlap = len(lv & {hcur._norm(x) for x in _values(right["rows"], rc) if x})
+                    score = (overlap, _hhas(lc, hcur.ID_WORDS) and _hhas(rc, hcur.ID_WORDS))
+                    if overlap and (best is None or score > best[0]):
+                        best = (score, left, right, {"leave": leave, "key": lc}, {"state": state, "key": rc})
+    if best is None:
+        return None
+    _score, left, right, lcols, rcols = best
+    return left, right, {"left": lcols, "right": rcols}
+
+
+def leaver_weakness(tables: list[dict], reference: date) -> dict | None:
+    found = leaver_tables(tables, reference)
+    if found is None:
+        return None
+    left, right, cols = found
+    accounts: dict = {}
+    for row in right["rows"]:
+        accounts.setdefault(hcur._norm(row["values"].get(cols["right"]["key"], "")), []).append(row)
+    departed, enabled = [], []
+    for row in left["rows"]:
+        on = hcur._date(row["values"].get(cols["left"]["leave"], ""))
+        if on is None or on > reference:
+            continue  # not departed by the reference date (R3)
+        departed.append(row)
+        for acc in accounts.get(hcur._norm(row["values"].get(cols["left"]["key"], "")), []):
+            if set(_hwords(acc["values"].get(cols["right"]["state"], ""))) & ENABLED_VALUES:
+                enabled.append({"person": _words(row["values"].get(cols["left"]["key"], "")),
+                                "departed_on": on.isoformat(),
+                                "departure_row": {"file_name": left["file_name"], **row["locator"]},
+                                "account_row": {"file_name": right["file_name"], **acc["locator"]},
+                                "account_state": _words(acc["values"].get(cols["right"]["state"], ""))})
+    if not enabled:
+        return {"items": [], "departed": len(departed), "enabled": 0, "files": [left["file_name"], right["file_name"]]}
+    item = {"kind": "record_comparison", "asset_id": None, "asset": "accounts of former personnel",
+            "asset_link": "the account export", "record": None,
+            "description": f"Former personnel may retain access: {len(enabled)} of {len(departed)} people who left "
+                           f"by {reference.isoformat()} still have an enabled account in {right['file_name']}",
+            "hb_state": "suspected", "tech_severity": "", "evidence": enabled,
+            "outcome": "Requires testing: confirm there is no continuing authorized access before concluding "
+                       "(HB p.14). Not a finding.",
+            "proposal": None,
+            "request": f"For the {len(enabled)} enabled accounts of people who left ({', '.join(e['person'] for e in enabled)}): "
+                       "provide the access-removal records or the authorization for continued access (HB p.14)."}
+    return {"items": [item], "departed": len(departed), "enabled": len(enabled),
+            "files": [left["file_name"], right["file_name"]]}
+
+
+def weaknesses_draft(user, case_id) -> dict:
+    """Code part of step 14 (no model call): the report rows against the records, the departures against the
+    accounts. Each result is stored under its R2 key, at the scope's reference date (R3)."""
+    case = hc._owned_case(user, case_id)
+    hb = hc._hb(case)
+    require_s5(case, hb)
+    assets, _rows = _require_assets(hb)
+    reference, _criteria = hs.checks_gate(case)
+    tables = _tables(user, case)
+    scans = [{**t, "columns": cols} for t in tables for cols in [scan_columns(t)] if cols]
+    records = platform_vulnerabilities(user, case)
+    register_ids = {a["id"] for a in assets}
+    scan_inputs = {"rule": SCAN_RULE, "reference": reference.isoformat(),
+                   "files": sorted([s["evidence_id"], s["sha256"]] for s in scans),
+                   "records": [[r["id"], r["recorded"], r["cves"], [a["id"] for a in r["assets"]]] for r in records]}
+    scan_key = hcur.result_key("hb14scan", scan_inputs)
+    scan = hcur.stored_result(hb, scan_key)
+    scan_reused = scan is not None
+    if scan is None:
+        scan = scan_weaknesses(scans, records, reference, register_ids)
+    others = [t for t in tables if not scan_columns(t)]
+    leaver_inputs = {"rule": LEAVERS_RULE, "reference": reference.isoformat(),
+                     "files": sorted({(t["evidence_id"], t["sha256"]) for t in others})}
+    leaver_key = hcur.result_key("hb14leavers", leaver_inputs)
+    leavers = hcur.stored_result(hb, leaver_key)
+    leavers_reused = leavers is not None
+    if leavers is None:
+        leavers = leaver_weakness(others, reference) or {"items": [], "departed": 0, "enabled": 0, "files": []}
+    items = []
+    for it in scan["items"] + leavers["items"]:
+        items.append({**it, "key": f"C{len(items) + 1}", "origin": "code"})
+    draft = {"items": items, "reference_date": reference.isoformat(), "hosts_to_confirm": scan["hosts_to_confirm"],
+             "host_links": scan["host_links"], "scan_files": [s["file_name"] for s in scans],
+             "comparison": {k: leavers[k] for k in ("departed", "enabled", "files")},
+             "result_keys": {"scan": scan_key, "leavers": leaver_key},
+             "reused": {"scan": scan_reused, "leavers": leavers_reused},
+             "statuses": list(HB_STATES), "note": SCAN_NOTE + " Missing evidence is not proof of a missing control; "
+                                                              "a recorded status is changed only by a person.",
+             "drafted_at": _now(), "hypotheses": (hb.get("weaknesses_draft") or {}).get("hypotheses")}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        if not scan_reused and scans:
+            hcur.store_result(hb, scan_key, "hb14scan", scan_inputs, scan)
+        if not leavers_reused and leavers["files"]:
+            hcur.store_result(hb, leaver_key, "hb14leavers", leaver_inputs, leavers)
+        hb["weaknesses_draft"] = draft
+        hc._save_hb(case, hb)
+    return draft
+
+
+def confirm_weaknesses(user, case_id, *, drop, states, notes) -> dict:
+    """The person confirms the weakness register: drops items, may set a handbook status (HB p.14) with a note.
+    Proposals stay proposals and requests stay S5-stage requests; no Vulnerability record is created or changed."""
+    drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
+    states = states if isinstance(states, dict) else {}
+    notes = notes if isinstance(notes, dict) else {}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        require_s5(case, hb)
+        draft = hb.get("weaknesses_draft")
+        if not draft:
+            raise hc.CaseError("Prepare the weakness register first (step 14).", http_status=409,
+                               code="weaknesses_draft_required")
+        assets = {a["id"]: a for a in hcur.platform_assets(user, case)}
+        teams_of = {k: set(a["owner_teams"]) for k, a in assets.items()}
+        items = [*draft["items"], *[h for h in ((draft.get("hypotheses") or {}).get("items") or [])]]
+        out, requests = [], []
+        for it in items:
+            if it["key"] in drop:
+                continue
+            state = states.get(it["key"], it["hb_state"])
+            if state not in HB_STATES:
+                raise hc.CaseError(f"{it['description']}: the status must be one of {', '.join(HB_STATES)}.",
+                                   code="weakness_state")
+            note = _words(notes.get(it["key"]))[:300]
+            if state != it["hb_state"] and len(note) < 10:
+                raise hc.CaseError(f"{it['description']}: give the reason for the status {state}.", code="reason")
+            if state == "verified" and not it["evidence"]:
+                raise hc.CaseError(f"{it['description']}: \"verified\" needs evidence (HB p.14).", code="weakness_state")
+            n = len(out) + 1
+            row = {**it, "id": f"W-{n:03d}", "hb_state": state, "state_note": note,
+                   "state_set_by": "the assessment lead" if state != it["hb_state"] else it.get("origin", "code")}
+            if it.get("request"):
+                records = [{"kind": "asset", "id": it["asset_id"], "name": it["asset"]}] if it["asset_id"] else []
+                req = hcur.s4_request(hb, f"W14-{len(requests) + 1}", 14, it["request"], records=records,
+                                      teams_of=teams_of, source="step 14 weakness register")
+                requests.append(req)
+                row["request_key"] = req["key"]
+            out.append(row)
+        body = {"items": out, "requests": requests, "reference_date": draft["reference_date"],
+                "hosts_to_confirm": draft["hosts_to_confirm"], "result_keys": draft["result_keys"],
+                "proposals": [{"weakness": r["id"], **r["proposal"]} for r in out if r.get("proposal")],
+                "findings": [], "note": draft["note"]}
+        return hcur._confirm(user, case, hb, "weaknesses", WEAK_STAGE, body,
+                             {"weaknesses": len(out), "requests": len(requests), "proposals": len(body["proposals"]),
+                              "findings": 0})
+
+
 # ------------------------------------------------------------------------------- view
 
 def risk_view(user, case, hb) -> dict:
@@ -598,7 +1023,9 @@ def risk_view(user, case, hb) -> dict:
             "methodology_reason": state["reason"],
             "previous_methodologies": len(hb.get("previous_methodologies", [])),
             "threats": hb.get("threats"), "threats_draft": _draft_view(hb.get("threats_draft")),
-            "previous_threats": len(hb.get("previous_threats", []))}
+            "previous_threats": len(hb.get("previous_threats", [])),
+            "weaknesses": hb.get("weaknesses"), "weaknesses_draft": hb.get("weaknesses_draft"),
+            "previous_weaknesses": len(hb.get("previous_weaknesses", []))}
 
 
 def _draft_view(draft):

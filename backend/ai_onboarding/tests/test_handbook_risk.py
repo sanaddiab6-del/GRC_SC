@@ -315,3 +315,61 @@ class HandbookThreatTests(HandbookRiskBase):
         self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.THREAT_STAGE).count(), 2)
         self.assertEqual(grc_state(), before)
         self.assertEqual(risk_records(), records)
+
+
+class HandbookWeaknessTests(HandbookRiskBase):
+    def draft(self, case):
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):
+            return self.ok(action="weaknesses_draft", case_id=str(case.pk))["result"]
+
+    def test_the_report_is_reconciled_with_the_records_by_cve_and_no_record_is_changed(self):
+        case = self.with_classification()
+        before, records = grc_state(), risk_records()
+        draft = self.draft(case)
+        self.assertEqual((draft["reference_date"], draft["scan_files"]), ("2026-12-01", ["vulnerability_scan_2026-11.csv"]))
+        by_ref = {i["record"]["ref_id"]: i for i in draft["items"] if i["record"]}
+        expected = {"CVE-2025-21298": ("Matches VS-001; status unchanged", "supported", False, False),
+                    "CVE-2025-0282": ("Recorded as mitigated; the measure is not evidenced", "reported", False, True),
+                    "CVE-2024-6387": ("Recorded as fixed; the scan of 2026-11-28 shows it open", "supported", True, False),
+                    "CVE-2026-47200": ("Matches VS-013; no action", "remediated", False, False),
+                    "V-06": ("Recorded as fixed; not re-verified: no supplied file covers it", "remediated", False, True)}
+        self.assertEqual({k: (by_ref[k]["outcome"], by_ref[k]["hb_state"], bool(by_ref[k]["proposal"]),
+                              bool(by_ref[k]["request"])) for k in expected}, expected)
+        self.assertEqual(by_ref["CVE-2024-6387"]["proposal"]["to"], "exploitable")
+        new = [i for i in draft["items"] if i["kind"] == "scan_new"]
+        self.assertEqual([(i["evidence"][0]["cve_id"], i["proposal"]["to"], i["asset"]) for i in new],
+                         [("CVE-2025-24813", "potential", "asset to confirm (host tick-app-01)")])
+        groups = [i for i in draft["items"] if i["kind"] == "scan_group"]
+        self.assertEqual(sum(len(g["evidence"]) for g in groups), 28)  # Q3: the 28 non-critical open rows
+        self.assertEqual(len({g["asset"] for g in groups}), len(groups))  # one weakness per asset
+        self.assertTrue(all(g["hb_state"] == "reported" for g in groups))
+        self.assertIn("tick-app-01", draft["hosts_to_confirm"])
+        self.assertEqual(sorted(draft["host_links"]), ["db-wallet-01", "gw-app-01", "gw-app-02", "vpn-gw-01"])
+        self.assertEqual(draft["host_links"]["gw-app-01"], "Payment gateway servers (DUMMY)")
+        # Departures against accounts (Q4): a weakness that requires testing, not a finding.
+        leavers = next(i for i in draft["items"] if i["kind"] == "record_comparison")
+        self.assertTrue(leavers["description"].startswith("Former personnel may retain access: 3 of 12 people who "
+                                                          "left by 2026-12-01 still have an enabled account"))
+        self.assertTrue(leavers["outcome"].startswith("Requires testing"))
+        self.assertEqual(sorted(e["departure_row"]["row"] for e in leavers["evidence"]), [4, 8, 12])
+        self.assertEqual(sorted(e["account_row"]["row"] for e in leavers["evidence"]), [71, 119, 121])
+        self.assertEqual(draft["reused"], {"scan": False, "leavers": False})
+        self.assertEqual(self.draft(case)["reused"], {"scan": True, "leavers": True})  # R2
+        case.refresh_from_db()
+        self.assertEqual({v["step"] for k, v in case.plan["handbook"]["results"].items() if k.startswith("hb14")},
+                         {"hb14scan", "hb14leavers"})
+        # Confirmation: a changed status needs a reason; "verified" needs evidence.
+        v06 = by_ref["V-06"]["key"]
+        res = self.call(action="confirm_weaknesses", case_id=str(case.pk), data={"states": {v06: "disproved"}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "reason"))
+        res = self.call(action="confirm_weaknesses", case_id=str(case.pk),
+                        data={"states": {v06: "verified"}, "notes": {v06: "Checked with the IT lead."}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "weakness_state"))
+        saved = self.ok(action="confirm_weaknesses", case_id=str(case.pk), data={})["result"]
+        self.assertEqual(len(saved["items"]), len(draft["items"]))
+        self.assertEqual([r["key"] for r in saved["requests"]], ["W14-1", "W14-2", "W14-3"])
+        self.assertEqual({r["step"] for r in saved["requests"]}, {14})
+        self.assertEqual(sorted(p["kind"] for p in saved["proposals"]), ["new_record", "status_change"])
+        self.assertEqual(saved["findings"], [])
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)
