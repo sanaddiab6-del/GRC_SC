@@ -10,6 +10,7 @@
     import {
         SCOPE_SOURCES_KEY, SCOPE_SOURCES_SCHEMA, SCOPE_CLEAR_MESSAGE, hasScopeResults, type ScopeSourcesState
     } from '$lib/utils/sicoScopeSourcesCheckpoint';
+    import { criticalityPending, isoDay } from '$lib/utils/sicoHandbookView';
 
     let { form }: { form: ActionData | null } = $props();
     let instruction = $state('');
@@ -2543,7 +2544,7 @@
                                 {#if hbCase?.raci_sponsor_id}<span class="cs-note">The case has a confirmed RACI: the request goes only to its sponsor.</span>{/if}
                             </label>
                             <label>Sponsor's role (optional)<input type="text" bind:value={hbSponsorRole} maxlength="120" disabled={hbBusy} /></label>
-                            <label>Mandate valid until<input type="date" bind:value={hbValidUntil} disabled={hbBusy} /></label>
+                            <label>Mandate valid until<input type="date" bind:value={hbValidUntil} disabled={hbBusy} /><span class="hb-iso" aria-hidden="true">{isoDay(hbValidUntil) || 'YYYY-MM-DD'}</span></label>
                         </div>
                         <div class="hb-actions">
                             <button type="button" class="hb-btn hb-btn-secondary" disabled={Boolean(whyDraftMandate())} title={whyDraftMandate()} onclick={draftHandbookMandate}>{hbBusy ? 'Working…' : 'Draft the request (AI)'}</button>
@@ -2841,13 +2842,13 @@
                         </div>
                         <div class="hb-grid">
                             <label class="hb-field">Evidence period from
-                                <input type="date" value={scFields.evidence_from ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_from: (event.currentTarget as HTMLInputElement).value }; }} />
+                                <input type="date" value={scFields.evidence_from ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_from: (event.currentTarget as HTMLInputElement).value }; }} /><span class="hb-iso" aria-hidden="true">{isoDay(scFields.evidence_from) || 'YYYY-MM-DD'}</span>
                             </label>
                             <label class="hb-field">Evidence period to
-                                <input type="date" value={scFields.evidence_to ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_to: (event.currentTarget as HTMLInputElement).value }; }} />
+                                <input type="date" value={scFields.evidence_to ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, evidence_to: (event.currentTarget as HTMLInputElement).value }; }} /><span class="hb-iso" aria-hidden="true">{isoDay(scFields.evidence_to) || 'YYYY-MM-DD'}</span>
                             </label>
                             <label class="hb-field">Assessment reference date (every date-based check uses it, never today's date)
-                                <input type="date" value={scFields.reference_date ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, reference_date: (event.currentTarget as HTMLInputElement).value }; }} />
+                                <input type="date" value={scFields.reference_date ?? ''} disabled={hbBusy} oninput={(event) => { scFields = { ...scFields, reference_date: (event.currentTarget as HTMLInputElement).value }; }} /><span class="hb-iso" aria-hidden="true">{isoDay(scFields.reference_date) || 'YYYY-MM-DD'}</span>
                             </label>
                         </div>
                         <label class="hb-field">Limitations (one per line: what is constrained | its impact on the conclusions)
@@ -2978,7 +2979,7 @@
                         {#if hbCase.project_plan && !hbCase.plan_current}<p class="cs-new" role="status">The RACI changed after this plan was confirmed: check the owners and confirm the plan again.</p>{/if}
                         {#if hbCase.plan_ends_after_mandate}<p class="cs-new" role="status">The plan ends after the mandate period (until {hbCase.mandate?.valid_until}): later tasks need a new mandate.</p>{/if}
                         <div class="hb-actions">
-                            <label class="hb-field">Plan start date<input type="date" bind:value={plStart} disabled={hbBusy} /></label>
+                            <label class="hb-field">Plan start date<input type="date" bind:value={plStart} disabled={hbBusy} /><span class="hb-iso" aria-hidden="true">{isoDay(plStart) || 'YYYY-MM-DD'}</span></label>
                             <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !plStart} title={!plStart ? 'Choose the start date first.' : ''} onclick={draftPlan}>Prepare the plan (code: the handbook's illustrative 8 weeks)</button>
                         </div>
                         {#if plForm}
@@ -2992,8 +2993,8 @@
                                             <td><select value={t.owner} disabled={hbBusy} aria-label="Owner" onchange={(e) => setPlan((p) => { p.tasks[i].owner = (e.currentTarget as HTMLSelectElement).value; })}>
                                                 {#each hbCase.raci.stakeholders as st (st.key)}<option value={st.key}>{st.role}{st.person ? ` — ${st.person}` : ''}</option>{/each}
                                             </select></td>
-                                            <td><input type="date" value={t.start} disabled={hbBusy} aria-label="Start" oninput={(e) => setPlan((p) => { p.tasks[i].start = (e.currentTarget as HTMLInputElement).value; })} /></td>
-                                            <td><input type="date" value={t.end} disabled={hbBusy} aria-label="End" oninput={(e) => setPlan((p) => { p.tasks[i].end = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><input type="date" value={t.start} disabled={hbBusy} aria-label="Start" oninput={(e) => setPlan((p) => { p.tasks[i].start = (e.currentTarget as HTMLInputElement).value; })} /><span class="hb-iso" aria-hidden="true">{isoDay(t.start) || 'YYYY-MM-DD'}</span></td>
+                                            <td><input type="date" value={t.end} disabled={hbBusy} aria-label="End" oninput={(e) => setPlan((p) => { p.tasks[i].end = (e.currentTarget as HTMLInputElement).value; })} /><span class="hb-iso" aria-hidden="true">{isoDay(t.end) || 'YYYY-MM-DD'}</span></td>
                                             <td><input type="text" maxlength="60" value={(t.depends_on ?? []).join(', ')} disabled={hbBusy} aria-label="Depends on" oninput={(e) => setPlan((p) => { p.tasks[i].depends_on = (e.currentTarget as HTMLInputElement).value.split(',').map((x) => x.trim()).filter(Boolean); })} /></td>
                                             <td><input type="checkbox" checked={t.milestone} disabled={hbBusy} aria-label="Milestone" onchange={(e) => setPlan((p) => { p.tasks[i].milestone = (e.currentTarget as HTMLInputElement).checked; })} /></td>
                                         </tr>
@@ -3012,7 +3013,7 @@
                                                 <option value="">Owner…</option>
                                                 {#each hbCase.raci.stakeholders as st (st.key)}<option value={st.key}>{st.role}{st.person ? ` — ${st.person}` : ''}</option>{/each}
                                             </select>{#if d.owner_note}<span class="cs-note">{d.owner_note}</span>{/if}</td>
-                                            <td><input type="date" value={d.due ?? ''} disabled={hbBusy} aria-label="Due" oninput={(e) => setPlan((p) => { p.drl[i].due = (e.currentTarget as HTMLInputElement).value; })} /></td>
+                                            <td><input type="date" value={d.due ?? ''} disabled={hbBusy} aria-label="Due" oninput={(e) => setPlan((p) => { p.drl[i].due = (e.currentTarget as HTMLInputElement).value; })} /><span class="hb-iso" aria-hidden="true">{isoDay(d.due) || 'YYYY-MM-DD'}</span></td>
                                             <td><button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => setPlan((p) => { p.drl.splice(i, 1); })}>Remove</button></td>
                                         </tr>
                                     {/each}
@@ -3021,7 +3022,7 @@
                             <button type="button" class="ss-preview-btn" disabled={hbBusy} onclick={() => setPlan((p) => { p.drl.push({ request: '', owner: '', due: p.start_date, source: 'added by the assessment lead' }); })}>Add request</button>
                             <p><strong>Kickoff</strong> <span class="status-pill">planned</span></p>
                             <div class="hb-grid">
-                                <label class="hb-field">Planned date<input type="date" value={plForm.kickoff.planned_date ?? ''} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.planned_date = (e.currentTarget as HTMLInputElement).value; })} /></label>
+                                <label class="hb-field">Planned date<input type="date" value={plForm.kickoff.planned_date ?? ''} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.planned_date = (e.currentTarget as HTMLInputElement).value; })} /><span class="hb-iso" aria-hidden="true">{isoDay(plForm.kickoff.planned_date) || 'YYYY-MM-DD'}</span></label>
                                 <label class="hb-field">Duration (minutes)<input type="number" min="15" max="480" value={plForm.kickoff.duration_minutes ?? 60} disabled={hbBusy} oninput={(e) => setPlan((p) => { p.kickoff.duration_minutes = Number((e.currentTarget as HTMLInputElement).value); })} /></label>
                             </div>
                             <p class="cs-note">Invited:</p>
@@ -3235,7 +3236,7 @@
                                             <td>
                                                 <input type="text" maxlength="120" placeholder="Owner's name" value={clEdits[row.asset_id]?.owner ?? ''} disabled={hbBusy} aria-label="Owner of {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.owner = (e.currentTarget as HTMLInputElement).value; })} />
                                                 <select value={clEdits[row.asset_id]?.method ?? 'meeting'} disabled={hbBusy} aria-label="How the owner confirmed {row.asset}" onchange={(e) => setCl(row.asset_id, (x) => { x.method = (e.currentTarget as HTMLSelectElement).value; })}><option value="meeting">meeting</option><option value="email">email</option><option value="other">other</option></select>
-                                                <input type="date" value={clEdits[row.asset_id]?.on ?? ''} disabled={hbBusy} aria-label="Date the owner confirmed {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.on = (e.currentTarget as HTMLInputElement).value; })} />
+                                                <input type="date" value={clEdits[row.asset_id]?.on ?? ''} disabled={hbBusy} aria-label="Date the owner confirmed {row.asset}" oninput={(e) => setCl(row.asset_id, (x) => { x.on = (e.currentTarget as HTMLInputElement).value; })} /><span class="hb-iso" aria-hidden="true">{isoDay(clEdits[row.asset_id]?.on) || 'YYYY-MM-DD'}</span>
                                             </td>
                                         </tr>
                                     {/each}
@@ -3243,11 +3244,13 @@
                             </table>
                             <div class="hb-actions">
                                 <button type="button" class="hb-btn" disabled={Boolean(whyConfirmClassification())} title={whyConfirmClassification()} onclick={confirmClassification}>{hbCase.classification ? 'Confirm the changed classification (new version)' : 'Confirm the classification'}</button>
+                                {#if criticalityPending(cd.rows.map((r: Record<string, any>) => ({ criticality: clCriticality(r) })))}<span class="hb-warn" role="status">{criticalityPending(cd.rows.map((r: Record<string, any>) => ({ criticality: clCriticality(r) })))}</span>{/if}
                                 {#if whyConfirmClassification()}<span class="hb-why">{whyConfirmClassification()}</span>{/if}
                             </div>
                         {/if}
                         {#if hbCase.classification}
                             <p class="cs-note">Confirmed by {hbCase.classification.confirmed_by_email} on {personDate(hbCase.classification.confirmed_at)} · rule v{hbCase.classification.rule.version} ({hbCase.classification.rule.basis}) · findings: 0 · nothing written to the platform.</p>
+                            {#if criticalityPending(hbCase.classification.rows)}<p class="hb-warn" role="status">{criticalityPending(hbCase.classification.rows)}</p>{/if}
                             <ul class="un-list">{#each hbCase.classification.rows.filter((r: Record<string, any>) => r.owner_confirmation) as r (r.asset_id)}<li>{r.asset}: {r.criticality ?? '—'} · {r.owner_state}</li>{/each}</ul>
                         {/if}
                     {/if}
@@ -3768,6 +3771,8 @@
     .hb-btn-danger:hover:not(:disabled) { background:#4a2a2f; }
     .hb-btn:disabled { opacity:.45; cursor:not-allowed; }
     .hb-why { font-size:12px; color:#f3deaf; }
+    .hb-iso { margin-left:6px; font-size:12px; color:#9eb4c9; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .hb-warn { font-size:12px; color:#f3deaf; font-weight:650; }
     .hb-removed { border:1px solid #6b5a2a; border-radius:8px; padding:8px 12px; background:#1d1a10; font-size:12px; color:#d9c9a0; }
     .hb-removed summary { cursor:pointer; font-weight:650; }
     .hb-removed ul { margin:6px 0 0; padding-left:18px; }
