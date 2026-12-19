@@ -580,3 +580,79 @@ class HandbookScenarioTests(HandbookRiskBase):
         chosen = {"scenarios": [item("T-001", "W-001"), item("T-002", "W-002")]}
         kept, removed = hr.gate_scenarios(chosen, {"A1": asset}, threats, weaknesses, {}, {})
         self.assertEqual((len(kept), removed), (2, []))
+
+
+class HandbookS5AnswerKeyTests(HandbookRiskBase):
+    """The answer key of steps 12-15 on the dummy organization, through the real service (the model is a fake):
+    plan section 5 (V-01..V-06, R-01..R-09) and section 7i."""
+    draft = HandbookWeaknessTests.draft
+    confirmed_steps_13_14 = HandbookScenarioTests.confirmed_steps_13_14
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        load_catalogue()
+
+    def test_answer_key_steps_12_to_15(self):
+        from core.models import Finding, ValidationFlow
+
+        before, records, flows = grc_state(), risk_records(), ValidationFlow.objects.count()
+        case, t, w = self.confirmed_steps_13_14()
+        steps_1_11_flows = ValidationFlow.objects.count() - flows  # mandate and scope
+        # Step 12: the methodology, approved by the RACI sponsor (Q1); appetite and authority written by the lead.
+        _draft, fields = self.methodology_fields(case)
+        flow_id = self.ok(action="submit_methodology", case_id=str(case.pk), data={"fields": fields})["case"][
+            "methodology"]["flow_id"]
+        self.ok(self.sponsor, action="decide", flow_id=flow_id, decision="accept")
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertTrue(view["methodology_in_force"])
+        self.assertEqual(view["methodology"]["approver_id"], str(self.sponsor.pk))
+        # Step 13: catalogue threats only, each with its quote; no candidate kept.
+        threats = view["threats"]["threats"]
+        self.assertEqual(view["threats"]["catalogue"]["threats"], 23)
+        self.assertTrue(threats and all(x["threat"] and x["quote"] and not x["candidate"] for x in threats))
+        # Step 14: the six V outcomes, the departures comparison and the supplier hypothesis.
+        items = view["weaknesses"]["items"]
+        by_ref = {i["record"]["ref_id"]: i["outcome"] for i in items if i.get("record")}
+        self.assertEqual(by_ref, {
+            "CVE-2025-21298": "Matches VS-001; status unchanged",  # V-01
+            "CVE-2025-0282": "Recorded as mitigated; the measure is not evidenced",  # V-02
+            "CVE-2024-6387": "Recorded as fixed; the scan of 2026-11-28 shows it open",  # V-03
+            "CVE-2026-47200": "Matches VS-013; no action",  # V-05
+            "V-06": "Recorded as fixed; not re-verified: no supplied file covers it"})  # V-06
+        [v04] = [i for i in items if i["kind"] == "scan_new"]
+        self.assertEqual((v04["asset"], v04["proposal"]["kind"]), ("asset to confirm (host tick-app-01)", "new_record"))
+        leavers = next(i for i in items if i["kind"] == "record_comparison")
+        self.assertIn("3 of 12", leavers["description"])
+        self.assertTrue(leavers["outcome"].startswith("Requires testing"))
+        supplier = next(i for i in items if i["id"] == w["supplier"])
+        self.assertEqual((supplier["asset"], supplier["hb_state"]), ("Customer records (DUMMY)", "reported"))
+        # Step 15: R-04 (no record) proposed as a new scenario; R-01..R-09 shown as existing, never duplicated.
+        assets = {a["name"]: f"A{i + 1}" for i, a in enumerate(hr._require_assets(case.plan["handbook"])[0])}
+        cr, ad = "Customer records (DUMMY)", "Active Directory (DUMMY)"
+        output = {"scenarios": [
+            {"asset": assets[cr], "threat": t[(cr, "ICT-003")], "weakness": w["supplier"],
+             "summary": "Customer data exposure through the outsourced call center",
+             "consequence": "exposure of customer data", "requirements": [], "existing": "new",
+             "why": "The call center has remote access to customer records without security clauses."},
+            {"asset": assets[ad], "threat": t[(ad, "ICT-005")], "weakness": w["leavers"],
+             "summary": "Former employees keep access", "consequence": "unauthorized access to customer records",
+             "requirements": [], "existing": "R-01", "why": "Departed people still have enabled accounts."}]}
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=selection(output)):
+            draft = self.ok(action="scenarios_draft", case_id=str(case.pk))["draft"]
+        prior = [p["key"] for p in draft["prior"]]
+        self.assertEqual(prior, ["R-01", "R-02", "R-03", "R-05", "R-06", "R-07", "R-08", "R-09"])
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={"accept_links": ["L1"]})["result"]
+        [r04] = saved["scenarios"]
+        self.assertEqual((r04["id"], r04["asset"], r04["threat"]["name"], r04["weakness"]["id"]),
+                         ("RS-001", cr, "Third-Party / Supply Chain Attacks", w["supplier"]))
+        self.assertNotIn(hr.hcur._norm(r04["summary"]), {hr.hcur._norm(p["name"]) for p in draft["prior"]})
+        self.assertEqual([(e["key"], len(e["links"])) for e in saved["existing"] if e["links"]], [("R-01", 1)])
+        self.assertEqual([r["key"] for r in saved["requests"]], ["R15-1"])
+        # No finding anywhere in S5; no platform risk record; one new ValidationFlow (the methodology).
+        hb = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertEqual([hb[k]["findings"] for k in ("threats", "weaknesses", "scenarios")], [[], [], []])
+        self.assertEqual(Finding.objects.count(), len(before["Finding"]))
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)
+        self.assertEqual(ValidationFlow.objects.count() - flows, steps_1_11_flows + 1)
