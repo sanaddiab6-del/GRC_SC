@@ -10,7 +10,7 @@
     import {
         SCOPE_SOURCES_KEY, SCOPE_SOURCES_SCHEMA, SCOPE_CLEAR_MESSAGE, hasScopeResults, type ScopeSourcesState
     } from '$lib/utils/sicoScopeSourcesCheckpoint';
-    import { criticalityPending, isoDay } from '$lib/utils/sicoHandbookView';
+    import { criticalityPending, flowLabel, isoDay } from '$lib/utils/sicoHandbookView';
 
     let { form }: { form: ActionData | null } = $props();
     let instruction = $state('');
@@ -165,6 +165,9 @@
     let clRule = $state<Record<string, string>>({});
     let clBasis = $state<string | null>(null);
     let clEdits = $state<Record<string, Record<string, any>>>({});
+    // S5 (handbook steps 12-15)
+    let mtFields = $state<Record<string, any>>({});
+    let mtNotes = $state('');
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1414,7 +1417,7 @@
             hbChoices = { ...hbChoices, approvals: data.approvals ?? [] };
             hbDecisionNotes = { ...hbDecisionNotes, [flowId]: '' };
             if (hbCase?.mandate?.flow_id === flowId) await loadHandbookCaseQuietly();
-            hbNotice = `${data.mandate?.kind === 'scope' ? 'Scope' : 'Mandate'} ${data.mandate?.ref_id ?? ''}: ${data.mandate?.status ?? decision}.`;
+            hbNotice = `${flowLabel(data.mandate?.kind)} ${data.mandate?.ref_id ?? ''}: ${data.mandate?.status ?? decision}.`;
         });
     }
     async function loadHandbookCaseQuietly() {
@@ -1702,6 +1705,42 @@
             if (e?.owner?.trim() && !e.on) return `${row.asset}: the date the owner confirmed it.`;
         }
         return '';
+    }
+    // ---- Handbook step 12 (S5): risk methodology ------------------------------------------------
+    const MT_REOPEN = ['change_requested', 'rejected', 'revoked', 'dropped', 'expired'];
+    function draftMethodology() {
+        s2Action('methodology_draft', {}, 'Methodology proposal prepared by code from the loaded matrix and the existing registers (no AI). Write the appetite and the acceptance authority of every level, then submit it to the sponsor.',
+            (res) => {
+                const prev = hbCase?.methodology;
+                const fields = { ...(res.result?.fields ?? {}), ...(prev && MT_REOPEN.includes(prev.status) ? prev.fields : {}) };
+                mtFields = JSON.parse(JSON.stringify(fields));
+            });
+    }
+    function submitMethodology() {
+        void s2Run(async () => {
+            const res = await handbookCall({ action: 'submit_methodology', case_id: hbCase?.id, data: { fields: mtFields }, notes: mtNotes.trim() });
+            applyHandbookCase(res.case ?? hbCase);
+            mtNotes = '';
+            s2Notice = `Methodology request ${res.case?.methodology?.ref_id ?? ''} submitted to the sponsor named in the RACI. Formal ratings rely on it only once accepted.`;
+        });
+    }
+    function whySubmitMethodology(): string {
+        if (hbBusy) return 'Working…';
+        if (['submitted', 'accepted'].includes(hbCase?.methodology?.status)) return `The methodology request is ${hbCase?.methodology?.status}.`;
+        if (!mtFields.period_from || !mtFields.period_to) return 'Choose the assessment period.';
+        if (!(mtFields.period_from < mtFields.period_to)) return 'The assessment period must start before it ends.';
+        if ((mtFields.review_frequency ?? '').trim().length < 5) return 'Write the review frequency.';
+        if (!(mtFields.treatment_options ?? []).length) return 'Choose at least one treatment option.';
+        if ((mtFields.uncertainty_rule ?? '').trim().length < 20) return 'Write how uncertainties and controls are evaluated (at least 20 characters).';
+        for (const l of mtFields.levels ?? []) {
+            if ((l.appetite ?? '').trim().length < 3) return `Write the appetite of level ${l.level}.`;
+            if ((l.authority ?? '').trim().length < 3) return `Write who may accept a risk of level ${l.level}.`;
+        }
+        return '';
+    }
+    function toggleTreatment(key: string) {
+        const now: string[] = mtFields.treatment_options ?? [];
+        mtFields.treatment_options = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
     }
     function confirmClassification() {
         const rows = (hbCase?.classification_draft?.rows ?? []).map((row: Record<string, any>) => {
@@ -2574,10 +2613,10 @@
                 </div>
             {/if}
             {#if (hbChoices.approvals ?? []).length}
-                <h2>Requests you approve <span class="footnote">mandates (step 2) and scopes (step 5)</span></h2>
+                <h2>Requests you approve <span class="footnote">mandates (step 2), scopes (step 5) and risk methodologies (step 12)</span></h2>
                 {#each hbChoices.approvals as a (a.flow_id)}
                     <div class="hb-mandate">
-                        <p><strong>{a.kind === 'scope' ? 'Scope' : 'Mandate'} {a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
+                        <p><strong>{flowLabel(a.kind)} {a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
                         <pre class="hb-request">{a.request_notes}</pre>
                         <ol class="hb-events">{#each a.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
                         {#if ['submitted', 'accepted'].includes(a.status)}
@@ -2586,12 +2625,12 @@
                             </label>
                             <div class="hb-actions">
                                 {#if a.status === 'submitted'}
-                                    <button type="button" class="hb-btn" disabled={Boolean(whyDecide(a.flow_id, 'accept'))} title={whyDecide(a.flow_id, 'accept')} onclick={() => decideHandbookMandate(a.flow_id, 'accept')}>Accept the {a.kind === 'scope' ? 'scope' : 'mandate'}</button>
+                                    <button type="button" class="hb-btn" disabled={Boolean(whyDecide(a.flow_id, 'accept'))} title={whyDecide(a.flow_id, 'accept')} onclick={() => decideHandbookMandate(a.flow_id, 'accept')}>Accept the {flowLabel(a.kind).toLowerCase()}</button>
                                     <button type="button" class="hb-btn hb-btn-secondary" disabled={Boolean(whyDecide(a.flow_id, 'request_change'))} title={whyDecide(a.flow_id, 'request_change')} onclick={() => decideHandbookMandate(a.flow_id, 'request_change')}>Request changes</button>
                                     <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'reject'))} title={whyDecide(a.flow_id, 'reject')} onclick={() => decideHandbookMandate(a.flow_id, 'reject')}>Reject</button>
                                     {#if whyDecide(a.flow_id, 'reject')}<span class="hb-why">{hbBusy ? 'Working…' : 'Request changes and Reject: write the reason in "Your notes" (at least 5 characters).'}</span>{/if}
                                 {:else}
-                                    <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'revoke'))} title={whyDecide(a.flow_id, 'revoke')} onclick={() => decideHandbookMandate(a.flow_id, 'revoke')}>Revoke the {a.kind === 'scope' ? 'scope' : 'mandate'}</button>
+                                    <button type="button" class="hb-btn hb-btn-danger" disabled={Boolean(whyDecide(a.flow_id, 'revoke'))} title={whyDecide(a.flow_id, 'revoke')} onclick={() => decideHandbookMandate(a.flow_id, 'revoke')}>Revoke the {flowLabel(a.kind).toLowerCase()}</button>
                                     {#if whyDecide(a.flow_id, 'revoke')}<span class="hb-why">{whyDecide(a.flow_id, 'revoke')}</span>{/if}
                                 {/if}
                             </div>
@@ -3264,6 +3303,55 @@
                         </table>
                     </div>
                 {/if}
+                <div class="hb-step" aria-label="Step 12 risk methodology">
+                    <h3>Step 12 · Risk methodology {#if hbCase.methodology}<span class="status-pill">{hbCase.methodology.ref_id} · {hbCase.methodology.status}</span>{/if} <span class="footnote">HB p.11–12 · approved by the sponsor named in the RACI before relying on formal ratings</span></h3>
+                    {#if !hbCase.raci}
+                        <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
+                    {:else}
+                        {#if hbCase.methodology}
+                            <p class="cs-note">{hbCase.methodology_reason} · <a href={hbCase.methodology.native_url}>Open in Validation flows</a></p>
+                            <ol class="hb-events">{#each hbCase.methodology.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                            {#if hbCase.methodology.change_note}<p class="cs-new" role="status">Changes requested by {hbCase.methodology.change_note.by} on {personDate(hbCase.methodology.change_note.at)}: “{hbCase.methodology.change_note.notes}”. Prepare the methodology again: the form keeps your previous text.</p>{/if}
+                            <details class="cs-skipped"><summary>The submitted methodology</summary><pre class="hb-request">{hbCase.methodology.request_notes}</pre></details>
+                        {/if}
+                        {#if !['submitted', 'accepted'].includes(hbCase.methodology?.status)}
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftMethodology}>Prepare the methodology (code: the loaded matrix · no AI)</button>
+                            </div>
+                        {/if}
+                        {#if hbCase.methodology_draft && mtFields.levels && !['submitted', 'accepted'].includes(hbCase.methodology?.status)}
+                            {@const md = hbCase.methodology_draft}
+                            <p class="cs-note">Matrix: {md.matrix.name} ({md.matrix.urn}) · {md.reuse_note}</p>
+                            {#if md.registers.length}<ul class="un-list">{#each md.registers as r (r.id)}<li>{r.name}{r.version ? ` v${r.version}` : ''} · {r.state || '—'} · matrix {r.matrix ?? '—'} · {r.scenarios} scenarios<span class="cs-note">{r.description}</span></li>{/each}</ul>{/if}
+                            <table class="ss-files">
+                                <thead><tr><th>Likelihood ↓ / Impact →</th>{#each md.matrix.impact as im (im.label)}<th title={im.description}>{im.label}</th>{/each}</tr></thead>
+                                <tbody>{#each [...md.matrix.grid.keys()].reverse() as p (p)}<tr><td title={md.matrix.likelihood[p].description}>{md.matrix.likelihood[p].label}</td>{#each md.matrix.grid[p] as cell, k (k)}<td>{cell}</td>{/each}</tr>{/each}</tbody>
+                            </table>
+                            <p class="cs-note">{md.note}</p>
+                            <div class="hb-actions">
+                                <label class="hb-field">Assessment period from<input type="date" bind:value={mtFields.period_from} disabled={hbBusy} /><span class="hb-iso" aria-hidden="true">{isoDay(mtFields.period_from) || 'YYYY-MM-DD'}</span></label>
+                                <label class="hb-field">to<input type="date" bind:value={mtFields.period_to} disabled={hbBusy} /><span class="hb-iso" aria-hidden="true">{isoDay(mtFields.period_to) || 'YYYY-MM-DD'}</span></label>
+                            </div>
+                            <label class="hb-field">Review frequency<input type="text" maxlength="200" placeholder="e.g. every year and after a major change" bind:value={mtFields.review_frequency} disabled={hbBusy} /></label>
+                            <p><strong>Treatment options</strong> <span class="cs-note">HB p.19</span></p>
+                            <ul class="un-list">{#each md.treatment_choices as t (t.key)}<li><label><input type="checkbox" checked={(mtFields.treatment_options ?? []).includes(t.key)} disabled={hbBusy} onchange={() => toggleTreatment(t.key)} /> {t.label}</label></li>{/each}</ul>
+                            <label class="hb-field">Uncertainties and controls<textarea rows="2" maxlength="600" bind:value={mtFields.uncertainty_rule} disabled={hbBusy}></textarea></label>
+                            <label class="hb-field">Impact criteria (optional: measurable thresholds where possible, HB p.11)<textarea rows="2" maxlength="600" bind:value={mtFields.impact_criteria} disabled={hbBusy}></textarea></label>
+                            <label class="hb-field">Reuse of an existing methodology (optional)<textarea rows="2" maxlength="600" bind:value={mtFields.reuse} disabled={hbBusy}></textarea></label>
+                            <table class="ss-files">
+                                <thead><tr><th>Risk level</th><th>Appetite (written by you)</th><th>Who may accept it (written by you)</th></tr></thead>
+                                <tbody>{#each mtFields.levels as l, i (l.level)}<tr><td>{l.level}<span class="cs-note">{md.matrix.levels[i]?.description}</span></td>
+                                    <td><input type="text" maxlength="600" bind:value={mtFields.levels[i].appetite} disabled={hbBusy} aria-label="Appetite of {l.level}" /></td>
+                                    <td><input type="text" maxlength="600" bind:value={mtFields.levels[i].authority} disabled={hbBusy} aria-label="Acceptance authority of {l.level}" /></td></tr>{/each}</tbody>
+                            </table>
+                            <label class="hb-field">Note to the sponsor (optional)<input type="text" maxlength="1000" bind:value={mtNotes} disabled={hbBusy} /></label>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whySubmitMethodology())} title={whySubmitMethodology()} onclick={submitMethodology}>Submit the methodology to {md.sponsor?.person ?? 'the sponsor'}</button>
+                                {#if whySubmitMethodology()}<span class="hb-why">{whySubmitMethodology()}</span>{/if}
+                            </div>
+                        {/if}
+                    {/if}
+                </div>
             {/if}
             {#if ssDomainId && unFrameworkId}
                 <div class="ds-part" aria-label="Checks and discovered issues">

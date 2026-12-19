@@ -33,6 +33,9 @@ action "confirm_assets":    the person confirms the register (each match by name
 action "confirm_criticality_rule": the person confirms the criticality rule (handbook default, editable; step 11).
 action "classification_draft": C/I/A from the stored Understand reviews, criticality by the confirmed rule.
 action "confirm_classification": the lead confirms; owner validation recorded on behalf of the owner.
+S5 (handbook steps 12-15, see handbook_risk.py), after the RACI; no platform risk record is written:
+action "methodology_draft": code proposal of the methodology from the loaded matrix and existing registers (step 12).
+action "submit_methodology": the methodology request: native ValidationFlow to the RACI's sponsor (Q1).
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ from rest_framework.views import APIView
 from . import handbook_case as hc
 from . import handbook_current as hcur
 from . import handbook_plan as hp
+from . import handbook_risk as hr
 from . import handbook_scope as hs
 from . import org_understanding as ou
 from .llm_errors import AiProviderError
@@ -54,12 +58,13 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_criteria", "submit_scope", "raci_draft", "confirm_raci", "plan_draft", "confirm_plan",
            "governance_draft", "confirm_governance", "documents_draft", "map_clauses", "confirm_documents",
            "assets_draft", "propose_assets", "confirm_assets", "confirm_criticality_rule", "classification_draft",
-           "confirm_classification"]
+           "confirm_classification", "methodology_draft", "submit_methodology"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
                 "documents_draft", "map_clauses", "confirm_documents", "assets_draft", "propose_assets", "confirm_assets",
-                "confirm_criticality_rule", "classification_draft", "confirm_classification"]
+                "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
+                "submit_methodology"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets")
 
@@ -206,6 +211,11 @@ class HandbookCaseView(APIView):
                 done = hcur.classification_draft(user, case_id)
             elif action == "confirm_classification":
                 done = hcur.confirm_classification(user, case_id, rows=data.get("rows"))
+            elif action == "methodology_draft":
+                done = hr.methodology_draft(user, case_id)
+            elif action == "submit_methodology":
+                done = hr.submit_methodology(user, case_id, fields=data.get("fields") if isinstance(
+                    data.get("fields"), dict) else {}, notes=values["notes"])
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

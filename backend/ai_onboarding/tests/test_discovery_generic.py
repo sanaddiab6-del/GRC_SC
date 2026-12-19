@@ -18,10 +18,13 @@ MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py",
            # S3: steps 6-7
            "handbook_plan.py",
            # S4: steps 8-11 (reads the supplied files)
-           "handbook_current.py")
+           "handbook_current.py",
+           # S5: steps 12-15 (reads the supplied files from C3 on)
+           "handbook_risk.py")
 # Modules that read file contents: no fixture column name may appear as a literal. The S1 modules read no
 # file; their literals are platform field names (status, title, notes ...), checked for company names only.
-FILE_READING = ("discovery_checks.py", "discovery.py", "discovery_views.py", "handbook_current.py")
+FILE_READING = ("discovery_checks.py", "discovery.py", "discovery_views.py", "handbook_current.py",
+                "handbook_risk.py")
 READERS = {".csv": ss.read_csv, ".xlsx": ss.read_xlsx, ".docx": ss.read_docx}
 
 

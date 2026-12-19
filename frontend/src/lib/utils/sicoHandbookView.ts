@@ -9,6 +9,11 @@ export function isoDay(value: unknown): string {
     return at.getUTCFullYear() === y && at.getUTCMonth() === m - 1 && at.getUTCDate() === d ? value : '';
 }
 
+// The native approval flows of a case (mandate step 2, scope step 5, risk methodology step 12).
+export function flowLabel(kind: unknown): string {
+    return kind === 'scope' ? 'Scope' : kind === 'methodology' ? 'Risk methodology' : 'Mandate';
+}
+
 // Step 11: confirmation stays allowed with unrated assets, but the page says how many have no criticality yet.
 // Not a handbook rule (open item (d), decided 2026-12-19): a warning only.
 export function criticalityPending(rows: { criticality?: string | null }[] | undefined): string {

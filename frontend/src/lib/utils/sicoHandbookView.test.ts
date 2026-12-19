@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { criticalityPending, isoDay } from './sicoHandbookView';
+import { criticalityPending, flowLabel, isoDay } from './sicoHandbookView';
 
 describe('isoDay', () => {
     it('keeps a valid ISO date', () => {
@@ -22,5 +22,12 @@ describe('criticalityPending', () => {
         expect(criticalityPending([{ criticality: 'Medium' }])).toBe('');
         expect(criticalityPending([])).toBe('');
         expect(criticalityPending(undefined)).toBe('');
+    });
+});
+
+describe('flowLabel', () => {
+    it('names the three approval flows of a case', () => {
+        expect([flowLabel('mandate'), flowLabel('scope'), flowLabel('methodology'), flowLabel(undefined)])
+            .toEqual(['Mandate', 'Scope', 'Risk methodology', 'Mandate']);
     });
 });

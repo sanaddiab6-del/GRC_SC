@@ -11,5 +11,7 @@ export const HANDBOOK_ACTIONS: readonly string[] = [
     // S4: steps 8-11
     'governance_draft', 'confirm_governance', 'documents_draft', 'map_clauses', 'confirm_documents',
     'assets_draft', 'propose_assets', 'confirm_assets', 'confirm_criticality_rule', 'classification_draft',
-    'confirm_classification'
+    'confirm_classification',
+    // S5: steps 12-15
+    'methodology_draft', 'submit_methodology'
 ];

@@ -632,7 +632,8 @@ _TRANSITIONS = {  # (current status, decision) -> new status; the approver decid
 
 # The native approval flows of a case: the mandate (step 2) and the scope (step 5, S2). Same ValidationFlow,
 # same rules: the named approver decides, never the requester; every change is a FlowEvent.
-FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope"}
+# S5: the risk methodology (step 12) is approved by the RACI sponsor through the same native flow (Q1, 2026-12-19).
+FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope", "methodology": "hb12_methodology"}
 
 
 def _case_of_flow(flow) -> tuple[Engagement | None, str | None]:
@@ -810,6 +811,7 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
 
     from . import handbook_current as hcur
     from . import handbook_plan as hp
+    from . import handbook_risk as hr
     from . import handbook_scope as hs
 
     hb = _hb(case)
@@ -823,11 +825,11 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
             "mandate_in_force": state["in_force"], "mandate_reason": state["reason"],
             "previous_mandates": len(hb.get("previous_mandates", [])),
             **hs.steps_view(user, case, mandate_in_force=state["in_force"], full=full), **hp.plan_view(hb),
-            **hcur.current_view(user, case, hb, read_records=state["in_force"])}
+            **hcur.current_view(user, case, hb, read_records=state["in_force"]), **hr.risk_view(user, case, hb)}
 
 
 def approvals_for(user) -> list[dict]:
-    """Requests waiting for (or decided by) this user as approver (mandates and scopes): the objective and
+    """Requests waiting for (or decided by) this user as approver (mandates, scopes and methodologies): the objective and
     the request text only."""
     from core.models import ValidationFlow
 
