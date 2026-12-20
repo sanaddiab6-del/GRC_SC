@@ -843,6 +843,46 @@ class HandbookScenarioTests(HandbookRiskBase):
         [call] = [c for c in sel.provider.calls if c["user_payload"]["asset"]["name"] == cr]
         self.assertIn(added["key"], [x["key"] for x in call["user_payload"]["threats"]])  # step 15 uses it
 
+    def test_the_lead_adds_a_scenario_by_hand_without_ai(self):
+        from django.utils import timezone
+
+        from ai_onboarding import handbook_current as hcur
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr, ad = "Customer records (DUMMY)", "Active Directory (DUMMY)"
+        ai = {"threat": t[(cr, "ICT-003")], "weakness": w["supplier"], "summary": "Customer data exposure via the call center",
+              "consequence": "exposure of customer data", "existing": "new", "why": "Remote access."}
+        [d1] = run_all(self, "scenarios_draft", case,
+                       sel=scripted(lambda p: {"scenarios": [ai]} if p["asset"]["name"] == cr else {"scenarios": []}))["items"]
+        hb = case.plan["handbook"]
+        cr_id = next(x["asset_id"] for x in hb["threats"]["threats"] if x["asset"] == cr)
+        v04 = next(x["id"] for x in hb["weaknesses"]["items"] if x["kind"] == "scan_new")
+        ref = next(iter(hcur.requirement_index(case).values()))["ref_id"]
+        before, records, calls = grc_state(), risk_records(), []
+        for bad in ([{"asset_id": cr_id, "threat": t[(ad, "ICT-005")], "weakness": w["supplier"]}],  # another asset's
+                    [{"asset_id": cr_id, "threat": t[(cr, "ICT-001")], "weakness": w["leavers"]}],  # threat / weakness
+                    [{"asset_id": cr_id, "threat": t[(cr, "ICT-001")], "weakness": v04}],  # no confirmed asset
+                    [{"asset_id": cr_id, "threat": t[(cr, "ICT-003")], "weakness": w["supplier"]}],  # = D1
+                    [{"asset_id": cr_id, "threat": t[(cr, "ICT-001")], "weakness": w["supplier"]}] * 2,  # twice
+                    {"asset_id": cr_id}):
+            res = self.call(action="confirm_scenarios", case_id=str(case.pk), data={"add": bad})
+            self.assertEqual((res.status_code, res.data["code"]), (400, "scenario_add"), bad)
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):
+            saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={"add": [
+                {"asset_id": cr_id, "threat": t[(cr, "ICT-001")], "weakness": w["supplier"], "requirements": [ref]}]})["result"]
+        self.assertEqual([(s["id"], s.get("origin")) for s in saved["scenarios"]], [("RS-001", None), ("RS-002", "lead")])
+        lead = saved["scenarios"][1]
+        today = timezone.localdate().isoformat()
+        self.assertEqual((lead["added"], lead["state"], lead["consequence"], saved["added_by_lead"]),
+                         (f"added by the assessment lead on {today}", "identified, added by the assessment lead",
+                          "Harm to the asset", 1))  # the threat's outcome when no consequence is given
+        self.assertEqual(lead["statement"], "Ransomware encrypts the customer records could affect Customer records "
+                         "(DUMMY) because of The call center supplier with access to customer records has no security "
+                         "clauses and no NDA, resulting in Harm to the asset.")
+        self.assertEqual(([r["ref_id"] for r in lead["requirements"]], lead["requirements_state"]), ([ref], "linked"))
+        self.assertEqual([r["key"] for r in saved["requests"]], ["R15-1"])  # one request per asset
+        self.assertEqual((grc_state(), risk_records()), (before, records))
+
     def test_the_lead_links_requirements_of_the_case_framework_with_the_picker(self):
         from django.utils import timezone
 

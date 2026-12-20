@@ -1390,6 +1390,7 @@ REQUIREMENTS_NOTE = ("HB p.16 asks for the related requirements. Not in the hand
                      "requirement picker (the case framework's requirements only); the AI does not pick them. "
                      "Preliminary; with no link: \"to be linked\".")
 PICKER_BASIS = "chosen by the assessment lead with the requirement picker (not in the handbook)"
+LEAD_CONSEQUENCE = "a business consequence the asset owner confirms (six questions, HB p.16)"
 FORMULA = ("[Threat/event] could affect [asset/business service] because of [weakness or exposure], resulting in "
            "[business consequence] (HB p.15)")
 SIX_QUESTIONS = ("What could happen to this asset? (threat)", "Has it happened before? (relevance and likelihood)",
@@ -1684,10 +1685,37 @@ def _with_lead_requirements(row: dict, chosen, index: dict, today: str) -> dict:
             "requirements_state": TO_BE_LINKED if not reqs else "linked" if by_lead else "preliminary"}
 
 
-def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None) -> dict:
+def lead_scenario(threat: dict, weak: dict, asset: dict, consequence: str, today: str) -> dict:
+    """A scenario the assessment lead adds by hand (no AI): a confirmed asset, one of its confirmed threats and one
+    of its confirmed weaknesses; code writes the HB p.15 sentence."""
+    consequence = _words(consequence)[:200] or _words(threat.get("outcome")) or LEAD_CONSEQUENCE
+    return {"asset_id": asset["id"], "asset": asset["name"], "existing": NEW_SCENARIO, "existing_name": None,
+            "summary": f"{threat['name']} could affect {asset['name']} ({weak['id']})"[:120],
+            "consequence": consequence, "why": "added by the assessment lead",
+            "statement": _statement(threat, asset["name"], weak, consequence),
+            "threat": {k: threat.get(k) for k in ("key", "name", "agent", "event", "outcome", "candidate")},
+            "weakness": {k: weak.get(k) for k in ("id", "description", "hb_state", "asset_link")},
+            "requirements": [], "requirements_state": TO_BE_LINKED,
+            "sources": ["step 13 threat " + threat["key"], "step 14 weakness " + weak["id"], "the assessment lead"],
+            "assumptions": ([f"threat {threat['key']} is a candidate, not a catalogue threat"]
+                            if threat.get("candidate") else [])
+            + ([f"weakness {weak['id']} is {weak['hb_state']}, not verified"]
+               if weak.get("hb_state") in ("suspected", "reported") else []),
+            "origin": "lead", "added": f"added by the assessment lead on {today}"}
+
+
+def _triple(row: dict) -> tuple:
+    return (row["existing"], row["asset_id"], row["threat"]["key"], row["weakness"]["id"])
+
+
+def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, add=None) -> dict:
     """The person confirms the initial risk register: drops proposed scenarios, accepts links to existing ones
-    (Q8) and may link requirements to a scenario (requirements: {scenario key: [ref ids]}). The six questions
-    (HB p.16) go to each asset's owner as one request; nothing is rated or written to the platform."""
+    (Q8), may link requirements to a scenario (requirements: {scenario key: [ref ids]}) and may add a scenario by
+    hand (add: [{"asset_id", "threat": T key, "weakness": W id, "consequence", "requirements"}]; no AI call). The
+    six questions (HB p.16) go to each asset's owner as one request; nothing is rated or written to the
+    platform."""
+    if add is not None and not isinstance(add, list):
+        raise hc.CaseError("The scenarios to add must be a list.", code="scenario_add")
     drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
     accept = {str(k) for k in accept_links or []} if isinstance(accept_links, list) else set()
     picks = {str(k): v for k, v in requirements.items()} if isinstance(requirements, dict) else {}
@@ -1711,6 +1739,35 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None) -
                 out.append({**_with_lead_requirements(it, picks.get(it["key"]), index, today),
                             "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
                             "state": "identified, confirmed by the assessment lead"})
+        if add:
+            register = {a["id"]: a for a in _require_assets(hb)[0]}
+            threats = {t["key"]: t for t in (hb.get("threats") or {}).get("threats", [])}
+            weaknesses = {w["id"]: w for w in (hb.get("weaknesses") or {}).get("items", [])}
+            rows = {r["asset_id"]: r for r in hb["classification"]["rows"]}
+            teams_of = {a["id"]: set(a["owner_teams"]) for a in hcur.platform_assets(user, case)}
+            stakeholders = {s["key"]: s for s in (hb.get("raci") or {}).get("stakeholders", [])}
+            taken = {_triple(x) for x in draft["items"]}
+            for n, x in enumerate(add, 1):
+                x = x if isinstance(x, dict) else {}
+                asset = register.get(str(x.get("asset_id") or ""))
+                threat, weak = threats.get(str(x.get("threat") or "")), weaknesses.get(str(x.get("weakness") or ""))
+                if asset is None or threat is None or weak is None or threat["asset_id"] != asset["id"] \
+                        or weak.get("asset_id") != asset["id"]:
+                    raise hc.CaseError("A scenario is added from a confirmed asset, one of its confirmed threats "
+                                       "(step 13) and one of its confirmed weaknesses (step 14).", code="scenario_add")
+                row = lead_scenario(threat, weak, asset, x.get("consequence"), today)
+                if _triple(row) in taken:
+                    raise hc.CaseError(f"{row['summary']}: this asset, threat and weakness are already a scenario.",
+                                       code="scenario_add")
+                taken.add(_triple(row))
+                owner, note = hp.drl_owner(hb, [{"kind": "asset", "id": asset["id"], "name": asset["name"]}],
+                                           teams_of)
+                crit, pending = _criticality(rows.get(asset["id"]))
+                row.update(owner=owner, owner_name=(stakeholders.get(owner) or {}).get("person") or owner,
+                           owner_note=note, criticality=crit, criticality_pending=pending, key=f"M{n}")
+                out.append({**_with_lead_requirements(row, x.get("requirements"), index, today),
+                            "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
+                            "state": "identified, added by the assessment lead"})
         links = [{**_with_lead_requirements(l, picks.get(l["key"]), index, today),
                   "state": "link accepted by the assessment lead (kept in the case; the platform record is "
                            "not changed)"} for l in draft["links"] if l["key"] in accept]
@@ -1735,8 +1792,10 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None) -
                 "formula": draft["formula"], "note": draft["note"], "result_keys": draft["result_keys"],
                 "requirements_note": draft.get("requirements_note"),
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
+        body["added_by_lead"] = sum(1 for s in out if s.get("origin") == "lead")
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,
-                             {"scenarios": len(out), "links": len(links), "requests": len(requests), "findings": 0})
+                             {"scenarios": len(out), "links": len(links), "requests": len(requests),
+                              "added_by_lead": body["added_by_lead"], "findings": 0})
 
 
 # ------------------------------------------------------------------------------- view

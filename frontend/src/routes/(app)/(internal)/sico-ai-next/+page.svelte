@@ -186,6 +186,12 @@
     let scAccept = $state<string[]>([]);
     let scReqs = $state<Record<string, string[]>>({});
     let scReqText = $state<Record<string, string>>({});
+    let scAdd = $state<{ asset_id: string; threat: string; weakness: string; consequence: string; requirements: string[] }[]>([]);
+    let scAddAsset = $state('');
+    let scAddThreat = $state('');
+    let scAddWeakness = $state('');
+    let scAddConsequence = $state('');
+    let scAddReq = $state('');
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1827,12 +1833,12 @@
     function draftScenarios(restart = false) {
         void s2Run(async () => {
             await aiLoop('scenarios_draft', { restart }, (t) => { scProgress = t; });
-            scDrop = []; scAccept = []; scReqs = {}; scReqText = {};
+            scDrop = []; scAccept = []; scReqs = {}; scReqText = {}; scAdd = [];
             s2Notice = 'Risk scenarios drafted (AI, one asset at a time; code checks every link and writes the statement). Not rated; nothing was changed in the platform.';
         });
     }
     function confirmScenarios() {
-        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept, requirements: scReqs },
+        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept, requirements: scReqs, add: scAdd },
             'Initial risk register confirmed by you (step 15). The six questions went to the owners as requests; accepted links are kept in the case only. Nothing was written to the platform.');
     }
     // Requirement picker (not in the handbook): the case framework's requirements only.
@@ -1852,12 +1858,27 @@
     function unlinkRequirement(key: string, ref: string) {
         scReqs = { ...scReqs, [key]: (scReqs[key] ?? []).filter((x) => x !== ref) };
     }
+    // A scenario added by the assessment lead (no AI): confirmed asset, its confirmed threat and weakness.
+    function scenarioAssets(): { id: string; name: string }[] {
+        const threats: Record<string, any>[] = hbCase?.threats?.threats ?? [];
+        const weak: Record<string, any>[] = hbCase?.weaknesses?.items ?? [];
+        const out = new Map<string, string>();
+        for (const t of threats) if (weak.some((w) => w.asset_id === t.asset_id)) out.set(t.asset_id, t.asset);
+        return [...out].map(([id, name]) => ({ id, name }));
+    }
+    function addLeadScenario() {
+        if (!scAddAsset || !scAddThreat || !scAddWeakness) return;
+        if (scAdd.some((x) => x.asset_id === scAddAsset && x.threat === scAddThreat && x.weakness === scAddWeakness)) return;
+        const req = requirementChoice(scAddReq);
+        scAdd = [...scAdd, { asset_id: scAddAsset, threat: scAddThreat, weakness: scAddWeakness, consequence: scAddConsequence.trim(), requirements: req ? [req.ref_id] : [] }];
+        scAddThreat = ''; scAddWeakness = ''; scAddConsequence = ''; scAddReq = '';
+    }
     function whyConfirmScenarios(): string {
         if (hbBusy) return 'Working…';
         if (!hbCase?.scenarios_draft) return 'Draft the risk scenarios first.';
         const d = hbCase.scenarios_draft;
         if (d.progress && d.progress.done < d.progress.total) return `${d.progress.total - d.progress.done} assets are not processed yet: continue the drafting.`;
-        if (d.items.every((it: Record<string, any>) => scDrop.includes(it.key)) && !scAccept.length) return 'Keep at least one scenario or accept one link.';
+        if (d.items.every((it: Record<string, any>) => scDrop.includes(it.key)) && !scAccept.length && !scAdd.length) return 'Keep at least one scenario or accept one link.';
         return '';
     }
     function evidenceText(e: Record<string, any>): string {
@@ -3658,6 +3679,20 @@
                                     <ul class="un-list">{#each sd.removed as r, k (k)}<li>{r.asset ?? '—'}: "{r.summary}" ({String(r.reason).replace(/_/g, ' ')})</li>{/each}</ul>
                                 </details>
                             {/if}
+                            <details class="cs-skipped"><summary>Add a scenario (assessment lead, no AI){scAdd.length ? ` · ${scAdd.length} to add` : ''}</summary>
+                                <p class="cs-note">Pick a confirmed asset, one of its confirmed threats (step 13) and one of its confirmed weaknesses (step 14). No AI call: code writes the HB p.15 sentence and refuses a duplicate; stored as “added by the assessment lead on &lt;date&gt;” when you confirm. Not rated here (step 17).</p>
+                                <div class="hb-actions">
+                                    <select value={scAddAsset} disabled={hbBusy} aria-label="Asset of the added scenario" onchange={(e) => { scAddAsset = (e.currentTarget as HTMLSelectElement).value; scAddThreat = ''; scAddWeakness = ''; }}><option value="">asset…</option>{#each scenarioAssets() as a (a.id)}<option value={a.id}>{a.name}</option>{/each}</select>
+                                    <select value={scAddThreat} disabled={hbBusy || !scAddAsset} aria-label="Threat of the added scenario" onchange={(e) => { scAddThreat = (e.currentTarget as HTMLSelectElement).value; }}><option value="">confirmed threat…</option>{#each (hbCase.threats?.threats ?? []).filter((t: Record<string, any>) => t.asset_id === scAddAsset) as t (t.key)}<option value={t.key}>{t.key} {t.name}</option>{/each}</select>
+                                    <select value={scAddWeakness} disabled={hbBusy || !scAddAsset} aria-label="Weakness of the added scenario" onchange={(e) => { scAddWeakness = (e.currentTarget as HTMLSelectElement).value; }}><option value="">confirmed weakness…</option>{#each (hbCase.weaknesses?.items ?? []).filter((w: Record<string, any>) => w.asset_id === scAddAsset) as w (w.id)}<option value={w.id}>{w.id} {w.description}</option>{/each}</select>
+                                </div>
+                                <div class="hb-actions">
+                                    <input type="text" maxlength="200" placeholder="Business consequence (optional; else the threat's outcome or the owner confirms it)" value={scAddConsequence} disabled={hbBusy} aria-label="Consequence of the added scenario" oninput={(e) => { scAddConsequence = (e.currentTarget as HTMLInputElement).value; }} />
+                                    <input type="search" list="hb-requirement-choices" placeholder="Related requirement (optional)" value={scAddReq} disabled={hbBusy} aria-label="Requirement for the added scenario" oninput={(e) => { scAddReq = (e.currentTarget as HTMLInputElement).value; }} />
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !scAddAsset || !scAddThreat || !scAddWeakness || (Boolean(scAddReq.trim()) && !requirementChoice(scAddReq))} onclick={addLeadScenario}>Add the scenario to the list</button>
+                                </div>
+                                {#if scAdd.length}<ul class="un-list">{#each scAdd as x, k (k)}<li>{scenarioAssets().find((a) => a.id === x.asset_id)?.name}: {x.threat} + {x.weakness}{x.requirements.length ? ` → ${x.requirements.join(', ')}` : ' · to be linked'}{x.consequence ? ` · ${x.consequence}` : ''} <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { scAdd = scAdd.filter((_, j) => j !== k); }}>remove</button></li>{/each}</ul>{/if}
+                            </details>
                             <details class="cs-skipped"><summary>Six questions for any asset (HB p.16): sent to each owner as one request on confirmation</summary>
                                 <ol>{#each sd.six_questions as q (q)}<li>{q}</li>{/each}</ol>
                             </details>
@@ -3671,7 +3706,7 @@
                             <details class="cs-skipped"><summary>Confirmed risk register ({hbCase.scenarios.scenarios.length}): related requirements</summary>
                                 <table class="ss-files">
                                     <thead><tr><th>Scenario</th><th>Asset</th><th>Related requirements</th></tr></thead>
-                                    <tbody>{#each hbCase.scenarios.scenarios as x (x.id)}<tr><td>{x.id} {x.summary}</td><td>{x.asset}</td><td>{#each x.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">to be linked</span>{/each}</td></tr>{/each}</tbody>
+                                    <tbody>{#each hbCase.scenarios.scenarios as x (x.id)}<tr><td>{x.id} {x.summary}{#if x.added}<span class="cs-note">{x.added}</span>{/if}</td><td>{x.asset}</td><td>{#each x.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">to be linked</span>{/each}</td></tr>{/each}</tbody>
                                 </table>
                             </details>
                             {#if hbCase.scenarios.requests.length}
