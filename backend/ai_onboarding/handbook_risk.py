@@ -1573,6 +1573,56 @@ def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], w
     return kept, removed
 
 
+def _ident(row: dict) -> tuple:
+    """A scenario's identity across drafts and versions: existing key, asset, threat name, weakness description
+    (keys T-/W-/D- may be renumbered by a new version)."""
+    return (row["existing"], row["asset_id"], hcur._norm(row["threat"]["name"]),
+            hcur._norm(row["weakness"]["description"]))
+
+
+def carry_lead_work(hb, items: list[dict], links: list[dict], register: dict, today: str, finish) -> dict:
+    """Human work of the last confirmed register carried into a new draft when the same asset/threat/weakness
+    still exists: requirements linked by the lead, scenarios added by the lead, drops (with their reason).
+    finish(row) adds owner and criticality to a rebuilt lead scenario. Returns what was carried."""
+    prev = hb.get("scenarios") or {}
+    by = {_ident(r): r for r in [*items, *links]}
+    threats, weaknesses = (hb.get("threats") or {}).get("threats", []), (hb.get("weaknesses") or {}).get("items", [])
+    out = {"lead_links": 0, "lead_scenarios": 0, "drops": 0, "not_carried": []}
+    for p in [*prev.get("scenarios", []), *prev.get("dropped", []), *prev.get("links", [])]:
+        lead_reqs = [r for r in p.get("requirements") or [] if r.get("basis") == PICKER_BASIS]
+        lead, dropped = p.get("origin") == "lead", p.get("dropped")
+        if not (lead_reqs or lead or dropped):
+            continue
+        target = by.get(_ident(p))
+        if target is None and lead:
+            t = next((x for x in threats if x["asset_id"] == p["asset_id"]
+                      and hcur._norm(x["name"]) == hcur._norm(p["threat"]["name"])), None)
+            w = next((x for x in weaknesses if x.get("asset_id") == p["asset_id"]
+                      and hcur._norm(x["description"]) == hcur._norm(p["weakness"]["description"])), None)
+            if t and w and p["asset_id"] in register:
+                target = finish({**lead_scenario(t, w, register[p["asset_id"]], p.get("consequence"), today),
+                                 "added": p.get("added"), "key": f"D{len(items) + 1}"})
+                items.append(target)
+                by[_ident(target)] = target
+        if target is None:
+            out["not_carried"].append({"asset": p["asset"], "summary": p["summary"],
+                                       "reason": "the asset, threat or weakness is no longer confirmed"})
+            continue
+        if lead:
+            target.update(origin="lead", added=p.get("added"))
+            out["lead_scenarios"] += 1
+        have = {r["ref_id"] for r in target.get("requirements") or []}
+        new = [r for r in lead_reqs if r["ref_id"] not in have]
+        if new:
+            target["requirements"] = [*(target.get("requirements") or []), *new]
+            target["requirements_state"] = "linked"
+            out["lead_links"] += len(new)
+        if dropped:
+            target["dropped"] = dropped
+            out["drops"] += 1
+    return out
+
+
 def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
     """One asset per model call and one call per request (R5): the asset's confirmed threats, the weaknesses whose
     asset is confirmed as this asset, the existing scenarios that cover it. A weakness with no confirmed asset is
@@ -1652,8 +1702,16 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
                 items.append({**row, "key": f"D{len(items) + 1}"})
             else:
                 links.append({**row, "key": f"L{len(links) + 1}"})
+    def finish(row):
+        owner, note = hp.drl_owner(hb, [{"kind": "asset", "id": row["asset_id"], "name": row["asset"]}], teams_of)
+        crit, pending = _criticality(rows.get(row["asset_id"]))
+        return {**row, "owner": owner, "owner_name": (stakeholders.get(owner) or {}).get("person") or owner,
+                "owner_note": note, "criticality": crit, "criticality_pending": pending}
+
+    carried = carry_lead_work(hb, items, links, {a["id"]: a for a in assets_list}, timezone.localdate().isoformat(),
+                              finish)
     draft = {"items": items, "links": links, "prior": prior, "removed": removed, "progress": run["progress"],
-             "needs_review": run["needs_review"], "waiting_for_asset": waiting,
+             "needs_review": run["needs_review"], "waiting_for_asset": waiting, "carried": carried,
              "reused": run["reused"], "formula": FORMULA, "requirements_note": REQUIREMENTS_NOTE, "six_questions": list(SIX_QUESTIONS), "drafted_at": _now(),
              "result_keys": [g["key"] for g in groups],
              "note": "Scenarios are possibilities of harm, not incidents (HB p.15). Not rated here: ratings come in "
@@ -1708,7 +1766,17 @@ def _triple(row: dict) -> tuple:
     return (row["existing"], row["asset_id"], row["threat"]["key"], row["weakness"]["id"])
 
 
-def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, add=None) -> dict:
+def _unlinked(row: dict, refs) -> dict:
+    """The scenario without the requirements the lead linked earlier and now removes (lead links only)."""
+    gone = {str(r) for r in refs or []} if isinstance(refs, list) else set()
+    if not gone:
+        return row
+    reqs = [r for r in row.get("requirements") or [] if not (r.get("basis") == PICKER_BASIS and r["ref_id"] in gone)]
+    return {**row, "requirements": reqs}
+
+
+def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, add=None, restore=None,
+                      unlink=None) -> dict:
     """The person confirms the initial risk register: drops proposed scenarios with a reason (drop: {scenario key:
     reason of at least 10 characters}; a dropped scenario stays visible as dropped, never deleted), accepts links
     to existing ones
@@ -1723,6 +1791,8 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
     drop = {str(k): _words(v)[:300] for k, v in (drop or {}).items()}
     accept = {str(k) for k in accept_links or []} if isinstance(accept_links, list) else set()
     picks = {str(k): v for k, v in requirements.items()} if isinstance(requirements, dict) else {}
+    restore = {str(k) for k in restore or []} if isinstance(restore, list) else set()
+    unlink = {str(k): v for k, v in unlink.items()} if isinstance(unlink, dict) else {}
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         require_s5(case, hb)
@@ -1746,14 +1816,18 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
         index, today = hcur.requirement_index(case), timezone.localdate().isoformat()
         out, dropped = [], []
         for it in draft["items"]:
-            row = _with_lead_requirements(it, picks.get(it["key"]), index, today)
+            row = _with_lead_requirements(_unlinked(it, unlink.get(it["key"])), picks.get(it["key"]), index, today)
             if it["key"] in drop:
                 state = f"dropped by the assessment lead on {today}: {drop[it['key']]}"
                 dropped.append({**row, "state": state, "dropped": {"on": today, "reason": drop[it["key"]],
                                                                     "state": state}})
+            elif it.get("dropped") and it["key"] not in restore:  # carried from the last version
+                dropped.append({**row, "state": it["dropped"]["state"]})
             else:
+                row.pop("dropped", None)
                 out.append({**row, "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
-                            "state": "identified, confirmed by the assessment lead"})
+                            "state": "identified, added by the assessment lead" if row.get("origin") == "lead"
+                            else "identified, confirmed by the assessment lead"})
         if add:
             register = {a["id"]: a for a in _require_assets(hb)[0]}
             threats = {t["key"]: t for t in (hb.get("threats") or {}).get("threats", [])}
@@ -1783,7 +1857,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
                 out.append({**_with_lead_requirements(row, x.get("requirements"), index, today),
                             "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
                             "state": "identified, added by the assessment lead"})
-        links = [{**_with_lead_requirements(l, picks.get(l["key"]), index, today),
+        links = [{**_with_lead_requirements(_unlinked(l, unlink.get(l["key"])), picks.get(l["key"]), index, today),
                   "state": "link accepted by the assessment lead (kept in the case; the platform record is "
                            "not changed)"} for l in draft["links"] if l["key"] in accept]
         teams_of = {a["id"]: set(a["owner_teams"]) for a in hcur.platform_assets(user, case)}
@@ -1809,6 +1883,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
                 "requirements_note": draft.get("requirements_note"),
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
         body["added_by_lead"] = sum(1 for s in out if s.get("origin") == "lead")
+        body["carried"] = draft.get("carried")
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,
                              {"scenarios": len(out), "dropped": len(dropped), "links": len(links),
                               "requests": len(requests), "added_by_lead": body["added_by_lead"], "findings": 0})

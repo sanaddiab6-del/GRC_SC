@@ -192,6 +192,8 @@
     let scAddWeakness = $state('');
     let scAddConsequence = $state('');
     let scAddReq = $state('');
+    let scRestore = $state<string[]>([]);
+    let scUnlink = $state<Record<string, string[]>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1833,12 +1835,12 @@
     function draftScenarios(restart = false) {
         void s2Run(async () => {
             await aiLoop('scenarios_draft', { restart }, (t) => { scProgress = t; });
-            scDrop = {}; scAccept = []; scReqs = {}; scReqText = {}; scAdd = [];
+            scDrop = {}; scAccept = []; scReqs = {}; scReqText = {}; scAdd = []; scRestore = []; scUnlink = {};
             s2Notice = 'Risk scenarios drafted (AI, one asset at a time; code checks every link and writes the statement). Not rated; nothing was changed in the platform.';
         });
     }
     function confirmScenarios() {
-        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept, requirements: scReqs, add: scAdd },
+        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept, requirements: scReqs, add: scAdd, restore: scRestore, unlink: scUnlink },
             'Initial risk register confirmed by you (step 15). The six questions went to the owners as requests; accepted links are kept in the case only. Nothing was written to the platform.');
     }
     // Requirement picker (not in the handbook): the case framework's requirements only.
@@ -1879,7 +1881,7 @@
         const d = hbCase.scenarios_draft;
         if (d.progress && d.progress.done < d.progress.total) return `${d.progress.total - d.progress.done} assets are not processed yet: continue the drafting.`;
         for (const [k, why] of Object.entries(scDrop)) if (why.trim().length < 10) return `${k}: give the reason for dropping it (at least 10 characters).`;
-        if (d.items.every((it: Record<string, any>) => it.key in scDrop) && !scAccept.length && !scAdd.length) return 'Keep at least one scenario or accept one link.';
+        if (d.items.every((it: Record<string, any>) => it.key in scDrop || (it.dropped && !scRestore.includes(it.key))) && !scAccept.length && !scAdd.length) return 'Keep at least one scenario or accept one link.';
         return '';
     }
     function evidenceText(e: Record<string, any>): string {
@@ -3635,6 +3637,7 @@
                             {@const sd = hbCase.scenarios_draft}
                             <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
                             {#if sd.requirements_note}<p class="cs-note">{sd.requirements_note}</p>{/if}
+                            {#if sd.carried && (sd.carried.lead_links || sd.carried.lead_scenarios || sd.carried.drops || sd.carried.not_carried.length)}<p class="cs-note" role="note">Kept from the last confirmed version: {sd.carried.lead_links} requirement links, {sd.carried.lead_scenarios} scenarios added by the assessment lead, {sd.carried.drops} drops{sd.carried.not_carried.length ? ` · not carried (asset, threat or weakness no longer confirmed): ${sd.carried.not_carried.map((x: Record<string, any>) => x.summary).join('; ')}` : ''}.</p>{/if}
                             <datalist id="hb-requirement-choices">{#each hbCase.requirement_choices ?? [] as r (r.ref_id)}<option value={r.ref_id}>{r.ref_id} — {r.name}</option>{/each}</datalist>
                             {#if (sd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {sd.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
                             {#if (sd.waiting_for_asset ?? []).length}<details class="cs-skipped"><summary>Waiting for asset confirmation ({sd.waiting_for_asset.length}): not sent to the AI; a scenario needs an asset (HB p.15)</summary>
@@ -3646,12 +3649,12 @@
                                 <tbody>
                                     {#each sd.items as it (it.key)}
                                         <tr>
-                                            <td>{#if it.key in scDrop}<span class="hb-warn">to drop</span><input type="text" maxlength="300" placeholder="Reason (at least 10 characters)" value={scDrop[it.key]} disabled={hbBusy} aria-label="Reason to drop {it.key}" oninput={(e) => { scDrop = { ...scDrop, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} /><button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Keep {it.key}" onclick={() => { const { [it.key]: _gone, ...rest } = scDrop; scDrop = rest; }}>keep</button>{:else}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Drop {it.key}" onclick={() => { scDrop = { ...scDrop, [it.key]: '' }; }}>Drop…</button>{/if}</td>
+                                            <td>{#if it.dropped && !scRestore.includes(it.key) && !(it.key in scDrop)}<span class="hb-warn">dropped</span><span class="cs-note">{it.dropped.state} (kept from the last version)</span><button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Restore {it.key}" onclick={() => { scRestore = [...scRestore, it.key]; }}>restore</button>{:else if it.key in scDrop}<span class="hb-warn">to drop</span><input type="text" maxlength="300" placeholder="Reason (at least 10 characters)" value={scDrop[it.key]} disabled={hbBusy} aria-label="Reason to drop {it.key}" oninput={(e) => { scDrop = { ...scDrop, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} /><button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Keep {it.key}" onclick={() => { const { [it.key]: _gone, ...rest } = scDrop; scDrop = rest; }}>keep</button>{:else}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Drop {it.key}" onclick={() => { scDrop = { ...scDrop, [it.key]: '' }; }}>Drop…</button>{/if}</td>
                                             <td>{it.asset}{#if it.criticality_pending}<span class="hb-warn">criticality pending</span>{/if}</td>
-                                            <td><strong>{it.summary}</strong><span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
+                                            <td><strong>{it.summary}</strong>{#if it.added}<span class="cs-note">{it.added}</span>{/if}<span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
                                             <td>{it.threat.key} {it.threat.name}{#if it.threat.candidate} <span class="cs-note">candidate</span>{/if}<span class="cs-note">{it.weakness.id} · {it.weakness.hb_state}</span></td>
                                             <td>{stakeholder(it.owner)}<span class="cs-note">{it.owner_note}</span></td>
-                                            <td>{#each it.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}{#if r.basis} · {r.basis}{/if}</span>{/each}
+                                            <td>{#each it.requirements ?? [] as r (r.ref_id)}{#if !(scUnlink[it.key] ?? []).includes(r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}{#if r.basis} · {r.basis}{/if}{#if r.state?.startsWith('linked by the assessment lead')} <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Unlink {r.ref_id} from {it.key}" onclick={() => { scUnlink = { ...scUnlink, [it.key]: [...(scUnlink[it.key] ?? []), r.ref_id] }; }}>unlink</button>{/if}</span>{/if}{/each}
                                                 {#each scReqs[it.key] ?? [] as ref (ref)}<span class="cs-note">{ref} {requirementChoice(ref)?.name ?? ''} · to be linked by you on confirmation <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Remove {ref} from {it.key}" onclick={() => unlinkRequirement(it.key, ref)}>remove</button></span>{/each}
                                                 {#if !(it.requirements ?? []).length && !(scReqs[it.key] ?? []).length}<span class="cs-note">to be linked</span>{/if}
                                                 <input type="search" list="hb-requirement-choices" placeholder="Search a requirement (ref or name)" value={scReqText[it.key] ?? ''} disabled={hbBusy} aria-label="Requirement for {it.key}" oninput={(e) => { scReqText = { ...scReqText, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); linkRequirement(it.key); } }} />

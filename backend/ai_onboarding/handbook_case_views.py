@@ -241,7 +241,8 @@ class HandbookCaseView(APIView):
             elif action == "confirm_scenarios":
                 done = hr.confirm_scenarios(user, case_id, drop=data.get("drop"),
                                             accept_links=data.get("accept_links"),
-                                            requirements=data.get("requirements"), add=data.get("add"))
+                                            requirements=data.get("requirements"), add=data.get("add"),
+                                            restore=data.get("restore"), unlink=data.get("unlink"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

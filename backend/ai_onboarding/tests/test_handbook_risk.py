@@ -912,6 +912,57 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertNotIn("id", gone)  # not in the register, but kept in the case
         self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.SCEN_STAGE).count(), 1)
 
+    def test_prepare_again_keeps_the_lead_links_scenarios_and_drops(self):
+        from django.utils import timezone
+
+        from ai_onboarding import handbook_current as hcur
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr, ad = "Customer records (DUMMY)", "Active Directory (DUMMY)"
+
+        def scen(ref, summary):
+            return {"threat": t[(cr, ref)], "weakness": w["supplier"], "summary": summary,
+                    "consequence": "exposure of customer data", "existing": "new", "why": "Remote access."}
+
+        answer = lambda p: ({"scenarios": [scen("ICT-003", "Customer data exposure via the call center"),  # noqa
+                                           scen("ICT-001", "Ransomware on the customer records")]}
+                            if p["asset"]["name"] == cr else {"scenarios": []})
+        d1, d2 = (x["key"] for x in run_all(self, "scenarios_draft", case, sel=scripted(answer))["items"])
+        refs = [r["ref_id"] for r in hcur.requirement_index(case).values()][:3]
+        ad_id = next(x["asset_id"] for x in case.plan["handbook"]["threats"]["threats"] if x["asset"] == ad)
+        reason = "threat does not match the supplier weakness"
+        v1 = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={
+            "requirements": {d1: [refs[0]]}, "drop": {d2: reason},
+            "add": [{"asset_id": ad_id, "threat": t[(ad, "ICT-005")], "weakness": w["leavers"],
+                     "requirements": [refs[1]]}]})["result"]
+        today = timezone.localdate().isoformat()
+        # Prepare again (start again): no AI call (stored results), and nothing the lead did is lost.
+        again = scripted(lambda p: {"scenarios": []})
+        draft = run_all(self, "scenarios_draft", case, sel=again, data={"restart": True})
+        self.assertEqual(again.provider.calls, [])
+        by = {(x["asset"], x["threat"]["key"]): x for x in draft["items"]}
+        kept = by[(cr, t[(cr, "ICT-003")])]
+        self.assertEqual([(r["ref_id"], r["state"]) for r in kept["requirements"]],
+                         [(refs[0], f"linked by the assessment lead on {today}")])
+        gone = by[(cr, t[(cr, "ICT-001")])]
+        self.assertEqual(gone["dropped"]["state"], f"dropped by the assessment lead on {today}: {reason}")
+        lead = by[(ad, t[(ad, "ICT-005")])]
+        self.assertEqual((lead["origin"], lead["added"], [r["ref_id"] for r in lead["requirements"]]),
+                         ("lead", f"added by the assessment lead on {today}", [refs[1]]))
+        self.assertEqual(draft["carried"], {"lead_links": 2, "lead_scenarios": 1, "drops": 1, "not_carried": []})
+        v2 = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
+        summary = lambda r: ([(s["summary"], [q["ref_id"] for q in s["requirements"]], s.get("origin"))  # noqa
+                              for s in r["scenarios"]], [(s["summary"], s["state"]) for s in r["dropped"]])
+        self.assertEqual((v2["version"], summary(v2)), (2, summary(v1)))
+        # The lead may still change it: restore the drop, unlink a lead link.
+        v3 = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={
+            "restore": [gone["key"]], "unlink": {kept["key"]: [refs[0]]}})["result"]
+        self.assertEqual(v3["dropped"], [])
+        row = next(s for s in v3["scenarios"] if s["key"] == kept["key"])
+        self.assertEqual((row["requirements"], row["requirements_state"]), ([], hr.TO_BE_LINKED))
+        self.assertEqual(next(s for s in v3["scenarios"] if s["key"] == gone["key"])["state"],
+                         "identified, confirmed by the assessment lead")
+
     def test_the_lead_links_requirements_of_the_case_framework_with_the_picker(self):
         from django.utils import timezone
 
