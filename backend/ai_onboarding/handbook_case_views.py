@@ -43,7 +43,8 @@ action "confirm_weaknesses": the person confirms the register (statuses, drops, 
                     none); proposals stay proposals.
 action "propose_weaknesses": AI weakness hypotheses from the files the person picks and the S4 observations.
 action "scenarios_draft":   AI links confirmed threats and weaknesses into risk scenarios (step 15), checked by code.
-action "confirm_scenarios": the person confirms the initial risk register and accepts links to existing scenarios.
+action "confirm_scenarios": the person confirms the initial risk register, accepts links to existing scenarios and
+                    may link requirements (picker; not in the handbook).
 """
 from __future__ import annotations
 
@@ -238,7 +239,8 @@ class HandbookCaseView(APIView):
                                              notes=data.get("notes"), assets=data.get("assets"))
             elif action == "confirm_scenarios":
                 done = hr.confirm_scenarios(user, case_id, drop=data.get("drop"),
-                                            accept_links=data.get("accept_links"))
+                                            accept_links=data.get("accept_links"),
+                                            requirements=data.get("requirements"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

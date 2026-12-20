@@ -814,6 +814,42 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertFalse(any(row["id"] in v for k, v in by_asset.items() if k != "Production wallet database (DUMMY)"))
         self.assertNotIn(row["id"], {x["id"] for x in draft["waiting_for_asset"]})
 
+    def test_the_lead_links_requirements_of_the_case_framework_with_the_picker(self):
+        from django.utils import timezone
+
+        from ai_onboarding import handbook_current as hcur
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr = "Customer records (DUMMY)"
+
+        def answer(p):
+            if p["asset"]["name"] != cr:
+                return {"scenarios": []}
+            return {"scenarios": [{"threat": t[(cr, "ICT-003")], "weakness": w["supplier"],
+                                   "summary": "Customer data exposure through the outsourced call center",
+                                   "consequence": "exposure of customer data", "existing": "new",
+                                   "why": "The call center has remote access."}]}
+
+        [item] = run_all(self, "scenarios_draft", case, sel=scripted(answer))["items"]
+        self.assertEqual((item["requirements"], item["requirements_state"]), ([], hr.TO_BE_LINKED))
+        refs = [r["ref_id"] for r in hcur.requirement_index(case).values()]
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertEqual([r["ref_id"] for r in view["requirement_choices"]], refs)  # the case framework only
+        for bad, code in (({item["key"]: ["Z.99"]}, "requirement_not_in_framework"),
+                          ({"D9": [refs[0]]}, "requirement_link"), ({item["key"]: refs[0]}, "requirement_link")):
+            res = self.call(action="confirm_scenarios", case_id=str(case.pk), data={"requirements": bad})
+            self.assertEqual((res.status_code, res.data["code"]), (400, code))
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk),
+                        data={"requirements": {item["key"]: [refs[1], f" {refs[1]} "]}})["result"]
+        [row] = saved["scenarios"]
+        [req] = row["requirements"]
+        self.assertEqual((req["ref_id"], req["state"], row["requirements_state"]),
+                         (refs[1], f"linked by the assessment lead on {timezone.localdate().isoformat()}", "linked"))
+        self.assertIn("not in the handbook", req["basis"])
+        self.assertIn("picker", saved["requirements_note"])
+        again = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
+        self.assertEqual((again["version"], again["scenarios"][0]["requirements_state"]), (2, hr.TO_BE_LINKED))
+
     def test_a_platform_record_links_a_requirement_only_through_its_applied_control(self):
         from core.models import (AppliedControl, ComplianceAssessment, Perimeter, RequirementAssessment,
                                  RequirementNode, Vulnerability)

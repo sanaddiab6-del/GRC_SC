@@ -181,6 +181,8 @@
     let wkProgress = $state('');
     let scProgress = $state('');
     let scAccept = $state<string[]>([]);
+    let scReqs = $state<Record<string, string[]>>({});
+    let scReqText = $state<Record<string, string>>({});
     // Notes the checks write; a text a person approves may not contain them (the backend refuses it too).
     const CHECK_CODES = ['inline_citation_not_accepted', 'unknown_source', 'no_citation', 'quote_not_in_source',
         'invented_number', 'invented_name', 'verdict_not_allowed', 'objective_used_as_evidence',
@@ -1817,13 +1819,30 @@
     function draftScenarios(restart = false) {
         void s2Run(async () => {
             await aiLoop('scenarios_draft', { restart }, (t) => { scProgress = t; });
-            scDrop = []; scAccept = [];
+            scDrop = []; scAccept = []; scReqs = {}; scReqText = {};
             s2Notice = 'Risk scenarios drafted (AI, one asset at a time; code checks every link and writes the statement). Not rated; nothing was changed in the platform.';
         });
     }
     function confirmScenarios() {
-        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept },
+        s2Action('confirm_scenarios', { drop: scDrop, accept_links: scAccept, requirements: scReqs },
             'Initial risk register confirmed by you (step 15). The six questions went to the owners as requests; accepted links are kept in the case only. Nothing was written to the platform.');
+    }
+    // Requirement picker (not in the handbook): the case framework's requirements only.
+    function requirementChoice(text: string): Record<string, any> | undefined {
+        const t = (text ?? '').trim().toLowerCase();
+        if (!t) return undefined;
+        const all: Record<string, any>[] = hbCase?.requirement_choices ?? [];
+        return all.find((r) => r.ref_id.toLowerCase() === t) ?? all.find((r) => `${r.ref_id} — ${r.name}`.toLowerCase() === t);
+    }
+    function linkRequirement(key: string) {
+        const r = requirementChoice(scReqText[key]);
+        if (!r) return;
+        const now = scReqs[key] ?? [];
+        if (!now.includes(r.ref_id)) scReqs = { ...scReqs, [key]: [...now, r.ref_id] };
+        scReqText = { ...scReqText, [key]: '' };
+    }
+    function unlinkRequirement(key: string, ref: string) {
+        scReqs = { ...scReqs, [key]: (scReqs[key] ?? []).filter((x) => x !== ref) };
     }
     function whyConfirmScenarios(): string {
         if (hbBusy) return 'Working…';
@@ -3577,13 +3596,14 @@
                             {@const sd = hbCase.scenarios_draft}
                             <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
                             {#if sd.requirements_note}<p class="cs-note">{sd.requirements_note}</p>{/if}
+                            <datalist id="hb-requirement-choices">{#each hbCase.requirement_choices ?? [] as r (r.ref_id)}<option value={r.ref_id}>{r.ref_id} — {r.name}</option>{/each}</datalist>
                             {#if (sd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {sd.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
                             {#if (sd.waiting_for_asset ?? []).length}<details class="cs-skipped"><summary>Waiting for asset confirmation ({sd.waiting_for_asset.length}): not sent to the AI; a scenario needs an asset (HB p.15)</summary>
                                 <p class="cs-note">Confirm the asset of each one in step 14 (new version of the register), then continue the scenarios.</p>
                                 <ul class="un-list">{#each sd.waiting_for_asset as x (x.id)}<li>{x.id} · {x.description}<span class="cs-note">{x.asset} · {x.state}</span></li>{/each}</ul>
                             </details>{/if}
                             <table class="ss-files">
-                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements <span class="cs-note">not in the handbook · code, existing links only</span></th></tr></thead>
+                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements <span class="cs-note">HB p.16 · the picker is not in the handbook: the case framework's requirements only</span></th></tr></thead>
                                 <tbody>
                                     {#each sd.items as it (it.key)}
                                         <tr>
@@ -3592,7 +3612,11 @@
                                             <td><strong>{it.summary}</strong><span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
                                             <td>{it.threat.key} {it.threat.name}{#if it.threat.candidate} <span class="cs-note">candidate</span>{/if}<span class="cs-note">{it.weakness.id} · {it.weakness.hb_state}</span></td>
                                             <td>{stakeholder(it.owner)}<span class="cs-note">{it.owner_note}</span></td>
-                                            <td>{#each it.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}{#if r.basis} · {r.basis}{/if}</span>{:else}<span class="cs-note">{it.requirements_state ?? 'to be linked'} (by a person)</span>{/each}</td>
+                                            <td>{#each it.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}{#if r.basis} · {r.basis}{/if}</span>{/each}
+                                                {#each scReqs[it.key] ?? [] as ref (ref)}<span class="cs-note">{ref} {requirementChoice(ref)?.name ?? ''} · to be linked by you on confirmation <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Remove {ref} from {it.key}" onclick={() => unlinkRequirement(it.key, ref)}>remove</button></span>{/each}
+                                                {#if !(it.requirements ?? []).length && !(scReqs[it.key] ?? []).length}<span class="cs-note">to be linked</span>{/if}
+                                                <input type="search" list="hb-requirement-choices" placeholder="Search a requirement (ref or name)" value={scReqText[it.key] ?? ''} disabled={hbBusy} aria-label="Requirement for {it.key}" oninput={(e) => { scReqText = { ...scReqText, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); linkRequirement(it.key); } }} />
+                                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !requirementChoice(scReqText[it.key])} aria-label="Link the requirement to {it.key}" onclick={() => linkRequirement(it.key)}>Link</button></td>
                                         </tr>
                                     {:else}
                                         <tr><td colspan="6" class="cs-note">No new scenario proposed.</td></tr>
@@ -3627,6 +3651,12 @@
                         {/if}
                         {#if hbCase.scenarios}
                             <p class="cs-note">Confirmed by {hbCase.scenarios.confirmed_by_email} on {personDate(hbCase.scenarios.confirmed_at)} · {hbCase.scenarios.scenarios.length} new scenarios · {hbCase.scenarios.links.length} accepted links to existing scenarios · not rated (step 17) · findings: 0 · nothing written to the platform.</p>
+                            <details class="cs-skipped"><summary>Confirmed risk register ({hbCase.scenarios.scenarios.length}): related requirements</summary>
+                                <table class="ss-files">
+                                    <thead><tr><th>Scenario</th><th>Asset</th><th>Related requirements</th></tr></thead>
+                                    <tbody>{#each hbCase.scenarios.scenarios as x (x.id)}<tr><td>{x.id} {x.summary}</td><td>{x.asset}</td><td>{#each x.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">to be linked</span>{/each}</td></tr>{/each}</tbody>
+                                </table>
+                            </details>
                             {#if hbCase.scenarios.requests.length}
                                 <table class="ss-files">
                                     <thead><tr><th>Key</th><th>Request (step 15)</th><th>Owner</th></tr></thead>

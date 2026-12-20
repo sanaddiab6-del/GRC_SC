@@ -1348,10 +1348,12 @@ SCEN_RULE = "hb15-scenarios-v3"
 NEW_SCENARIO = "new"
 WAITING_FOR_ASSET = "waiting for asset confirmation"
 TO_BE_LINKED = "to be linked"
-REQUIREMENTS_NOTE = ("Not in the handbook: related requirements are attached by code only from links that already "
-                     "exist (the step 9 clause mapping of the same clause; a platform record's applied control linked "
-                     "to a requirement); the AI does not pick them. Preliminary; with no link: \"to be linked\" by a "
-                     "person.")
+REQUIREMENTS_NOTE = ("HB p.16 asks for the related requirements. Not in the handbook: code attaches them only from "
+                     "links that already exist (the step 9 clause mapping of the same clause; a platform record's "
+                     "applied control linked to a requirement), and the assessment lead may link others with the "
+                     "requirement picker (the case framework's requirements only); the AI does not pick them. "
+                     "Preliminary; with no link: \"to be linked\".")
+PICKER_BASIS = "chosen by the assessment lead with the requirement picker (not in the handbook)"
 FORMULA = ("[Threat/event] could affect [asset/business service] because of [weakness or exposure], resulting in "
            "[business consequence] (HB p.15)")
 SIX_QUESTIONS = ("What could happen to this asset? (threat)", "Has it happened before? (relevance and likelihood)",
@@ -1628,12 +1630,31 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
     return draft
 
 
-def confirm_scenarios(user, case_id, *, drop, accept_links) -> dict:
-    """The person confirms the initial risk register: drops proposed scenarios and accepts links to existing ones
-    (Q8). The six questions (HB p.16) go to each asset's owner as one request; nothing is rated or written to the
-    platform."""
+def _with_lead_requirements(row: dict, chosen, index: dict, today: str) -> dict:
+    """The scenario with the requirements the lead linked (picker; the case framework's requirements only)."""
+    if chosen is not None and not isinstance(chosen, list):
+        raise hc.CaseError(f"{row['summary']}: the linked requirements must be a list.", code="requirement_link")
+    reqs = list(row.get("requirements") or [])
+    for ref in chosen or []:
+        req = index.get(re.sub(r"\s+", "", str(ref)).casefold())
+        if req is None:
+            raise hc.CaseError(f"{_words(ref)[:40]}: not a requirement of the case's framework.",
+                               code="requirement_not_in_framework")
+        if req["ref_id"] not in {r["ref_id"] for r in reqs}:
+            reqs.append({"ref_id": req["ref_id"], "name": req["name"], "urn": req["urn"],
+                         "state": f"linked by the assessment lead on {today}", "basis": PICKER_BASIS})
+    by_lead = any(r.get("basis") == PICKER_BASIS for r in reqs)
+    return {**row, "requirements": reqs,
+            "requirements_state": TO_BE_LINKED if not reqs else "linked" if by_lead else "preliminary"}
+
+
+def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None) -> dict:
+    """The person confirms the initial risk register: drops proposed scenarios, accepts links to existing ones
+    (Q8) and may link requirements to a scenario (requirements: {scenario key: [ref ids]}). The six questions
+    (HB p.16) go to each asset's owner as one request; nothing is rated or written to the platform."""
     drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
     accept = {str(k) for k in accept_links or []} if isinstance(accept_links, list) else set()
+    picks = {str(k): v for k, v in requirements.items()} if isinstance(requirements, dict) else {}
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         require_s5(case, hb)
@@ -1644,13 +1665,19 @@ def confirm_scenarios(user, case_id, *, drop, accept_links) -> dict:
         if draft["progress"]["done"] < draft["progress"]["total"]:
             raise hc.CaseError(f"{draft['progress']['total'] - draft['progress']['done']} assets are not processed "
                                "yet: continue the drafting first.", http_status=409, code="scenarios_pending")
+        unknown = sorted(set(picks) - {x["key"] for x in [*draft["items"], *draft["links"]]})
+        if unknown:
+            raise hc.CaseError(f"{', '.join(unknown)}: not a scenario of the draft.", code="requirement_link")
+        index, today = hcur.requirement_index(case), timezone.localdate().isoformat()
         out = []
         for it in draft["items"]:
             if it["key"] not in drop:
-                out.append({**it, "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
+                out.append({**_with_lead_requirements(it, picks.get(it["key"]), index, today),
+                            "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
                             "state": "identified, confirmed by the assessment lead"})
-        links = [{**l, "state": "link accepted by the assessment lead (kept in the case; the platform record is "
-                                "not changed)"} for l in draft["links"] if l["key"] in accept]
+        links = [{**_with_lead_requirements(l, picks.get(l["key"]), index, today),
+                  "state": "link accepted by the assessment lead (kept in the case; the platform record is "
+                           "not changed)"} for l in draft["links"] if l["key"] in accept]
         teams_of = {a["id"]: set(a["owner_teams"]) for a in hcur.platform_assets(user, case)}
         requests, by_asset = [], {}
         for s in out:
@@ -1694,6 +1721,9 @@ def risk_view(user, case, hb) -> dict:
             "weaknesses": hb.get("weaknesses"), "weaknesses_draft": hb.get("weaknesses_draft"),
             "previous_weaknesses": len(hb.get("previous_weaknesses", [])),
             "scenarios": hb.get("scenarios"), "scenarios_draft": hb.get("scenarios_draft"),
+            "requirement_choices": ([{"ref_id": r["ref_id"], "name": r["name"]}
+                                     for r in hcur.requirement_index(case).values()]
+                                    if hb.get("scenarios_draft") else []),
             "previous_scenarios": len(hb.get("previous_scenarios", []))}
 
 
