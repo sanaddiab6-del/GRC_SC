@@ -33,6 +33,7 @@ class AiProvider(Protocol):
         max_output_tokens: int,
         temperature: float,
         schema_name: str,
+        constrain_output: bool = False,
     ) -> dict[str, Any]:
         ...
 
@@ -88,7 +89,10 @@ class LocalAiProvider:
         max_output_tokens: int,
         temperature: float,
         schema_name: str,
+        constrain_output: bool = False,
     ) -> dict[str, Any]:
+        """constrain_output (opt-in, default off): send the full JSON schema in Ollama's `format` so lengths,
+        enums and item counts are enforced while the model writes. Off keeps every caller's current behaviour."""
         if not self.base_url_safe:
             raise AiProviderExecutionError(
                 "unsafe_local_ai_base_url",
@@ -123,7 +127,7 @@ class LocalAiProvider:
             "model": model,
             "prompt": prompt,
             "stream": False,
-            "format": _ollama_output_format(schema_name, json_schema),
+            "format": _ollama_output_format(schema_name, json_schema, constrain=constrain_output),
             "options": options,
         }
 
@@ -172,8 +176,11 @@ class LocalAiProvider:
         return parsed
 
 
-def _ollama_output_format(schema_name: str, json_schema: dict[str, Any]):
-    """Constrain only SICO capability-selection output to its schema."""
+def _ollama_output_format(schema_name: str, json_schema: dict[str, Any], *, constrain: bool = False):
+    """Constrain only SICO capability-selection output to its schema (and any caller that opts in)."""
+    # Opt-in by the caller (handbook steps 13-15 only): enforce the schema at generation time.
+    if constrain:
+        return json_schema
     if schema_name in {
         "sico_capability_selection_v1",
         "sico_capability_batch_v1",

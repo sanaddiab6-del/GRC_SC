@@ -311,6 +311,8 @@ class HandbookThreatTests(HandbookRiskBase):
         draft = run_all(self, "threats_draft", case, sel=sel)  # the page calls again until every asset is done
         self.assertEqual(len(sel.provider.calls), 20)
         self.assertTrue(all(len(c["user_payload"]["assets"]) == 1 for c in sel.provider.calls))
+        # The schema is enforced while the model writes (opt-in of steps 13-15 only).
+        self.assertTrue(all(c["constrain_output"] is True for c in sel.provider.calls))
         rows = {r["asset_id"]: r for r in draft["rows"]}
         kept = rows[wallet["id"]]["threats"]
         self.assertEqual([(t["threat"]["ref_id"], t["candidate"]) for t in kept], [("ICT-001", False)])
@@ -515,6 +517,7 @@ class HandbookWeaknessTests(HandbookRiskBase):
         sel = scripted(answer)
         hyp = run_all(self, "propose_weaknesses", case, sel=sel, data={"evidence_ids": [str(register.pk)]})
         self.assertEqual(len(sel.provider.calls), len(groups))  # one asset (or a few organization-wide units) per call
+        self.assertTrue(all(c["constrain_output"] is True for c in sel.provider.calls))
         self.assertTrue(all(len(c["user_payload"]["units"]) <= max(hr.ORG_CHUNK, len(by_name["Customer records (DUMMY)"]["units"]))
                             for c in sel.provider.calls if c["user_payload"]["asset"] == hr.ORGANIZATION_WIDE))
         self.assertEqual(sorted((h["asset"], h["hb_state"]) for h in hyp["items"]),
@@ -678,6 +681,7 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual((res.status_code, res.data["code"]), (409, "scenarios_pending"))
         draft = run_all(self, "scenarios_draft", case, sel=sel)
         self.assertEqual(len(sel.provider.calls), 3)
+        self.assertTrue(all(c["constrain_output"] is True for c in sel.provider.calls))
         self.assertEqual([p["key"] for p in draft["prior"]], ["R-01", "R-02", "R-03", "R-05", "R-06", "R-07",
                                                              "R-08", "R-09"])  # R-04 has no record
         self.assertEqual(sorted(r["reason"] for r in draft["removed"]),

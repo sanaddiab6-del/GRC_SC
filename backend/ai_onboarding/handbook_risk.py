@@ -342,6 +342,8 @@ class _Selection:
 
 def _model_call(selection, *, system_prompt: str, payload: dict, schema: dict, schema_name: str,
                 max_tokens: int) -> dict:
+    """One handbook call (steps 13-15). The schema is enforced while the model writes (constrain_output, opt-in);
+    a too-long text or an unknown key cannot be produced, and the result is still validated here."""
     from jsonschema import Draft202012Validator
 
     from . import org_understanding as ou
@@ -350,7 +352,7 @@ def _model_call(selection, *, system_prompt: str, payload: dict, schema: dict, s
         capability=ou.CAPABILITY, model=selection.config.model, system_prompt=system_prompt, user_payload=payload,
         json_schema=schema, timeout_seconds=min(240, selection.config.timeout_seconds),
         max_output_tokens=min(max_tokens, selection.config.max_output_tokens), temperature=ou.TEMPERATURE,
-        schema_name=schema_name)
+        schema_name=schema_name, constrain_output=True)
     Draft202012Validator(schema).validate(output)
     return output
 
