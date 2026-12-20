@@ -624,7 +624,13 @@ class HandbookScenarioTests(HandbookRiskBase):
                                "why": "The register row shows No for both."}]}
         run_all(self, "propose_weaknesses", case, data={"evidence_ids": [str(register.pk)]},
                 sel=scripted(lambda p: hyp if p["asset"] == "Customer records (DUMMY)" else {"weaknesses": []}))
-        weak = self.ok(action="confirm_weaknesses", case_id=str(case.pk), data={})["result"]["items"]
+        case.refresh_from_db()
+        wd = case.plan["handbook"]["weaknesses_draft"]
+        leavers_key = next(x["key"] for x in wd["items"] if x["kind"] == "record_comparison")
+        ad_id = next(a["id"] for a in wd["register_assets"] if a["name"] == "Active Directory (DUMMY)")
+        # The lead confirms the asset of the departures comparison (code never guesses it, Q2).
+        weak = self.ok(action="confirm_weaknesses", case_id=str(case.pk),
+                       data={"assets": {leavers_key: ad_id}})["result"]["items"]
         t = {(x["asset"], x["threat"]["ref_id"]): x["key"] for x in threats}
         w = {"supplier": next(x["id"] for x in weak if x.get("origin") == "ai"),
              "leavers": next(x["id"] for x in weak if x["kind"] == "record_comparison"),
@@ -673,15 +679,22 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual(payload["asset"]["name"], wallet)  # only that asset's threats and weaknesses
         self.assertEqual([x["key"] for x in payload["threats"]], [t[(wallet, "ICT-001")]])
         wallet_id = next(x["asset_id"] for x in case.plan["handbook"]["threats"]["threats"] if x["asset"] == wallet)
-        own = [x["id"] for x in case.plan["handbook"]["weaknesses"]["items"] if x.get("asset_id") in (wallet_id, None)]
-        self.assertEqual(sorted(x["id"] for x in payload["weaknesses"]), sorted(own))  # the asset's, or of no asset
-        self.assertTrue({w["wallet"], w["leavers"]} <= set(own))
+        items = case.plan["handbook"]["weaknesses"]["items"]
+        own = [x["id"] for x in items if x.get("asset_id") == wallet_id]
+        self.assertEqual(sorted(x["id"] for x in payload["weaknesses"]), sorted(own))  # the asset's own only
+        self.assertIn(w["wallet"], own)
+        self.assertNotIn(w["leavers"], own)  # confirmed as Active Directory's by the lead
         self.assertEqual(first["progress"], {"done": 1, "total": 3, "current": [wallet]})
         res = self.call(action="confirm_scenarios", case_id=str(case.pk), data={})
         self.assertEqual((res.status_code, res.data["code"]), (409, "scenarios_pending"))
         draft = run_all(self, "scenarios_draft", case, sel=sel)
         self.assertEqual(len(sel.provider.calls), 3)
         self.assertTrue(all(c["constrain_output"] is True for c in sel.provider.calls))
+        assetless = {x["id"] for x in items if not x.get("asset_id")}
+        self.assertTrue(assetless)
+        self.assertFalse(assetless & {x["id"] for c in sel.provider.calls for x in c["user_payload"]["weaknesses"]})
+        self.assertEqual({x["id"] for x in draft["waiting_for_asset"]}, assetless)
+        self.assertEqual({x["state"] for x in draft["waiting_for_asset"]}, {hr.WAITING_FOR_ASSET})
         self.assertEqual([p["key"] for p in draft["prior"]], ["R-01", "R-02", "R-03", "R-05", "R-06", "R-07",
                                                              "R-08", "R-09"])  # R-04 has no record
         self.assertEqual(sorted(r["reason"] for r in draft["removed"]),
@@ -747,6 +760,42 @@ class HandbookScenarioTests(HandbookRiskBase):
         saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
         self.assertEqual((saved["needs_review"], [s["asset"] for s in saved["scenarios"]]), ([ad], [cr]))
 
+    def test_a_weakness_without_a_confirmed_asset_never_reaches_the_ai_until_a_person_confirms_its_asset(self):
+        case, t, w = self.confirmed_steps_13_14()
+        hb = case.plan["handbook"]
+        v04 = next(x for x in hb["weaknesses"]["items"] if x["kind"] == "scan_new")
+        self.assertIsNone(v04["asset_id"])  # "asset to confirm (host ...)": never guessed
+        sel = scripted(lambda p: {"scenarios": []})
+        draft = run_all(self, "scenarios_draft", case, sel=sel)
+        sent = {x["id"] for c in sel.provider.calls for x in c["user_payload"]["weaknesses"]}
+        self.assertNotIn(v04["id"], sent)
+        self.assertIn(v04["id"], {x["id"] for x in draft["waiting_for_asset"]})
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
+        self.assertIn(v04["id"], {x["id"] for x in saved["waiting_for_asset"]})
+        # Only for a weakness that has no asset, and only an asset of the register.
+        wd = hb["weaknesses_draft"]
+        key = next(x["key"] for x in wd["items"] if x["kind"] == "scan_new")
+        wallet = next(x for x in wd["items"] if x["asset"] == "Production wallet database (DUMMY)")
+        for bad in ({wallet["key"]: wallet["asset_id"]}, {key: "not-an-asset"}):
+            res = self.call(action="confirm_weaknesses", case_id=str(case.pk), data={"assets": bad})
+            self.assertEqual((res.status_code, res.data["code"]), (400, "weakness_asset"))
+        # The lead confirms its asset (step 14, new version): it enters step 15 for that asset only.
+        leavers_key = next(x["key"] for x in wd["items"] if x["kind"] == "record_comparison")
+        ad = next(a for a in wd["register_assets"] if a["name"] == "Active Directory (DUMMY)")
+        res = self.ok(action="confirm_weaknesses", case_id=str(case.pk),
+                      data={"assets": {key: wallet["asset_id"], leavers_key: ad["id"]}})["result"]
+        row = next(x for x in res["items"] if x["kind"] == "scan_new")
+        self.assertEqual((row["asset_id"], row["asset_set_by"]), (wallet["asset_id"], "the assessment lead"))
+        self.assertIn("was: asset to confirm", row["asset_link"])
+        self.assertNotIn(row["id"], res["waiting_for_asset"])
+        again = scripted(lambda p: {"scenarios": []})
+        draft = run_all(self, "scenarios_draft", case, sel=again)
+        by_asset = {c["user_payload"]["asset"]["name"]: {x["id"] for x in c["user_payload"]["weaknesses"]}
+                    for c in again.provider.calls}
+        self.assertIn(row["id"], by_asset["Production wallet database (DUMMY)"])
+        self.assertFalse(any(row["id"] in v for k, v in by_asset.items() if k != "Production wallet database (DUMMY)"))
+        self.assertNotIn(row["id"], {x["id"] for x in draft["waiting_for_asset"]})
+
     def test_every_threat_with_every_weakness_of_an_asset_is_removed(self):
         asset = {"id": "a1", "name": "Server"}
         threats = [{"key": f"T-00{i}", "asset_id": "a1", "name": f"Threat {i}", "event": f"Event {i}"} for i in (1, 2)]
@@ -762,9 +811,11 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual((len(kept), removed), (2, []))
         other_t = [*threats, {"key": "T-003", "asset_id": "a2", "name": "Other", "event": "Other event"}]
         other_w = [*weaknesses, {"id": "W-003", "asset_id": "a2", "description": "Other", "hb_state": "reported"}]
-        wrong = {"scenarios": [item("T-003", "W-001"), item("T-001", "W-003")]}
+        other_w += [{"id": "W-004", "asset_id": None, "description": "No asset", "hb_state": "reported"}]
+        wrong = {"scenarios": [item("T-003", "W-001"), item("T-001", "W-003"), item("T-001", "W-004")]}
         _kept, removed = hr.gate_scenarios(wrong, {"A1": asset}, other_t, other_w, {}, {})
-        self.assertEqual([r["reason"] for r in removed], ["threat_of_another_asset", "weakness_of_another_asset"])
+        self.assertEqual([r["reason"] for r in removed], ["threat_of_another_asset", "weakness_of_another_asset",
+                                                          "weakness_without_confirmed_asset"])
 
 
 class HandbookS5AnswerKeyTests(HandbookRiskBase):

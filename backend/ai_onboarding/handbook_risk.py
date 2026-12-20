@@ -1064,7 +1064,8 @@ def weaknesses_draft(user, case_id) -> dict:
              "reused": {"scan": scan_reused, "leavers": leavers_reused},
              "statuses": list(HB_STATES), "note": SCAN_NOTE + " Missing evidence is not proof of a missing control; "
                                                               "a recorded status is changed only by a person.",
-             "drafted_at": _now(), "hypotheses": (hb.get("weaknesses_draft") or {}).get("hypotheses")}
+             "drafted_at": _now(), "hypotheses": (hb.get("weaknesses_draft") or {}).get("hypotheses"),
+             "register_assets": [{"id": a["id"], "name": a["name"]} for a in assets]}
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         if not scan_reused and scans:
@@ -1076,12 +1077,15 @@ def weaknesses_draft(user, case_id) -> dict:
     return draft
 
 
-def confirm_weaknesses(user, case_id, *, drop, states, notes) -> dict:
-    """The person confirms the weakness register: drops items, may set a handbook status (HB p.14) with a note.
-    Proposals stay proposals and requests stay S5-stage requests; no Vulnerability record is created or changed."""
+def confirm_weaknesses(user, case_id, *, drop, states, notes, assets=None) -> dict:
+    """The person confirms the weakness register: drops items, may set a handbook status (HB p.14) with a note,
+    and may confirm the asset of a weakness that has none (assets: {item key: register asset id}); code never
+    guesses that link (Q2). Proposals stay proposals and requests stay S5-stage requests; no Vulnerability record
+    is created or changed."""
     drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
     states = states if isinstance(states, dict) else {}
     notes = notes if isinstance(notes, dict) else {}
+    picked = {str(k): str(v) for k, v in assets.items() if v} if isinstance(assets, dict) else {}
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         require_s5(case, hb)
@@ -1091,11 +1095,20 @@ def confirm_weaknesses(user, case_id, *, drop, states, notes) -> dict:
                                code="weaknesses_draft_required")
         assets = {a["id"]: a for a in hcur.platform_assets(user, case)}
         teams_of = {k: set(a["owner_teams"]) for k, a in assets.items()}
+        register = {a["id"]: a for a in _require_assets(hb)[0]}
         items = [*draft["items"], *[h for h in ((draft.get("hypotheses") or {}).get("items") or [])]]
         out, requests = [], []
         for it in items:
             if it["key"] in drop:
                 continue
+            if it["key"] in picked:
+                target = register.get(picked[it["key"]])
+                if it.get("asset_id") or target is None:
+                    raise hc.CaseError(f"{it['description']}: an asset can be confirmed only for a weakness that has "
+                                       "none, and only from the asset register (step 10).", code="weakness_asset")
+                it = {**it, "asset_id": target["id"], "asset": target["name"], "in_register": True,
+                      "asset_link": f"confirmed by the assessment lead (was: {it['asset']})",
+                      "asset_set_by": "the assessment lead"}
             state = states.get(it["key"], it["hb_state"])
             if state not in HB_STATES:
                 raise hc.CaseError(f"{it['description']}: the status must be one of {', '.join(HB_STATES)}.",
@@ -1117,6 +1130,7 @@ def confirm_weaknesses(user, case_id, *, drop, states, notes) -> dict:
             out.append(row)
         body = {"items": out, "requests": requests, "reference_date": draft["reference_date"],
                 "hosts_to_confirm": draft["hosts_to_confirm"], "result_keys": draft["result_keys"],
+                "waiting_for_asset": [r["id"] for r in out if not r.get("asset_id")],
                 "proposals": [{"weakness": r["id"], **r["proposal"]} for r in out if r.get("proposal")],
                 "findings": [], "note": draft["note"]}
         return hcur._confirm(user, case, hb, "weaknesses", WEAK_STAGE, body,
@@ -1330,6 +1344,7 @@ def propose_weaknesses(user, case_id, *, evidence_ids, selection, restart: bool 
 SCEN_STAGE = "hb15_scenarios"
 SCEN_RULE = "hb15-scenarios-v2"
 NEW_SCENARIO = "new"
+WAITING_FOR_ASSET = "waiting for asset confirmation"
 FORMULA = ("[Threat/event] could affect [asset/business service] because of [weakness or exposure], resulting in "
            "[business consequence] (HB p.15)")
 SIX_QUESTIONS = ("What could happen to this asset? (threat)", "Has it happened before? (relevance and likelihood)",
@@ -1394,8 +1409,9 @@ def _statement(threat: dict, asset: str, weakness: dict, consequence: str) -> st
 
 def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], weaknesses: list[dict],
                    prior: dict[str, dict], requirements: dict) -> tuple[list[dict], list[dict]]:
-    """(kept, removed): every key resolves, the threat is one of the asset's, the weakness is the asset's (or has
-    no asset), an existing scenario covers the asset, no claim that it happened, no duplicate, no full product."""
+    """(kept, removed): every key resolves, the threat is one of the asset's, the weakness is the asset's (a weakness
+    with no confirmed asset never enters a scenario, HB p.15), an existing scenario covers the asset, no claim that it
+    happened, no duplicate, no full product."""
     t_by = {t["key"]: t for t in threats}
     w_by = {w["id"]: w for w in weaknesses}
     names = {hcur._norm(p["name"]): p["key"] for p in prior.values()}
@@ -1415,7 +1431,9 @@ def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], w
             reason = "weakness_not_confirmed"
         elif threat["asset_id"] != asset["id"]:
             reason = "threat_of_another_asset"
-        elif weak.get("asset_id") not in (asset["id"], None):
+        elif not weak.get("asset_id"):
+            reason = "weakness_without_confirmed_asset"
+        elif weak["asset_id"] != asset["id"]:
             reason = "weakness_of_another_asset"
         elif existing != NEW_SCENARIO and known is None:
             reason = "existing_scenario_unknown"
@@ -1464,8 +1482,10 @@ def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], w
 
 
 def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
-    """One asset per model call and one call per request (R5): the asset's confirmed threats, the weaknesses of it
-    (or of no asset), the existing scenarios that cover it. Code merges the results; no rating here."""
+    """One asset per model call and one call per request (R5): the asset's confirmed threats, the weaknesses whose
+    asset is confirmed as this asset, the existing scenarios that cover it. A weakness with no confirmed asset is
+    never sent to the AI: it is listed as "waiting for asset confirmation" (HB p.15: a scenario needs an asset)
+    until a person confirms its asset in step 14. Code merges the results; no rating here."""
     case = hc._owned_case(user, case_id)
     hb = hc._hb(case)
     require_s5(case, hb)
@@ -1485,7 +1505,7 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
         own_t = [t for t in threats if t["asset_id"] == a["id"]]
         if not own_t:
             continue
-        own_w = [w for w in weaknesses if w.get("asset_id") in (a["id"], None)]
+        own_w = [w for w in weaknesses if w.get("asset_id") == a["id"]]
         own_p = [p for p in prior if a["id"] in {x["id"] for x in p["assets"]}]
         inputs = {"rule": SCEN_RULE, "asset": a["id"], "requirements": req_sha,
                   "threats": [[t["key"], t["name"], t["event"], t["outcome"]] for t in own_t],
@@ -1517,6 +1537,8 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
         return {"items": kept, "removed": removed}
 
     run = _run_next(hb, "hb15", groups, restart=restart, call=call)
+    waiting = [{"id": w["id"], "description": w["description"], "asset": w.get("asset") or "",
+                "state": WAITING_FOR_ASSET} for w in weaknesses if not w.get("asset_id")]
     teams_of = {a["id"]: set(a["owner_teams"]) for a in hcur.platform_assets(user, case)}
     stakeholders = {s["key"]: s for s in (hb.get("raci") or {}).get("stakeholders", [])}
     items, links, removed, seen = [], [], [], set()
@@ -1540,7 +1562,7 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
             else:
                 links.append({**row, "key": f"L{len(links) + 1}"})
     draft = {"items": items, "links": links, "prior": prior, "removed": removed, "progress": run["progress"],
-             "needs_review": run["needs_review"],
+             "needs_review": run["needs_review"], "waiting_for_asset": waiting,
              "reused": run["reused"], "formula": FORMULA, "six_questions": list(SIX_QUESTIONS), "drafted_at": _now(),
              "result_keys": [g["key"] for g in groups],
              "note": "Scenarios are possibilities of harm, not incidents (HB p.15). Not rated here: ratings come in "
@@ -1594,7 +1616,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links) -> dict:
         existing = [{**p, "links": [{"threat": l["threat"]["key"], "weakness": l["weakness"]["id"], "key": l["key"]}
                                     for l in links if l["existing"] == p["key"]]} for p in draft["prior"]]
         body = {"scenarios": out, "links": links, "existing": existing, "requests": requests, "findings": [],
-                "needs_review": draft.get("needs_review", []),
+                "needs_review": draft.get("needs_review", []), "waiting_for_asset": draft.get("waiting_for_asset", []),
                 "formula": draft["formula"], "note": draft["note"], "result_keys": draft["result_keys"],
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,

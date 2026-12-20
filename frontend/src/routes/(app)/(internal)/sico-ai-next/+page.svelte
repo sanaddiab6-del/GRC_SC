@@ -175,6 +175,7 @@
     let wkDrop = $state<string[]>([]);
     let wkStates = $state<Record<string, string>>({});
     let wkNotes = $state<Record<string, string>>({});
+    let wkAssets = $state<Record<string, string>>({});
     let wkPick = $state<string[]>([]);
     let scDrop = $state<string[]>([]);
     let wkProgress = $state('');
@@ -1786,10 +1787,10 @@
     // ---- Handbook step 14 (S5): weakness register ------------------------------------------------------
     function draftWeaknesses() {
         s2Action('weaknesses_draft', {}, 'Weakness register prepared by code from the supplied report, the platform records and the departures / accounts comparison (no AI). Nothing was changed in the platform.',
-            () => { wkDrop = []; wkStates = {}; wkNotes = {}; });
+            () => { wkDrop = []; wkStates = {}; wkNotes = {}; wkAssets = {}; });
     }
     function confirmWeaknesses() {
-        s2Action('confirm_weaknesses', { drop: wkDrop, states: wkStates, notes: wkNotes },
+        s2Action('confirm_weaknesses', { drop: wkDrop, states: wkStates, notes: wkNotes, assets: wkAssets },
             'Weakness register confirmed by you (step 14). Proposals stay proposals; requests stay with step 14. Nothing was written to the platform.');
     }
     function proposeWeaknesses(restart = false) {
@@ -3516,7 +3517,8 @@
                                     {#each weaknessItems() as it (it.key)}
                                         <tr>
                                             <td><input type="checkbox" checked={!wkDrop.includes(it.key)} disabled={hbBusy} aria-label="Keep {it.description}" onchange={() => { wkDrop = toggle(wkDrop, it.key); }} /></td>
-                                            <td>{it.asset}<span class="cs-note">{it.asset_link}</span></td>
+                                            <td>{it.asset}<span class="cs-note">{it.asset_link}</span>
+                                                {#if !it.asset_id && (wd.register_assets ?? []).length}<select value={wkAssets[it.key] ?? ''} disabled={hbBusy} aria-label="Confirm the asset of {it.description}" onchange={(e) => { wkAssets = { ...wkAssets, [it.key]: (e.currentTarget as HTMLSelectElement).value }; }}><option value="">asset not confirmed (waits; no risk scenario in step 15)</option>{#each wd.register_assets as a (a.id)}<option value={a.id}>{a.name}</option>{/each}</select>{/if}</td>
                                             <td>{it.description}{#if it.record}<span class="cs-note">record {it.record.ref_id || it.record.name}: {it.record.recorded_label}</span>{/if}{#if it.origin === 'ai'}<span class="cs-note">AI hypothesis · “{it.quote}”</span>{/if}</td>
                                             <td><select value={wkStates[it.key] ?? it.hb_state} disabled={hbBusy} aria-label="Status of {it.description}" onchange={(e) => { wkStates = { ...wkStates, [it.key]: (e.currentTarget as HTMLSelectElement).value }; }}>{#each wd.statuses as s (s)}<option value={s}>{s}</option>{/each}</select>
                                                 {#if wkStates[it.key] && wkStates[it.key] !== it.hb_state}<input type="text" maxlength="300" placeholder="Reason for the status" value={wkNotes[it.key] ?? ''} disabled={hbBusy} aria-label="Reason for the status of {it.description}" oninput={(e) => { wkNotes = { ...wkNotes, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} />{/if}</td>
@@ -3575,6 +3577,10 @@
                             {@const sd = hbCase.scenarios_draft}
                             <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
                             {#if (sd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {sd.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
+                            {#if (sd.waiting_for_asset ?? []).length}<details class="cs-skipped"><summary>Waiting for asset confirmation ({sd.waiting_for_asset.length}): not sent to the AI; a scenario needs an asset (HB p.15)</summary>
+                                <p class="cs-note">Confirm the asset of each one in step 14 (new version of the register), then continue the scenarios.</p>
+                                <ul class="un-list">{#each sd.waiting_for_asset as x (x.id)}<li>{x.id} · {x.description}<span class="cs-note">{x.asset} · {x.state}</span></li>{/each}</ul>
+                            </details>{/if}
                             <table class="ss-files">
                                 <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements</th></tr></thead>
                                 <tbody>

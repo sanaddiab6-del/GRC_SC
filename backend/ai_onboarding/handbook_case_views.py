@@ -39,7 +39,8 @@ action "submit_methodology": the methodology request: native ValidationFlow to t
 action "threats_draft":     AI picks catalogue threats for one asset per call, one call per request (step 13, R5).
 action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept).
 action "weaknesses_draft":  code part of the weakness register: report vs records, departures vs accounts (step 14).
-action "confirm_weaknesses": the person confirms the register (statuses, drops); proposals stay proposals.
+action "confirm_weaknesses": the person confirms the register (statuses, drops, the asset of a weakness that has
+                    none); proposals stay proposals.
 action "propose_weaknesses": AI weakness hypotheses from the files the person picks and the S4 observations.
 action "scenarios_draft":   AI links confirmed threats and weaknesses into risk scenarios (step 15), checked by code.
 action "confirm_scenarios": the person confirms the initial risk register and accepts links to existing scenarios.
@@ -234,7 +235,7 @@ class HandbookCaseView(APIView):
                 done = hr.weaknesses_draft(user, case_id)
             elif action == "confirm_weaknesses":
                 done = hr.confirm_weaknesses(user, case_id, drop=data.get("drop"), states=data.get("states"),
-                                             notes=data.get("notes"))
+                                             notes=data.get("notes"), assets=data.get("assets"))
             elif action == "confirm_scenarios":
                 done = hr.confirm_scenarios(user, case_id, drop=data.get("drop"),
                                             accept_links=data.get("accept_links"))
