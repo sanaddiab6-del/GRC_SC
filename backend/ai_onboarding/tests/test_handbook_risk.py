@@ -651,17 +651,29 @@ class HandbookScenarioTests(HandbookRiskBase):
         reqs = [r["ref_id"] for r in hcur.requirement_index(case).values() if "supplier" in r["name"].lower()][:2]
         self.assertEqual(len(reqs), 2)
 
-        def scen(threat, weakness, summary, existing="new", requirements=()):
+        def scen(threat, weakness, summary, existing="new"):
             return {"threat": t[threat], "weakness": w[weakness], "summary": summary,
-                    "consequence": "exposure of customer data and regulatory penalties", "requirements":
-                    list(requirements), "existing": existing, "why": "The supplier has remote access to the records."}
+                    "consequence": "exposure of customer data and regulatory penalties",
+                    "existing": existing, "why": "The supplier has remote access to the records."}
+
+        # An existing step 9 clause mapping of the very row the supplier weakness cites, and one of another row.
+        hb = case.plan["handbook"]
+        supplier = next(x for x in hb["weaknesses"]["items"] if x["id"] == w["supplier"])
+        src = dict(supplier["evidence"][0]["source"])
+        file_name = src.pop("file_name")
+        other = {k: (f"{v}9" if isinstance(v, str) else v + 900) for k, v in src.items()}
+        hb.setdefault("documents", {})["mapping"] = [
+            {"ref_id": reqs[0], "quote": "x", "state": "preliminary",
+             "source": {"evidence_id": "e", "file_name": file_name, "locator": src}},
+            {"ref_id": reqs[1], "quote": "y", "state": "preliminary",
+             "source": {"evidence_id": "e", "file_name": file_name, "locator": other}}]
+        case.save(update_fields=["plan"])
 
         def answer(p):
             name = p["asset"]["name"]
             if name == cr:
                 return {"scenarios": [
-                    scen((cr, "ICT-003"), "supplier", "Customer data exposure through the outsourced call center",
-                         requirements=[*reqs, "Z.99"]),
+                    scen((cr, "ICT-003"), "supplier", "Customer data exposure through the outsourced call center"),
                     scen((cr, "ICT-003"), "supplier", "Same scenario again"),
                     scen((cr, "ICT-001"), "supplier", "Customer data was breached by the call center"),
                     scen((cr, "ICT-001"), "supplier", "Ransomware on the records", existing="R-03"),
@@ -677,6 +689,9 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual(len(sel.provider.calls), 1)  # one asset per call, one call per request
         payload = sel.provider.calls[0]["user_payload"]
         self.assertEqual(payload["asset"]["name"], wallet)  # only that asset's threats and weaknesses
+        self.assertNotIn("requirements", payload)  # the AI does not pick requirements
+        self.assertNotIn("requirements", sel.provider.calls[0]["json_schema"]["properties"]["scenarios"]["items"][
+            "properties"])
         self.assertEqual([x["key"] for x in payload["threats"]], [t[(wallet, "ICT-001")]])
         wallet_id = next(x["asset_id"] for x in case.plan["handbook"]["threats"]["threats"] if x["asset"] == wallet)
         items = case.plan["handbook"]["weaknesses"]["items"]
@@ -706,9 +721,11 @@ class HandbookScenarioTests(HandbookRiskBase):
                          "Customer records (DUMMY) because of The call center supplier with access to customer records "
                          "has no security clauses and no NDA, resulting in exposure of customer data and regulatory "
                          "penalties.")
-        self.assertEqual([r["ref_id"] for r in item["requirements"]], reqs)
-        self.assertEqual({r["state"] for r in item["requirements"]}, {"preliminary"})
-        self.assertEqual(item["requirements_not_in_framework"], ["Z.99"])
+        # Code attaches the requirement of the existing clause link of the same row only (not in the handbook).
+        self.assertEqual([r["ref_id"] for r in item["requirements"]], [reqs[0]])
+        self.assertEqual((item["requirements"][0]["state"], item["requirements_state"]), ("preliminary", "preliminary"))
+        self.assertTrue(item["requirements"][0]["basis"].startswith("step 9 clause mapping of the same clause"))
+        self.assertIn("Not in the handbook", draft["requirements_note"])
         self.assertIn("not verified", " ".join(item["assumptions"]))
         self.assertTrue(item["owner"])
         self.assertTrue(item["owner_note"])
@@ -717,6 +734,7 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual((link["existing"], link["asset"], link["threat"]["key"], link["weakness"]["id"]),
                          ("R-01", ad, t[(ad, "ICT-005")], w["leavers"]))
         self.assertTrue(link["criticality_pending"])  # Q6: not rated, still linked
+        self.assertEqual((link["requirements"], link["requirements_state"]), ([], hr.TO_BE_LINKED))  # no link exists
         again = scripted(lambda p: {"scenarios": []})
         with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
             redo = self.ok(action="scenarios_draft", case_id=str(case.pk), data={"restart": True})["draft"]
@@ -749,7 +767,7 @@ class HandbookScenarioTests(HandbookRiskBase):
             if p["asset"]["name"] == cr:
                 return {"scenarios": [{"threat": t[(cr, "ICT-003")], "weakness": w["supplier"],
                                        "summary": "Customer data exposure through the outsourced call center",
-                                       "consequence": "exposure of customer data", "requirements": [],
+                                       "consequence": "exposure of customer data",
                                        "existing": "new", "why": "The call center has remote access."}]}
             return {"scenarios": []}
 
@@ -796,24 +814,51 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertFalse(any(row["id"] in v for k, v in by_asset.items() if k != "Production wallet database (DUMMY)"))
         self.assertNotIn(row["id"], {x["id"] for x in draft["waiting_for_asset"]})
 
+    def test_a_platform_record_links_a_requirement_only_through_its_applied_control(self):
+        from core.models import (AppliedControl, ComplianceAssessment, Perimeter, RequirementAssessment,
+                                 RequirementNode, Vulnerability)
+
+        case = self.with_classification()
+        vuln = Vulnerability.objects.filter(folder=self.domain).order_by("ref_id").first()
+        bare = Vulnerability.objects.filter(folder=self.domain).exclude(pk=vuln.pk).order_by("ref_id").first()
+        bare.applied_controls.clear()
+        nodes = list(RequirementNode.objects.filter(framework_id=case.framework_id, assessable=True)
+                     .exclude(ref_id="").exclude(ref_id=None).order_by("urn")[:2])
+        control = AppliedControl.objects.create(name="Patch management (link test)", folder=self.domain)
+        vuln.applied_controls.set([control])
+        audit = ComplianceAssessment.objects.create(
+            name="Link test", version="1.0", framework_id=case.framework_id, folder=self.domain,
+            perimeter=Perimeter.objects.create(name="Link test scope", folder=self.domain), status="in_progress")
+        linked = RequirementAssessment.objects.create(compliance_assessment=audit, requirement=nodes[0],
+                                                      folder=self.domain)
+        linked.applied_controls.add(control)
+        RequirementAssessment.objects.create(compliance_assessment=audit, requirement=nodes[1], folder=self.domain)
+        weaknesses = [{"id": "W-001", "record": {"id": str(vuln.pk)}, "evidence": []},
+                      {"id": "W-002", "record": {"id": str(bare.pk)}, "evidence": []},
+                      {"id": "W-003", "record": None, "evidence": [{"source": {"file_name": "f.csv", "row": 2}}]}]
+        got = hr.related_requirements(self.c.admin, case, case.plan["handbook"], weaknesses)
+        self.assertEqual([r["ref_id"] for r in got["W-001"]], [nodes[0].ref_id])
+        self.assertIn("applied control Patch management (link test)", got["W-001"][0]["basis"])
+        self.assertEqual((got["W-002"], got["W-003"]), ([], []))  # no existing link: "to be linked" by a person
+
     def test_every_threat_with_every_weakness_of_an_asset_is_removed(self):
         asset = {"id": "a1", "name": "Server"}
         threats = [{"key": f"T-00{i}", "asset_id": "a1", "name": f"Threat {i}", "event": f"Event {i}"} for i in (1, 2)]
         weaknesses = [{"id": f"W-00{i}", "asset_id": "a1", "description": f"Weakness {i}", "hb_state": "reported"}
                       for i in (1, 2)]
         item = lambda tk, wk: {"asset": "A1", "threat": tk, "weakness": wk, "summary": f"{tk} {wk}",  # noqa
-                               "consequence": "outage", "requirements": [], "existing": "new", "why": "Linked."}
+                               "consequence": "outage", "existing": "new", "why": "Linked."}
         full = {"scenarios": [item(a, b) for a in ("T-001", "T-002") for b in ("W-001", "W-002")]}
-        kept, removed = hr.gate_scenarios(full, {"A1": asset}, threats, weaknesses, {}, {})
+        kept, removed = hr.gate_scenarios(full, {"A1": asset}, threats, weaknesses, {})
         self.assertEqual((kept, {r["reason"] for r in removed}), ([], {"full_product_of_threats_and_weaknesses"}))
         chosen = {"scenarios": [item("T-001", "W-001"), item("T-002", "W-002")]}
-        kept, removed = hr.gate_scenarios(chosen, {"A1": asset}, threats, weaknesses, {}, {})
+        kept, removed = hr.gate_scenarios(chosen, {"A1": asset}, threats, weaknesses, {})
         self.assertEqual((len(kept), removed), (2, []))
         other_t = [*threats, {"key": "T-003", "asset_id": "a2", "name": "Other", "event": "Other event"}]
         other_w = [*weaknesses, {"id": "W-003", "asset_id": "a2", "description": "Other", "hb_state": "reported"}]
         other_w += [{"id": "W-004", "asset_id": None, "description": "No asset", "hb_state": "reported"}]
         wrong = {"scenarios": [item("T-003", "W-001"), item("T-001", "W-003"), item("T-001", "W-004")]}
-        _kept, removed = hr.gate_scenarios(wrong, {"A1": asset}, other_t, other_w, {}, {})
+        _kept, removed = hr.gate_scenarios(wrong, {"A1": asset}, other_t, other_w, {})
         self.assertEqual([r["reason"] for r in removed], ["threat_of_another_asset", "weakness_of_another_asset",
                                                           "weakness_without_confirmed_asset"])
 
@@ -868,11 +913,11 @@ class HandbookS5AnswerKeyTests(HandbookRiskBase):
         answers = {
             cr: {"threat": t[(cr, "ICT-003")], "weakness": w["supplier"],
                  "summary": "Customer data exposure through the outsourced call center",
-                 "consequence": "exposure of customer data", "requirements": [], "existing": "new",
+                 "consequence": "exposure of customer data", "existing": "new",
                  "why": "The call center has remote access to customer records without security clauses."},
             ad: {"threat": t[(ad, "ICT-005")], "weakness": w["leavers"],
                  "summary": "Former employees keep access", "consequence": "unauthorized access to customer records",
-                 "requirements": [], "existing": "R-01", "why": "Departed people still have enabled accounts."}}
+                 "existing": "R-01", "why": "Departed people still have enabled accounts."}}
         draft = run_all(self, "scenarios_draft", case, sel=scripted(
             lambda p: {"scenarios": [answers[p["asset"]["name"]]] if p["asset"]["name"] in answers else []}))
         prior = [p["key"] for p in draft["prior"]]

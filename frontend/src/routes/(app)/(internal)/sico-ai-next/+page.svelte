@@ -3576,13 +3576,14 @@
                         {#if hbCase.scenarios_draft}
                             {@const sd = hbCase.scenarios_draft}
                             <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
+                            {#if sd.requirements_note}<p class="cs-note">{sd.requirements_note}</p>{/if}
                             {#if (sd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {sd.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
                             {#if (sd.waiting_for_asset ?? []).length}<details class="cs-skipped"><summary>Waiting for asset confirmation ({sd.waiting_for_asset.length}): not sent to the AI; a scenario needs an asset (HB p.15)</summary>
                                 <p class="cs-note">Confirm the asset of each one in step 14 (new version of the register), then continue the scenarios.</p>
                                 <ul class="un-list">{#each sd.waiting_for_asset as x (x.id)}<li>{x.id} · {x.description}<span class="cs-note">{x.asset} · {x.state}</span></li>{/each}</ul>
                             </details>{/if}
                             <table class="ss-files">
-                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements</th></tr></thead>
+                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements <span class="cs-note">not in the handbook · code, existing links only</span></th></tr></thead>
                                 <tbody>
                                     {#each sd.items as it (it.key)}
                                         <tr>
@@ -3591,7 +3592,7 @@
                                             <td><strong>{it.summary}</strong><span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
                                             <td>{it.threat.key} {it.threat.name}{#if it.threat.candidate} <span class="cs-note">candidate</span>{/if}<span class="cs-note">{it.weakness.id} · {it.weakness.hb_state}</span></td>
                                             <td>{stakeholder(it.owner)}<span class="cs-note">{it.owner_note}</span></td>
-                                            <td>{#each it.requirements as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">none proposed</span>{/each}{#if it.requirements_not_in_framework.length}<span class="cs-note">Not in the framework (dropped): {it.requirements_not_in_framework.join(', ')}</span>{/if}</td>
+                                            <td>{#each it.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}{#if r.basis} · {r.basis}{/if}</span>{:else}<span class="cs-note">{it.requirements_state ?? 'to be linked'} (by a person)</span>{/each}</td>
                                         </tr>
                                     {:else}
                                         <tr><td colspan="6" class="cs-note">No new scenario proposed.</td></tr>

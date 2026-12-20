@@ -27,12 +27,14 @@ rows are one "reported" weakness per asset (Q3). The AI may add hypotheses from 
 S4 observations, each quote checked; code sets their status (reported / suspected) and each is a request.
 
 Step 15 (HB p.15-16): scenarios link one asset, one of its confirmed threats and one confirmed weakness (AI), in the
-handbook's formula written by code; no full product; owner from the RACI; related requirements preliminary; the
+handbook's formula written by code; no full product; owner from the RACI; related requirements attached by code
+from existing links only (not in the handbook; the AI does not pick them), preliminary; the
 existing register's scenarios are shown, links to them proposed and kept only when accepted (Q8); the six
 questions are requests to the owners. Not rated here (step 17).
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 
@@ -1342,9 +1344,14 @@ def propose_weaknesses(user, case_id, *, evidence_ids, selection, restart: bool 
 # compliance assessment", HB p.16). The six questions become requests to the owners. No rating here (step 17).
 
 SCEN_STAGE = "hb15_scenarios"
-SCEN_RULE = "hb15-scenarios-v2"
+SCEN_RULE = "hb15-scenarios-v3"
 NEW_SCENARIO = "new"
 WAITING_FOR_ASSET = "waiting for asset confirmation"
+TO_BE_LINKED = "to be linked"
+REQUIREMENTS_NOTE = ("Not in the handbook: related requirements are attached by code only from links that already "
+                     "exist (the step 9 clause mapping of the same clause; a platform record's applied control linked "
+                     "to a requirement); the AI does not pick them. Preliminary; with no link: \"to be linked\" by a "
+                     "person.")
 FORMULA = ("[Threat/event] could affect [asset/business service] because of [weakness or exposure], resulting in "
            "[business consequence] (HB p.15)")
 SIX_QUESTIONS = ("What could happen to this asset? (threat)", "Has it happened before? (relevance and likelihood)",
@@ -1359,8 +1366,8 @@ SCEN_SYSTEM = (
 SCEN_TASK = (
     "For the asset given, select meaningful, distinct scenarios (no fixed number; never every combination of threats "
     "and weaknesses). Each scenario links one of the asset's confirmed threats and one of the given confirmed "
-    "weaknesses, a short summary, the business consequence (one phrase), the related requirement refs "
-    "of the framework (preliminary; may be empty) and why the three belong together (one sentence). If an existing "
+    "weaknesses, a short summary, the business consequence (one phrase) and why the three belong together (one "
+    "sentence). If an existing "
     "scenario of the organization already covers it, put that scenario's key in existing (its link is proposed to a "
     "person, not a new scenario); otherwise existing is \"new\"."
 )
@@ -1388,17 +1395,71 @@ def prior_scenarios(user, case) -> list[dict]:
 
 def _scen_schema(threats: list[str], weaknesses: list[str], prior: list[str]) -> dict:
     item = {"type": "object", "additionalProperties": False,
-            "required": ["threat", "weakness", "summary", "consequence", "requirements", "existing", "why"],
+            "required": ["threat", "weakness", "summary", "consequence", "existing", "why"],
             "properties": {"threat": {"type": "string", "enum": threats},
                            "weakness": {"type": "string", "enum": weaknesses},
                            "summary": {"type": "string", "minLength": 5, "maxLength": 120},
                            "consequence": {"type": "string", "minLength": 5, "maxLength": 200},
-                           "requirements": {"type": "array", "maxItems": 5,
-                                            "items": {"type": "string", "maxLength": 40}},
                            "existing": {"type": "string", "enum": [NEW_SCENARIO, *prior]},
                            "why": {"type": "string", "minLength": 5, "maxLength": 240}}}
     return {"type": "object", "additionalProperties": False, "required": ["scenarios"],
             "properties": {"scenarios": {"type": "array", "maxItems": 12, "items": item}}}
+
+
+def _source_key(source: dict) -> str:
+    """A cited place (file and locator) in one comparable form, whatever step recorded it."""
+    flat = {**{k: v for k, v in source.items() if k not in ("evidence_id", "locator")}, **(source.get("locator") or {})}
+    return json.dumps(flat, sort_keys=True, default=str)
+
+
+def related_requirements(user, case, hb, weaknesses: list[dict]) -> dict[str, list[dict]]:
+    """Not in the handbook (2026-12-20): the requirements related to each weakness, by code only, from links that
+    already exist: (1) a step 9 clause mapping row of the very clause the weakness cites; (2) the weakness's platform
+    Vulnerability record, whose applied control is linked to a requirement assessment of the case's framework.
+    The AI never picks a requirement. Preliminary."""
+    from core.models import RequirementAssessment, Vulnerability
+
+    index = hcur.requirement_index(case)
+    by_urn = {r["urn"]: r for r in index.values()}
+    out: dict[str, list[dict]] = {w["id"]: [] for w in weaknesses}
+
+    def add(wid, req, basis):
+        if req and req["ref_id"] not in {r["ref_id"] for r in out[wid]}:
+            out[wid].append({"ref_id": req["ref_id"], "name": req["name"], "urn": req["urn"],
+                             "state": "preliminary", "basis": basis})
+
+    clauses: dict[str, list[dict]] = {}
+    for m in (hb.get("documents") or {}).get("mapping") or []:
+        clauses.setdefault(_source_key(m.get("source") or {}), []).append(m)
+    for w in weaknesses:
+        for e in w.get("evidence") or []:
+            for m in clauses.get(_source_key(e.get("source") or {}), []):
+                add(w["id"], index.get(re.sub(r"\s+", "", str(m["ref_id"])).casefold()),
+                    f"step 9 clause mapping of the same clause ({(m.get('source') or {}).get('file_name') or 'file'})")
+    of_record = {}
+    for w in weaknesses:
+        if (w.get("record") or {}).get("id"):
+            of_record.setdefault(w["record"]["id"], []).append(w["id"])
+    if of_record:
+        readable_v = hcur._readable(user, Vulnerability)
+        readable_ra = hcur._readable(user, RequirementAssessment)
+        for v in Vulnerability.objects.filter(pk__in=list(of_record)).prefetch_related("applied_controls"):
+            if str(v.pk) not in readable_v:
+                continue
+            controls = {c.pk: c.name for c in v.applied_controls.all()}
+            if not controls:
+                continue
+            assessments = (RequirementAssessment.objects
+                           .filter(applied_controls__in=list(controls), requirement__framework_id=case.framework_id)
+                           .select_related("requirement").prefetch_related("applied_controls").distinct())
+            for ra in assessments:
+                if str(ra.pk) not in readable_ra:
+                    continue
+                shared = sorted(controls[c.pk] for c in ra.applied_controls.all() if c.pk in controls)
+                for wid in of_record[str(v.pk)]:
+                    add(wid, by_urn.get(ra.requirement.urn),
+                        f"platform record {v.ref_id or v.name}: applied control {', '.join(shared)} is linked to it")
+    return out
 
 
 def _statement(threat: dict, asset: str, weakness: dict, consequence: str) -> str:
@@ -1408,7 +1469,7 @@ def _statement(threat: dict, asset: str, weakness: dict, consequence: str) -> st
 
 
 def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], weaknesses: list[dict],
-                   prior: dict[str, dict], requirements: dict) -> tuple[list[dict], list[dict]]:
+                   prior: dict[str, dict]) -> tuple[list[dict], list[dict]]:
     """(kept, removed): every key resolves, the threat is one of the asset's, the weakness is the asset's (a weakness
     with no confirmed asset never enters a scenario, HB p.15), an existing scenario covers the asset, no claim that it
     happened, no duplicate, no full product."""
@@ -1452,19 +1513,11 @@ def gate_scenarios(output: dict, assets: dict[str, dict], threats: list[dict], w
             removed.append({"asset": (asset or {}).get("name"), "summary": title, "reason": reason})
             continue
         seen.add(triple)
-        refs, unknown = [], []
-        for ref in item.get("requirements") or []:
-            req = requirements.get(re.sub(r"\s+", "", str(ref)).casefold())
-            if req and req["ref_id"] not in {r["ref_id"] for r in refs}:
-                refs.append({**req, "state": "preliminary"})
-            elif not req:
-                unknown.append(_words(ref)[:40])
         kept.append({"asset_id": asset["id"], "asset": asset["name"], "existing": existing,
                      "existing_name": known["name"] if known else None, "summary": title, "consequence": consequence,
                      "why": why, "statement": _statement(threat, asset["name"], weak, consequence),
                      "threat": {k: threat.get(k) for k in ("key", "name", "agent", "event", "outcome", "candidate")},
                      "weakness": {k: weak.get(k) for k in ("id", "description", "hb_state", "asset_link")},
-                     "requirements": refs, "requirements_not_in_framework": unknown,
                      "sources": ["step 13 threat " + threat["key"], "step 14 weakness " + weak["id"]],
                      "assumptions": ([f"threat {threat['key']} is a candidate, not a catalogue threat"]
                                      if threat.get("candidate") else [])
@@ -1498,8 +1551,6 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
     threats, weaknesses = hb["threats"]["threats"], hb["weaknesses"]["items"]
     prior = prior_scenarios(user, case)
     prior_by_key = {p["key"]: p for p in prior}
-    requirements = hcur.requirement_index(case)
-    req_sha = hs._digest(sorted(requirements))
     groups = []
     for a in assets_list:
         own_t = [t for t in threats if t["asset_id"] == a["id"]]
@@ -1507,7 +1558,7 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
             continue
         own_w = [w for w in weaknesses if w.get("asset_id") == a["id"]]
         own_p = [p for p in prior if a["id"] in {x["id"] for x in p["assets"]}]
-        inputs = {"rule": SCEN_RULE, "asset": a["id"], "requirements": req_sha,
+        inputs = {"rule": SCEN_RULE, "asset": a["id"],
                   "threats": [[t["key"], t["name"], t["event"], t["outcome"]] for t in own_t],
                   "weaknesses": [[w["id"], w["description"], w["hb_state"]] for w in own_w],
                   "prior": [[p["key"], p["name"]] for p in own_p]}
@@ -1525,18 +1576,17 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
                                 "outcome": t["outcome"]} for t in group["threats"]],
                    "weaknesses": [{"id": w["id"], "description": w["description"], "verification": w["hb_state"]}
                                   for w in group["weaknesses"]],
-                   "existing_scenarios": [{"key": p["key"], "name": p["name"]} for p in group["prior"]],
-                   "requirements": [{"ref": r["ref_id"], "name": r["name"][:60]} for r in requirements.values()]}
+                   "existing_scenarios": [{"key": p["key"], "name": p["name"]} for p in group["prior"]]}
         schema = _scen_schema([t["key"] for t in group["threats"]], [w["id"] for w in group["weaknesses"]],
                               [p["key"] for p in prior])
         output = _model_call(model.get(), system_prompt=SCEN_SYSTEM, payload=_with_reason(payload, reason),
                              schema=schema, schema_name="sico_handbook_scenarios_v1", max_tokens=4000)
         output = {"scenarios": [{**x, "asset": "A1"} for x in output.get("scenarios") or []]}
-        kept, removed = gate_scenarios(output, {"A1": a}, group["threats"], group["weaknesses"], prior_by_key,
-                                       requirements)
+        kept, removed = gate_scenarios(output, {"A1": a}, group["threats"], group["weaknesses"], prior_by_key)
         return {"items": kept, "removed": removed}
 
     run = _run_next(hb, "hb15", groups, restart=restart, call=call)
+    related = related_requirements(user, case, hb, [w for w in weaknesses if w.get("asset_id")])
     waiting = [{"id": w["id"], "description": w["description"], "asset": w.get("asset") or "",
                 "state": WAITING_FOR_ASSET} for w in weaknesses if not w.get("asset_id")]
     teams_of = {a["id"]: set(a["owner_teams"]) for a in hcur.platform_assets(user, case)}
@@ -1555,7 +1605,9 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
             seen.add(triple)
             owner, note = hp.drl_owner(hb, [{"kind": "asset", "id": it["asset_id"], "name": it["asset"]}], teams_of)
             crit, pending = _criticality(rows.get(it["asset_id"]))
-            row = {**it, "owner": owner, "owner_name": (stakeholders.get(owner) or {}).get("person") or owner,
+            reqs = related.get(it["weakness"]["id"]) or []
+            row = {**it, "requirements": reqs, "requirements_state": "preliminary" if reqs else TO_BE_LINKED,
+                   "owner": owner, "owner_name": (stakeholders.get(owner) or {}).get("person") or owner,
                    "owner_note": note, "criticality": crit, "criticality_pending": pending}
             if it["existing"] == NEW_SCENARIO:
                 items.append({**row, "key": f"D{len(items) + 1}"})
@@ -1563,10 +1615,10 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
                 links.append({**row, "key": f"L{len(links) + 1}"})
     draft = {"items": items, "links": links, "prior": prior, "removed": removed, "progress": run["progress"],
              "needs_review": run["needs_review"], "waiting_for_asset": waiting,
-             "reused": run["reused"], "formula": FORMULA, "six_questions": list(SIX_QUESTIONS), "drafted_at": _now(),
+             "reused": run["reused"], "formula": FORMULA, "requirements_note": REQUIREMENTS_NOTE, "six_questions": list(SIX_QUESTIONS), "drafted_at": _now(),
              "result_keys": [g["key"] for g in groups],
              "note": "Scenarios are possibilities of harm, not incidents (HB p.15). Not rated here: ratings come in "
-                     "step 17. Requirements are a preliminary mapping (HB p.16). A link to an existing scenario is "
+                     "step 17. Related requirements are preliminary (HB p.16). A link to an existing scenario is "
                      "kept in the case only when you accept it; the platform record is not changed."}
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
@@ -1618,6 +1670,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links) -> dict:
         body = {"scenarios": out, "links": links, "existing": existing, "requests": requests, "findings": [],
                 "needs_review": draft.get("needs_review", []), "waiting_for_asset": draft.get("waiting_for_asset", []),
                 "formula": draft["formula"], "note": draft["note"], "result_keys": draft["result_keys"],
+                "requirements_note": draft.get("requirements_note"),
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,
                              {"scenarios": len(out), "links": len(links), "requests": len(requests), "findings": 0})
