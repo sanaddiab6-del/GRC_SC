@@ -3511,7 +3511,7 @@
                                     {/each}
                                 </tbody>
                             </table>
-                            <details class="cs-skipped" open={thAdd.length > 0}><summary>Add a threat from the catalogue (assessment lead){thAdd.length ? ` · ${thAdd.length} to add` : ''}</summary>
+                            <details class="cs-skipped"><summary>Add a threat from the catalogue (assessment lead){thAdd.length ? ` · ${thAdd.length} to add` : ''}</summary>
                                 <p class="cs-note">Catalogue threats only (no free text); stored as “added by the assessment lead on &lt;date&gt;” when you confirm (new version).</p>
                                 <div class="hb-actions">
                                     <select value={thAddAsset} disabled={hbBusy} aria-label="Asset for the added threat" onchange={(e) => { thAddAsset = (e.currentTarget as HTMLSelectElement).value; }}><option value="">asset…</option>{#each td.rows as row (row.asset_id)}<option value={row.asset_id}>{row.asset}</option>{/each}</select>
