@@ -3478,7 +3478,8 @@
                                                 <td>“{t.quote}”<span class="cs-note">{t.source.kind}</span></td>
                                             </tr>
                                         {/each}
-                                        {#if row.done && !row.threats.length}<tr><td>{row.asset}<span class="cs-note">{row.criticality_pending ? 'criticality pending' : `criticality ${row.criticality}`}</span></td><td colspan="4" class="cs-note">No catalogue threat supported by this asset's context.</td></tr>{/if}
+                                        {#if row.needs_review}<tr><td>{row.asset}<span class="cs-note">{row.criticality_pending ? 'criticality pending' : `criticality ${row.criticality}`}</span></td><td colspan="4"><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts; “Start again” tries this asset again</span></td></tr>
+                                        {:else if row.done && !row.threats.length}<tr><td>{row.asset}<span class="cs-note">{row.criticality_pending ? 'criticality pending' : `criticality ${row.criticality}`}</span></td><td colspan="4" class="cs-note">No catalogue threat supported by this asset's context.</td></tr>{/if}
                                     {/each}
                                 </tbody>
                             </table>
@@ -3537,6 +3538,7 @@
                                 </div>
                                 {#if wd.hypotheses}
                                     <p class="cs-note">{wd.hypotheses.progress.done} of {wd.hypotheses.progress.total} groups processed · {wd.hypotheses.reused ? 'stored results reused: no new AI call · ' : ''}{wd.hypotheses.note}</p>
+                                    {#if (wd.hypotheses.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {wd.hypotheses.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
                                     {#if wd.hypotheses.removed.length}
                                         <ul class="un-list">{#each wd.hypotheses.removed as r, k (k)}<li>Removed: {r.asset} — "{r.weakness}" ({String(r.reason).replace(/_/g, ' ')})</li>{/each}</ul>
                                     {/if}
@@ -3572,6 +3574,7 @@
                         {#if hbCase.scenarios_draft}
                             {@const sd = hbCase.scenarios_draft}
                             <p class="cs-note">{sd.progress.done} of {sd.progress.total} assets processed · {sd.reused ? 'stored results reused: no new AI call · ' : ''}{sd.note}</p>
+                            {#if (sd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">not processed after two attempts: {sd.needs_review.join(', ')} · “Start again” tries them again</span></p>{/if}
                             <table class="ss-files">
                                 <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements</th></tr></thead>
                                 <tbody>

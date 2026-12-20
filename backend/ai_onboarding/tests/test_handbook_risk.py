@@ -346,6 +346,50 @@ class HandbookThreatTests(HandbookRiskBase):
         self.assertEqual(risk_records(), records)
 
 
+    def test_a_failed_call_is_retried_with_its_reason_then_the_asset_needs_review_and_the_run_goes_on(self):
+        import json
+
+        from ai_onboarding.llm_errors import AiProviderExecutionError
+
+        case = self.with_classification()
+        assets, _units, _org = self.units(case)
+        gw, wallet = assets[0], assets[1]
+        seen = {}
+
+        def answer(p):
+            name = p["assets"][0]["name"]
+            seen.setdefault(name, []).append(p.get("previous_answer_refused"))
+            if name == gw["name"]:  # no answer, twice
+                raise AiProviderExecutionError("ai_provider_request_failed", "The request timed out.")
+            if name == wallet["name"] and len(seen[name]) == 1:  # off the schema once
+                return {"threats": [{"ref": "ICT-001"}], "candidates": []}
+            return {"threats": [], "candidates": []}
+
+        before, records = grc_state(), risk_records()
+        draft = run_all(self, "threats_draft", case, sel=scripted(answer))  # every request answers 200
+        self.assertEqual((len(seen[gw["name"]]), len(seen[wallet["name"]])), (2, 2))
+        self.assertEqual(sum(len(v) for v in seen.values()), 22)  # 18 assets once, two assets twice
+        self.assertIsNone(seen[wallet["name"]][0])
+        self.assertIn("threats/0", seen[wallet["name"]][1])  # the retry carries the reason; the task is unchanged
+        self.assertIn("ai_provider_request_failed", seen[gw["name"]][1])
+        rows = {r["asset_id"]: r for r in draft["rows"]}
+        self.assertEqual((rows[gw["id"]]["needs_review"], rows[gw["id"]]["done"]), (True, True))
+        self.assertEqual(draft["needs_review"], [gw["name"]])
+        self.assertTrue(all(r["done"] for r in draft["rows"]))  # the run went on with every other asset
+        self.assertEqual(draft["progress"]["done"], 20)
+        self.assertNotIn("timed out", json.dumps(draft))  # the user never sees an AI error
+        saved = self.ok(action="confirm_threats", case_id=str(case.pk), data={})["result"]
+        self.assertEqual(saved["needs_review"], [gw["name"]])
+        # "Start again" tries the asset that needs review again (its result was never stored); the rest is reused.
+        again = scripted(lambda p: {"threats": [], "candidates": []})
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=again):
+            redo = self.ok(action="threats_draft", case_id=str(case.pk), data={"restart": True})["draft"]
+        self.assertEqual([c["user_payload"]["assets"][0]["name"] for c in again.provider.calls], [gw["name"]])
+        self.assertEqual((redo["needs_review"], redo["progress"]["done"]), ([], 20))
+        self.assertEqual(grc_state(), before)
+        self.assertEqual(risk_records(), records)
+
+
 class HandbookWeaknessTests(HandbookRiskBase):
     def draft(self, case):
         with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):
@@ -472,6 +516,34 @@ class HandbookWeaknessTests(HandbookRiskBase):
         self.assertEqual(saved["findings"], [])
         self.assertEqual(grc_state(), before)
         self.assertEqual(risk_records(), records)
+
+
+    def test_one_group_that_keeps_failing_needs_review_and_the_other_groups_are_done(self):
+        import json
+
+        from ai_onboarding.llm_errors import AiProviderExecutionError
+        from core.models import Evidence
+
+        case = self.with_classification()
+        self.draft(case)
+        register = Evidence.objects.get(name=next(f[1] for f in ds.FILES if f[0] == "supplier_register.xlsx"),
+                                        folder=self.domain)
+        calls = []
+
+        def answer(p):
+            calls.append(p["asset"])
+            if p["asset"] == "Customer records (DUMMY)":
+                raise AiProviderExecutionError("local_ai_provider_schema_mismatch", "The AI response does not match.")
+            return {"weaknesses": []}
+
+        hyp = run_all(self, "propose_weaknesses", case, sel=scripted(answer), data={"evidence_ids": [str(register.pk)]})
+        self.assertEqual(calls.count("Customer records (DUMMY)"), 2)
+        self.assertEqual(hyp["needs_review"], ["Customer records (DUMMY)"])
+        self.assertEqual(hyp["progress"]["done"], hyp["progress"]["total"])
+        self.assertEqual(len(calls), hyp["progress"]["total"] + 1)  # every other group once
+        self.assertNotIn("does not match", json.dumps(hyp))
+        saved = self.ok(action="confirm_weaknesses", case_id=str(case.pk), data={})["result"]
+        self.assertEqual(saved["findings"], [])
 
 
 class PayloadProvider:
@@ -625,6 +697,29 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.SCEN_STAGE).count(), 2)
         self.assertEqual(grc_state(), before)
         self.assertEqual(risk_records(), records)
+
+    def test_one_asset_that_keeps_failing_needs_review_and_the_register_can_still_be_confirmed(self):
+        from ai_onboarding.llm_errors import AiProviderExecutionError
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr, ad = "Customer records (DUMMY)", "Active Directory (DUMMY)"
+
+        def answer(p):
+            if p["asset"]["name"] == ad:
+                raise AiProviderExecutionError("ai_provider_request_failed", "The request timed out.")
+            if p["asset"]["name"] == cr:
+                return {"scenarios": [{"threat": t[(cr, "ICT-003")], "weakness": w["supplier"],
+                                       "summary": "Customer data exposure through the outsourced call center",
+                                       "consequence": "exposure of customer data", "requirements": [],
+                                       "existing": "new", "why": "The call center has remote access."}]}
+            return {"scenarios": []}
+
+        sel = scripted(answer)
+        draft = run_all(self, "scenarios_draft", case, sel=sel)
+        self.assertEqual(len(sel.provider.calls), 4)  # wallet, customer records once; Active Directory twice
+        self.assertEqual((draft["needs_review"], draft["progress"]["done"], len(draft["items"])), ([ad], 3, 1))
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={})["result"]
+        self.assertEqual((saved["needs_review"], [s["asset"] for s in saved["scenarios"]]), ([ad], [cr]))
 
     def test_every_threat_with_every_weakness_of_an_asset_is_removed(self):
         asset = {"id": "a1", "name": "Server"}

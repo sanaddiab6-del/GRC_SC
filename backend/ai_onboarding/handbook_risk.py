@@ -311,8 +311,16 @@ def methodology_state(case) -> dict:
 # for several assets did not fit the local model's output limit). At most one model call per server request: the
 # page calls again until every asset is done (R5), so a request stays short. Each asset's result is stored under its
 # R2 key and reused; code merges the per-asset results and removes duplicates.
+#
+# A failed call (no answer, or an answer off the schema) is retried automatically on the next request, with the
+# reason it was refused; the rules are never relaxed. A second failure marks that asset "needs review" quietly and
+# the run goes on with the next asset: the page never stops on one failure and shows no AI error (product rule,
+# 2026-12-01). "Start again" retries the assets that need review (their result was never stored).
 
 DONE = "done"
+RETRY = "retry"
+NEEDS_REVIEW = "needs review"
+MAX_ATTEMPTS = 2
 
 
 class _Selection:
@@ -344,9 +352,24 @@ def _model_call(selection, *, system_prompt: str, payload: dict, schema: dict, s
     return output
 
 
+def _failure(exc) -> str:
+    """Why a call failed, in words the model can act on (the schema rule and the place), never the output."""
+    from . import org_understanding as ou
+
+    detail = ou.failure_detail(exc)
+    code = getattr(exc, "error_code", None) or type(exc).__name__
+    where = f" at {detail['path']}" if detail.get("path") else ""
+    return f"{code}{where}: {detail.get('reason', '')}"[:300]
+
+
 def _run_next(hb, step: str, groups: list[dict], *, restart: bool, call) -> dict:
     """Advance a per-asset run by at most one model call. groups: [{"id", "label", "key", "inputs"}] in order;
-    call(group, reason) returns the result to store. The caller saves the run under its lock (_save_run)."""
+    call(group, reason) returns the result to store. A failed call is retried on the next request with its reason;
+    after MAX_ATTEMPTS the asset is "needs review" and the run goes on. The caller saves the run (_save_run)."""
+    from jsonschema import ValidationError
+
+    from .llm_errors import AiProviderError
+
     keys = {g["id"]: g["key"] for g in groups}
     state = {} if restart else {k: v for k, v in ((hb.get("ai_runs") or {}).get(step) or {}).items()
                                 if v.get("key") == keys.get(k)}
@@ -357,17 +380,31 @@ def _run_next(hb, step: str, groups: list[dict], *, restart: bool, call) -> dict
             results[g["id"]] = stored
             if (state.get(g["id"]) or {}).get("state") != DONE:
                 state[g["id"]] = {"key": g["key"], "state": DONE, "called": False}
-    pending = [g for g in groups if g["id"] not in results]
+    pending = [g for g in groups if g["id"] not in results and (state.get(g["id"]) or {}).get("state") != NEEDS_REVIEW]
     new = None
     if pending:
         g = pending[0]
-        result = call(g, None)
-        results[g["id"]] = result
-        state[g["id"]] = {"key": g["key"], "state": DONE, "called": True}
-        new = (g, result)
-    done = sum(1 for g in groups if g["id"] in results)
+        before = state.get(g["id"]) or {}
+        attempt = before.get("attempts", 0) + 1
+        try:
+            result = call(g, before.get("reason") if before.get("state") == RETRY else None)
+        except (AiProviderError, TimeoutError, ValidationError, ValueError) as exc:
+            state[g["id"]] = {"key": g["key"], "state": RETRY if attempt < MAX_ATTEMPTS else NEEDS_REVIEW,
+                              "attempts": attempt, "reason": _failure(exc), "called": True}
+        else:
+            results[g["id"]] = result
+            state[g["id"]] = {"key": g["key"], "state": DONE, "called": True, "attempts": attempt}
+            new = (g, result)
+    review = [g["label"] for g in groups if g["id"] not in results
+              and (state.get(g["id"]) or {}).get("state") == NEEDS_REVIEW]
+    done = sum(1 for g in groups if g["id"] in results) + len(review)
     return {"results": results, "state": state, "new": new, "reused": not any(v.get("called") for v in state.values()),
+            "needs_review": review,
             "progress": {"done": done, "total": len(groups), "current": [g["label"] for g in pending[:1]]}}
+
+
+def _review_ids(run: dict) -> set:
+    return {k for k, v in run["state"].items() if v.get("state") == NEEDS_REVIEW and k not in run["results"]}
 
 
 def _save_run(hb, step: str, run: dict) -> None:
@@ -593,11 +630,13 @@ def threats_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         for a in assets:
             crit, pending_crit = _criticality(rows.get(a["id"]))
             got = run["results"].get(a["id"])
+            review = a["id"] in _review_ids(run)
             rows_out.append({"asset_id": a["id"], "asset": a["name"], "criticality": crit,
-                             "criticality_pending": pending_crit, "done": got is not None,
+                             "criticality_pending": pending_crit, "done": got is not None or review,
+                             "needs_review": review,
                              "threats": [{**t, "criticality_pending": pending_crit} for t in (got or {}).get("threats", [])],
                              "removed": (got or {}).get("removed", [])})
-        draft = {"rows": rows_out, "progress": run["progress"],
+        draft = {"rows": rows_out, "progress": run["progress"], "needs_review": run["needs_review"],
                  "catalogue": {"urn": CATALOGUE_URN, "threats": len(catalogue),
                                "version": catalogue[0]["library_version"]},
                  "drafted_at": _now(),
@@ -609,7 +648,11 @@ def threats_draft(user, case_id, *, selection=None, restart: bool = False) -> di
 
 
 def _with_reason(payload: dict, reason: str | None) -> dict:
-    return payload
+    """The retry carries the reason the previous answer was refused; the task and the rules stay the same."""
+    if not reason:
+        return payload
+    return {**payload, "previous_answer_refused": f"Your previous answer was refused ({reason}). Answer again: follow "
+                                                  "the schema and every rule exactly."}
 
 
 def confirm_threats(user, case_id, *, drop, relevance, keep_candidates) -> dict:
@@ -642,6 +685,7 @@ def confirm_threats(user, case_id, *, drop, relevance, keep_candidates) -> dict:
                             "uncertainty": "possible event, not an incident (HB p.13)",
                             "identified_on": draft["drafted_at"][:10]})
         body = {"threats": out, "catalogue": draft["catalogue"], "findings": [], "note": draft["note"],
+                "needs_review": draft.get("needs_review", []),
                 "assets": len(draft["rows"]),
                 "criticality_pending": sorted({t["asset"] for t in out if t["criticality_pending"]})}
         return hcur._confirm(user, case, hb, "threats", THREAT_STAGE, body,
@@ -1243,7 +1287,8 @@ def propose_weaknesses(user, case_id, *, evidence_ids, selection, restart: bool 
             items.append(it)
         removed += got["removed"]
     out = {"items": [{**it, "key": f"H{i + 1}"} for i, it in enumerate(items)], "removed": removed, "files": files,
-           "progress": run["progress"], "reused": run["reused"], "proposed_at": _now(),
+           "progress": run["progress"], "needs_review": run["needs_review"], "reused": run["reused"],
+           "proposed_at": _now(),
            "note": "Hypotheses only: the status is set by code (reported from a file, suspected from an observation); "
                    "each one is a request for confirmation, never a finding."}
     with transaction.atomic():
@@ -1483,6 +1528,7 @@ def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
             else:
                 links.append({**row, "key": f"L{len(links) + 1}"})
     draft = {"items": items, "links": links, "prior": prior, "removed": removed, "progress": run["progress"],
+             "needs_review": run["needs_review"],
              "reused": run["reused"], "formula": FORMULA, "six_questions": list(SIX_QUESTIONS), "drafted_at": _now(),
              "result_keys": [g["key"] for g in groups],
              "note": "Scenarios are possibilities of harm, not incidents (HB p.15). Not rated here: ratings come in "
@@ -1536,6 +1582,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links) -> dict:
         existing = [{**p, "links": [{"threat": l["threat"]["key"], "weakness": l["weakness"]["id"], "key": l["key"]}
                                     for l in links if l["existing"] == p["key"]]} for p in draft["prior"]]
         body = {"scenarios": out, "links": links, "existing": existing, "requests": requests, "findings": [],
+                "needs_review": draft.get("needs_review", []),
                 "formula": draft["formula"], "note": draft["note"], "result_keys": draft["result_keys"],
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,
