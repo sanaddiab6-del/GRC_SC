@@ -171,6 +171,9 @@
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
     let thRel = $state<Record<string, string>>({});
+    let thAdd = $state<{ asset_id: string; threat: string }[]>([]);
+    let thAddAsset = $state('');
+    let thAddThreat = $state('');
     let thProgress = $state('');
     let wkDrop = $state<string[]>([]);
     let wkStates = $state<Record<string, string>>({});
@@ -1771,12 +1774,17 @@
     function identifyThreats(restart = false) {
         void s2Run(async () => {
             await aiLoop('threats_draft', { restart }, (t) => { thProgress = t; });
-            thDrop = []; thKeep = []; thRel = {};
+            thDrop = []; thKeep = []; thRel = {}; thAdd = [];
             s2Notice = 'Threats proposed from the loaded catalogue (AI; every quote checked by code). Review them, then confirm.';
         });
     }
+    function addCatalogueThreat() {
+        if (!thAddAsset || !thAddThreat) return;
+        if (!thAdd.some((x) => x.asset_id === thAddAsset && x.threat === thAddThreat)) thAdd = [...thAdd, { asset_id: thAddAsset, threat: thAddThreat }];
+        thAddThreat = '';
+    }
     function confirmThreats() {
-        s2Action('confirm_threats', { drop: thDrop, keep_candidates: thKeep, relevance: thRel },
+        s2Action('confirm_threats', { drop: thDrop, keep_candidates: thKeep, relevance: thRel, add: thAdd },
             'Threat catalogue of the assessment confirmed by you (step 13). Nothing was written to the platform.');
     }
     function whyConfirmThreats(): string {
@@ -3503,6 +3511,15 @@
                                     {/each}
                                 </tbody>
                             </table>
+                            <details class="cs-skipped" open={thAdd.length > 0}><summary>Add a threat from the catalogue (assessment lead){thAdd.length ? ` · ${thAdd.length} to add` : ''}</summary>
+                                <p class="cs-note">Catalogue threats only (no free text); stored as “added by the assessment lead on &lt;date&gt;” when you confirm (new version).</p>
+                                <div class="hb-actions">
+                                    <select value={thAddAsset} disabled={hbBusy} aria-label="Asset for the added threat" onchange={(e) => { thAddAsset = (e.currentTarget as HTMLSelectElement).value; }}><option value="">asset…</option>{#each td.rows as row (row.asset_id)}<option value={row.asset_id}>{row.asset}</option>{/each}</select>
+                                    <select value={thAddThreat} disabled={hbBusy} aria-label="Catalogue threat to add" onchange={(e) => { thAddThreat = (e.currentTarget as HTMLSelectElement).value; }}><option value="">catalogue threat…</option>{#each hbCase.threat_choices ?? [] as c (c.urn)}<option value={c.ref_id || c.urn}>{c.ref_id} {c.name}</option>{/each}</select>
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !thAddAsset || !thAddThreat} onclick={addCatalogueThreat}>Add to the list</button>
+                                </div>
+                                {#if thAdd.length}<ul class="un-list">{#each thAdd as x, k (k)}<li>{td.rows.find((r: Record<string, any>) => r.asset_id === x.asset_id)?.asset}: {x.threat} {(hbCase.threat_choices ?? []).find((c: Record<string, any>) => c.ref_id === x.threat || c.urn === x.threat)?.name ?? ''} <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { thAdd = thAdd.filter((_, j) => j !== k); }}>remove</button></li>{/each}</ul>{/if}
+                            </details>
                             {#if td.rows.some((r: Record<string, any>) => r.removed.length)}
                                 <details class="hb-removed"><summary>Removed by the checks ({td.rows.reduce((n: number, r: Record<string, any>) => n + r.removed.length, 0)})</summary>
                                     <ul>{#each td.rows as row (row.asset_id)}{#each row.removed as r, k (k)}<li>{row.asset}: {r.threat} — {r.reason}</li>{/each}{/each}</ul>
@@ -3514,7 +3531,7 @@
                             </div>
                         {/if}
                         {#if hbCase.threats}
-                            <p class="cs-note">Confirmed by {hbCase.threats.confirmed_by_email} on {personDate(hbCase.threats.confirmed_at)} · {hbCase.threats.threats.length} threats{hbCase.threats.criticality_pending.length ? ` · criticality pending for ${hbCase.threats.criticality_pending.length} assets` : ''} · findings: 0 · nothing written to the platform.</p>
+                            <p class="cs-note">Confirmed by {hbCase.threats.confirmed_by_email} on {personDate(hbCase.threats.confirmed_at)} · {hbCase.threats.threats.length} threats{hbCase.threats.added_by_lead ? ` (${hbCase.threats.added_by_lead} added by the assessment lead: ${hbCase.threats.threats.filter((t: Record<string, any>) => t.added_by).map((t: Record<string, any>) => `${t.asset} — ${t.threat.ref_id} ${t.name}`).join('; ')})` : ''}{hbCase.threats.criticality_pending.length ? ` · criticality pending for ${hbCase.threats.criticality_pending.length} assets` : ''} · findings: 0 · nothing written to the platform.</p>
                         {/if}
                     {/if}
                 </div>

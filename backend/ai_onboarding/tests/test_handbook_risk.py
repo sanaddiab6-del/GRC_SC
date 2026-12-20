@@ -814,6 +814,35 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertFalse(any(row["id"] in v for k, v in by_asset.items() if k != "Production wallet database (DUMMY)"))
         self.assertNotIn(row["id"], {x["id"] for x in draft["waiting_for_asset"]})
 
+    def test_the_lead_adds_a_catalogue_threat_to_an_asset_and_confirms_a_new_version(self):
+        from django.utils import timezone
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr = "Customer records (DUMMY)"
+        v1 = case.plan["handbook"]["threats"]["threats"]
+        cr_id = next(x["asset_id"] for x in v1 if x["asset"] == cr)
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertEqual(len(view["threat_choices"]), 23)  # the loaded catalogue only
+        for bad in ([{"asset_id": cr_id, "threat": "Aliens land on the data center"}],
+                    [{"asset_id": "not-an-asset", "threat": "ICT-002"}],
+                    [{"asset_id": cr_id, "threat": "ICT-003"}],  # already listed for this asset
+                    "ICT-002"):
+            res = self.call(action="confirm_threats", case_id=str(case.pk), data={"add": bad})
+            self.assertEqual((res.status_code, res.data["code"]), (400, "threat_add"))
+        res = self.ok(action="confirm_threats", case_id=str(case.pk),
+                      data={"add": [{"asset_id": cr_id, "threat": "ICT-002", "relevance": "high"}]})["result"]
+        [added] = [x for x in res["threats"] if x.get("added_by")]
+        self.assertEqual((res["version"], res["added_by_lead"], added["asset"], added["threat"]["ref_id"],
+                          added["candidate"], added["relevance"], added["quote"]),
+                         (2, 1, cr, "ICT-002", False, "high", None))
+        self.assertEqual(added["state"], f"added by the assessment lead on {timezone.localdate().isoformat()}")
+        self.assertEqual([(x["key"], x["ref"]) for x in res["threats"] if not x.get("added_by")],
+                         [(x["key"], x["ref"]) for x in v1])  # the confirmed threats keep their keys
+        sel = scripted(lambda p: {"scenarios": []})
+        run_all(self, "scenarios_draft", case, sel=sel)
+        [call] = [c for c in sel.provider.calls if c["user_payload"]["asset"]["name"] == cr]
+        self.assertIn(added["key"], [x["key"] for x in call["user_payload"]["threats"]])  # step 15 uses it
+
     def test_the_lead_links_requirements_of_the_case_framework_with_the_picker(self):
         from django.utils import timezone
 

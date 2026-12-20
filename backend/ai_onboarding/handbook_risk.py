@@ -669,9 +669,13 @@ def _with_reason(payload: dict, reason: str | None) -> dict:
                                                   "the schema and every rule exactly."}
 
 
-def confirm_threats(user, case_id, *, drop, relevance, keep_candidates) -> dict:
+def confirm_threats(user, case_id, *, drop, relevance, keep_candidates, add=None) -> dict:
     """The person confirms the threat catalogue of the assessment: drops proposals, sets relevance, keeps
-    candidates (still marked as candidates). Every asset must have been processed first."""
+    candidates (still marked as candidates) and may add a threat of the loaded catalogue to any asset of the
+    register (add: [{"asset_id", "threat": catalogue ref or urn, "relevance"}]; catalogue only, no free text).
+    Every asset must have been processed first."""
+    if add is not None and not isinstance(add, list):
+        raise hc.CaseError("The threats to add must be a list.", code="threat_add")
     drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
     keep = {str(k) for k in keep_candidates or []} if isinstance(keep_candidates, list) else set()
     relevance = relevance if isinstance(relevance, dict) else {}
@@ -698,12 +702,44 @@ def confirm_threats(user, case_id, *, drop, relevance, keep_candidates) -> dict:
                             "state": CANDIDATE if t["candidate"] else "confirmed by the assessment lead",
                             "uncertainty": "possible event, not an incident (HB p.13)",
                             "identified_on": draft["drafted_at"][:10]})
+        if add:
+            assets, rows = _require_assets(hb)
+            register = {a["id"]: a for a in assets}
+            catalogue = {k: t for t in catalogue_threats() for k in (t["ref_id"], t["urn"]) if k}
+            today = timezone.localdate().isoformat()
+            for x in add:
+                x = x if isinstance(x, dict) else {}
+                asset = register.get(str(x.get("asset_id") or ""))
+                threat = catalogue.get(str(x.get("threat") or "").strip())
+                if asset is None or threat is None:
+                    raise hc.CaseError("A threat can be added only from the loaded threat catalogue, to an asset of "
+                                       "the register (step 10).", code="threat_add")
+                if any(t["asset_id"] == asset["id"] and (t.get("threat") or {}).get("urn") == threat["urn"]
+                       for t in out):
+                    raise hc.CaseError(f"{asset['name']}: {threat['ref_id']} {threat['name']} is already listed.",
+                                       code="threat_add")
+                level = x.get("relevance") or "medium"
+                if level not in RELEVANCE:
+                    raise hc.CaseError(f"{asset['name']}: relevance must be high, medium or low.", code="relevance")
+                n += 1
+                pending = _criticality(rows.get(asset["id"]))[1]
+                out.append({"asset_id": asset["id"], "asset": asset["name"],
+                            "threat": {k: threat[k] for k in ("id", "urn", "ref_id", "name")}, "name": threat["name"],
+                            "candidate": False, "agent": "", "event": threat["name"], "outcome": "",
+                            "why": "added by the assessment lead from the threat catalogue", "relevance": level,
+                            "quote": None, "source": {"kind": "assessment lead", "text": "", "locator": None},
+                            "criticality_pending": pending, "key": f"T-{n:03d}",
+                            "ref": f"{asset['id']}:lead:{threat['ref_id'] or threat['urn']}",
+                            "state": f"added by the assessment lead on {today}", "added_by": "the assessment lead",
+                            "uncertainty": "possible event, not an incident (HB p.13)", "identified_on": today})
         body = {"threats": out, "catalogue": draft["catalogue"], "findings": [], "note": draft["note"],
                 "needs_review": draft.get("needs_review", []),
                 "assets": len(draft["rows"]),
                 "criticality_pending": sorted({t["asset"] for t in out if t["criticality_pending"]})}
+        body["added_by_lead"] = sum(1 for t in out if t.get("added_by"))
         return hcur._confirm(user, case, hb, "threats", THREAT_STAGE, body,
                              {"threats": len(out), "candidates": sum(1 for t in out if t["candidate"]),
+                              "added_by_lead": body["added_by_lead"],
                               "assets": len(draft["rows"]), "findings": 0})
 
 
@@ -1717,6 +1753,7 @@ def risk_view(user, case, hb) -> dict:
             "methodology_reason": state["reason"],
             "previous_methodologies": len(hb.get("previous_methodologies", [])),
             "threats": hb.get("threats"), "threats_draft": _draft_view(hb.get("threats_draft")),
+            "threat_choices": _threat_choices() if hb.get("threats_draft") else [],
             "previous_threats": len(hb.get("previous_threats", [])),
             "weaknesses": hb.get("weaknesses"), "weaknesses_draft": hb.get("weaknesses_draft"),
             "previous_weaknesses": len(hb.get("previous_weaknesses", [])),
@@ -1725,6 +1762,14 @@ def risk_view(user, case, hb) -> dict:
                                      for r in hcur.requirement_index(case).values()]
                                     if hb.get("scenarios_draft") else []),
             "previous_scenarios": len(hb.get("previous_scenarios", []))}
+
+
+def _threat_choices() -> list[dict]:
+    """The loaded catalogue's threats the lead may add in step 13 (catalogue only)."""
+    try:
+        return [{"ref_id": t["ref_id"], "urn": t["urn"], "name": t["name"]} for t in catalogue_threats()]
+    except hc.CaseError:
+        return []
 
 
 def _draft_view(draft):

@@ -37,7 +37,8 @@ S5 (handbook steps 12-15, see handbook_risk.py), after the RACI; no platform ris
 action "methodology_draft": code proposal of the methodology from the loaded matrix and existing registers (step 12).
 action "submit_methodology": the methodology request: native ValidationFlow to the RACI's sponsor (Q1).
 action "threats_draft":     AI picks catalogue threats for one asset per call, one call per request (step 13, R5).
-action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept).
+action "confirm_threats":   the person confirms the threat catalogue (drops, relevance, candidates kept, catalogue
+                    threats added by the lead).
 action "weaknesses_draft":  code part of the weakness register: report vs records, departures vs accounts (step 14).
 action "confirm_weaknesses": the person confirms the register (statuses, drops, the asset of a weakness that has
                     none); proposals stay proposals.
@@ -231,7 +232,7 @@ class HandbookCaseView(APIView):
                     data.get("fields"), dict) else {}, notes=values["notes"])
             elif action == "confirm_threats":
                 done = hr.confirm_threats(user, case_id, drop=data.get("drop"), relevance=data.get("relevance"),
-                                          keep_candidates=data.get("keep_candidates"))
+                                          keep_candidates=data.get("keep_candidates"), add=data.get("add"))
             elif action == "weaknesses_draft":
                 done = hr.weaknesses_draft(user, case_id)
             elif action == "confirm_weaknesses":
