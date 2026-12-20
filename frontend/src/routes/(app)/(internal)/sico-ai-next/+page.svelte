@@ -180,7 +180,7 @@
     let wkNotes = $state<Record<string, string>>({});
     let wkAssets = $state<Record<string, string>>({});
     let wkPick = $state<string[]>([]);
-    let scDrop = $state<string[]>([]);
+    let scDrop = $state<Record<string, string>>({});
     let wkProgress = $state('');
     let scProgress = $state('');
     let scAccept = $state<string[]>([]);
@@ -1833,7 +1833,7 @@
     function draftScenarios(restart = false) {
         void s2Run(async () => {
             await aiLoop('scenarios_draft', { restart }, (t) => { scProgress = t; });
-            scDrop = []; scAccept = []; scReqs = {}; scReqText = {}; scAdd = [];
+            scDrop = {}; scAccept = []; scReqs = {}; scReqText = {}; scAdd = [];
             s2Notice = 'Risk scenarios drafted (AI, one asset at a time; code checks every link and writes the statement). Not rated; nothing was changed in the platform.';
         });
     }
@@ -1878,7 +1878,8 @@
         if (!hbCase?.scenarios_draft) return 'Draft the risk scenarios first.';
         const d = hbCase.scenarios_draft;
         if (d.progress && d.progress.done < d.progress.total) return `${d.progress.total - d.progress.done} assets are not processed yet: continue the drafting.`;
-        if (d.items.every((it: Record<string, any>) => scDrop.includes(it.key)) && !scAccept.length && !scAdd.length) return 'Keep at least one scenario or accept one link.';
+        for (const [k, why] of Object.entries(scDrop)) if (why.trim().length < 10) return `${k}: give the reason for dropping it (at least 10 characters).`;
+        if (d.items.every((it: Record<string, any>) => it.key in scDrop) && !scAccept.length && !scAdd.length) return 'Keep at least one scenario or accept one link.';
         return '';
     }
     function evidenceText(e: Record<string, any>): string {
@@ -3641,11 +3642,11 @@
                                 <ul class="un-list">{#each sd.waiting_for_asset as x (x.id)}<li>{x.id} · {x.description}<span class="cs-note">{x.asset} · {x.state}</span></li>{/each}</ul>
                             </details>{/if}
                             <table class="ss-files">
-                                <thead><tr><th>Keep</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements <span class="cs-note">HB p.16 · the picker is not in the handbook: the case framework's requirements only</span></th></tr></thead>
+                                <thead><tr><th>Keep / drop</th><th>Asset</th><th>Scenario (HB formula)</th><th>Links</th><th>Owner (RACI)</th><th>Related requirements <span class="cs-note">HB p.16 · the picker is not in the handbook: the case framework's requirements only</span></th></tr></thead>
                                 <tbody>
                                     {#each sd.items as it (it.key)}
                                         <tr>
-                                            <td><input type="checkbox" checked={!scDrop.includes(it.key)} disabled={hbBusy} aria-label="Keep {it.summary}" onchange={() => { scDrop = toggle(scDrop, it.key); }} /></td>
+                                            <td>{#if it.key in scDrop}<span class="hb-warn">to drop</span><input type="text" maxlength="300" placeholder="Reason (at least 10 characters)" value={scDrop[it.key]} disabled={hbBusy} aria-label="Reason to drop {it.key}" oninput={(e) => { scDrop = { ...scDrop, [it.key]: (e.currentTarget as HTMLInputElement).value }; }} /><button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Keep {it.key}" onclick={() => { const { [it.key]: _gone, ...rest } = scDrop; scDrop = rest; }}>keep</button>{:else}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Drop {it.key}" onclick={() => { scDrop = { ...scDrop, [it.key]: '' }; }}>Drop…</button>{/if}</td>
                                             <td>{it.asset}{#if it.criticality_pending}<span class="hb-warn">criticality pending</span>{/if}</td>
                                             <td><strong>{it.summary}</strong><span class="cs-note">{it.statement}</span>{#each it.assumptions as a (a)}<span class="cs-note">Assumption: {a}</span>{/each}</td>
                                             <td>{it.threat.key} {it.threat.name}{#if it.threat.candidate} <span class="cs-note">candidate</span>{/if}<span class="cs-note">{it.weakness.id} · {it.weakness.hb_state}</span></td>
@@ -3709,6 +3710,9 @@
                                     <tbody>{#each hbCase.scenarios.scenarios as x (x.id)}<tr><td>{x.id} {x.summary}{#if x.added}<span class="cs-note">{x.added}</span>{/if}</td><td>{x.asset}</td><td>{#each x.requirements ?? [] as r (r.ref_id)}<span class="cs-note">{r.ref_id} {r.name} · {r.state}</span>{:else}<span class="cs-note">to be linked</span>{/each}</td></tr>{/each}</tbody>
                                 </table>
                             </details>
+                            {#if (hbCase.scenarios.dropped ?? []).length}<details class="cs-skipped"><summary>Dropped by the assessment lead ({hbCase.scenarios.dropped.length}): kept visible, never deleted</summary>
+                                <ul class="un-list">{#each hbCase.scenarios.dropped as x (x.key)}<li>{x.asset}: {x.summary}<span class="cs-note">{x.threat.key} {x.threat.name} + {x.weakness.id} · {x.state}</span></li>{/each}</ul>
+                            </details>{/if}
                             {#if hbCase.scenarios.requests.length}
                                 <table class="ss-files">
                                     <thead><tr><th>Key</th><th>Request (step 15)</th><th>Owner</th></tr></thead>

@@ -1709,14 +1709,18 @@ def _triple(row: dict) -> tuple:
 
 
 def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, add=None) -> dict:
-    """The person confirms the initial risk register: drops proposed scenarios, accepts links to existing ones
+    """The person confirms the initial risk register: drops proposed scenarios with a reason (drop: {scenario key:
+    reason of at least 10 characters}; a dropped scenario stays visible as dropped, never deleted), accepts links
+    to existing ones
     (Q8), may link requirements to a scenario (requirements: {scenario key: [ref ids]}) and may add a scenario by
     hand (add: [{"asset_id", "threat": T key, "weakness": W id, "consequence", "requirements"}]; no AI call). The
     six questions (HB p.16) go to each asset's owner as one request; nothing is rated or written to the
     platform."""
     if add is not None and not isinstance(add, list):
         raise hc.CaseError("The scenarios to add must be a list.", code="scenario_add")
-    drop = {str(d) for d in drop or []} if isinstance(drop, list) else set()
+    if drop and not isinstance(drop, dict):
+        raise hc.CaseError("Give the reason for each scenario you drop.", code="drop_reason")
+    drop = {str(k): _words(v)[:300] for k, v in (drop or {}).items()}
     accept = {str(k) for k in accept_links or []} if isinstance(accept_links, list) else set()
     picks = {str(k): v for k, v in requirements.items()} if isinstance(requirements, dict) else {}
     with transaction.atomic():
@@ -1732,12 +1736,23 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
         unknown = sorted(set(picks) - {x["key"] for x in [*draft["items"], *draft["links"]]})
         if unknown:
             raise hc.CaseError(f"{', '.join(unknown)}: not a scenario of the draft.", code="requirement_link")
+        unknown = sorted(set(drop) - {x["key"] for x in draft["items"]})
+        if unknown:
+            raise hc.CaseError(f"{', '.join(unknown)}: not a scenario of the draft.", code="drop_reason")
+        short = sorted(k for k, v in drop.items() if len(v) < 10)
+        if short:
+            raise hc.CaseError(f"{', '.join(short)}: give the reason for dropping it (at least 10 characters).",
+                               code="drop_reason")
         index, today = hcur.requirement_index(case), timezone.localdate().isoformat()
-        out = []
+        out, dropped = [], []
         for it in draft["items"]:
-            if it["key"] not in drop:
-                out.append({**_with_lead_requirements(it, picks.get(it["key"]), index, today),
-                            "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
+            row = _with_lead_requirements(it, picks.get(it["key"]), index, today)
+            if it["key"] in drop:
+                state = f"dropped by the assessment lead on {today}: {drop[it['key']]}"
+                dropped.append({**row, "state": state, "dropped": {"on": today, "reason": drop[it["key"]],
+                                                                    "state": state}})
+            else:
+                out.append({**row, "id": f"RS-{len(out) + 1:03d}", "rating": "not rated (step 17)",
                             "state": "identified, confirmed by the assessment lead"})
         if add:
             register = {a["id"]: a for a in _require_assets(hb)[0]}
@@ -1787,15 +1802,16 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
                 s["request_key"] = req["key"]
         existing = [{**p, "links": [{"threat": l["threat"]["key"], "weakness": l["weakness"]["id"], "key": l["key"]}
                                     for l in links if l["existing"] == p["key"]]} for p in draft["prior"]]
-        body = {"scenarios": out, "links": links, "existing": existing, "requests": requests, "findings": [],
+        body = {"scenarios": out, "dropped": dropped, "links": links, "existing": existing, "requests": requests,
+                "findings": [],
                 "needs_review": draft.get("needs_review", []), "waiting_for_asset": draft.get("waiting_for_asset", []),
                 "formula": draft["formula"], "note": draft["note"], "result_keys": draft["result_keys"],
                 "requirements_note": draft.get("requirements_note"),
                 "criticality_pending": sorted({s["asset"] for s in out if s["criticality_pending"]})}
         body["added_by_lead"] = sum(1 for s in out if s.get("origin") == "lead")
         return hcur._confirm(user, case, hb, "scenarios", SCEN_STAGE, body,
-                             {"scenarios": len(out), "links": len(links), "requests": len(requests),
-                              "added_by_lead": body["added_by_lead"], "findings": 0})
+                             {"scenarios": len(out), "dropped": len(dropped), "links": len(links),
+                              "requests": len(requests), "added_by_lead": body["added_by_lead"], "findings": 0})
 
 
 # ------------------------------------------------------------------------------- view

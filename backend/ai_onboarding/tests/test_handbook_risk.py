@@ -883,6 +883,35 @@ class HandbookScenarioTests(HandbookRiskBase):
         self.assertEqual([r["key"] for r in saved["requests"]], ["R15-1"])  # one request per asset
         self.assertEqual((grc_state(), risk_records()), (before, records))
 
+    def test_the_lead_drops_a_scenario_with_a_reason_and_it_stays_visible_as_dropped(self):
+        from django.utils import timezone
+
+        case, t, w = self.confirmed_steps_13_14()
+        cr = "Customer records (DUMMY)"
+
+        def scen(ref, summary):
+            return {"threat": t[(cr, ref)], "weakness": w["supplier"], "summary": summary,
+                    "consequence": "exposure of customer data", "existing": "new", "why": "Remote access."}
+
+        items = run_all(self, "scenarios_draft", case, sel=scripted(
+            lambda p: {"scenarios": [scen("ICT-003", "Customer data exposure via the call center"),
+                                     scen("ICT-001", "Ransomware on the customer records")]}
+            if p["asset"]["name"] == cr else {"scenarios": []}))["items"]
+        d1, d2 = (x["key"] for x in items)
+        for bad in ([d2], {d2: "too short"}, {"D9": "threat does not match the supplier weakness"}):
+            res = self.call(action="confirm_scenarios", case_id=str(case.pk), data={"drop": bad})
+            self.assertEqual((res.status_code, res.data["code"]), (400, "drop_reason"), bad)
+        reason = "threat does not match the supplier weakness"
+        saved = self.ok(action="confirm_scenarios", case_id=str(case.pk), data={"drop": {d2: f"  {reason} "}})["result"]
+        today = timezone.localdate().isoformat()
+        self.assertEqual([s["key"] for s in saved["scenarios"]], [d1])
+        [gone] = saved["dropped"]
+        self.assertEqual((gone["key"], gone["summary"], gone["state"], gone["dropped"]["reason"]),
+                         (d2, "Ransomware on the customer records",
+                          f"dropped by the assessment lead on {today}: {reason}", reason))
+        self.assertNotIn("id", gone)  # not in the register, but kept in the case
+        self.assertEqual(EngagementExecution.objects.filter(engagement=case, stage=hr.SCEN_STAGE).count(), 1)
+
     def test_the_lead_links_requirements_of_the_case_framework_with_the_picker(self):
         from django.utils import timezone
 
