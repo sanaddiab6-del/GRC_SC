@@ -390,6 +390,28 @@ class HandbookThreatTests(HandbookRiskBase):
         self.assertEqual(risk_records(), records)
 
 
+    def test_every_failed_call_is_logged_on_the_server_with_its_failure_reason(self):
+        from ai_onboarding.llm_errors import AiProviderExecutionError
+
+        case = self.with_classification()
+        assets, _units, _org = self.units(case)
+        gw = assets[0]
+
+        def answer(p):
+            if p["assets"][0]["name"] == gw["name"]:
+                raise AiProviderExecutionError("local_ai_provider_schema_mismatch", "The AI response does not match.")
+            return {"threats": [], "candidates": []}
+
+        with patch.object(hr, "logger") as log:
+            draft = run_all(self, "threats_draft", case, sel=scripted(answer))
+        failed = [c for c in log.warning.call_args_list if c.args == ("handbook_ai_call_failed",)]
+        self.assertEqual([(c.kwargs["step"], c.kwargs["asset"], c.kwargs["attempt"], c.kwargs["failure_reason"],
+                           c.kwargs["next"]) for c in failed],
+                         [("hb13", gw["name"], 1, "local_ai_provider_schema_mismatch", "retry"),
+                          ("hb13", gw["name"], 2, "local_ai_provider_schema_mismatch", "needs review")])
+        self.assertEqual(draft["needs_review"], [gw["name"]])  # logged, not shown
+
+
 class HandbookWeaknessTests(HandbookRiskBase):
     def draft(self, case):
         with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):

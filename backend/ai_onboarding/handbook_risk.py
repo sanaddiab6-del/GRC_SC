@@ -38,12 +38,15 @@ from datetime import date
 
 from django.db import transaction
 from django.utils import timezone
+from structlog import get_logger
 
 from . import handbook_case as hc
 from . import handbook_current as hcur
 from . import handbook_plan as hp
 from . import handbook_scope as hs
 from .models import EngagementExecution
+
+logger = get_logger(__name__)
 
 METHOD_STAGE = hc.FLOW_KINDS["methodology"]
 # HB p.19 (step 18): the four treatment strategies, the options a methodology defines (HB p.11).
@@ -389,6 +392,13 @@ def _run_next(hb, step: str, groups: list[dict], *, restart: bool, call) -> dict
         try:
             result = call(g, before.get("reason") if before.get("state") == RETRY else None)
         except (AiProviderError, TimeoutError, ValidationError, ValueError) as exc:
+            from . import org_understanding as ou
+
+            # Server log only (never shown to the user): which step, which asset, which attempt and why.
+            logger.warning("handbook_ai_call_failed", step=step, asset=g["label"], attempt=attempt,
+                           failure_reason=getattr(exc, "error_code", None) or type(exc).__name__,
+                           next="retry" if attempt < MAX_ATTEMPTS else "needs review",
+                           **ou.failure_detail(exc, with_output=True))
             state[g["id"]] = {"key": g["key"], "state": RETRY if attempt < MAX_ATTEMPTS else NEEDS_REVIEW,
                               "attempts": attempt, "reason": _failure(exc), "called": True}
         else:
