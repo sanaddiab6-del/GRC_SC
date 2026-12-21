@@ -458,6 +458,155 @@ def set_check_plan(user, case_id, *, control, parts) -> dict:
     return entry
 
 
+# ------------------------------------------------------------------------------- step 16: running the checks
+#
+# Code runs every planned check once (R2: the key holds the check, its parameters, the criterion, the reference date
+# of the scope (R3) and the SHA-256 of each file read); a second run with the same files reuses the stored result,
+# and S9 (step 25) will read the same result as its test record. The result is the EVIDENCE under the control's
+# effectiveness, never a finding (Q8; findings only in S11). A control no file tests gets an evidence request.
+
+CHECK_RULE = "hb16-check-v1"
+VERDICT = {"pass": "Supported", "fail": "Contradicted", "not_run": "Not covered"}
+EFFECTIVENESS = {
+    "Supported": "Verified for this part by the evidence below: it may be credited (HB p.17: verify scope, "
+                 "configuration, operation and relevance)",
+    "Contradicted": "Operational weaknesses identified (HB p.16): no credit for this part",
+    "Not covered": "Effectiveness unknown: not credited as though verified (HB p.17)",
+}
+EVIDENCE_UNITS = 12
+
+
+def coverage(check: str, mode: str | None, counts: dict) -> dict | None:
+    """HB p.16: "coverage = 400 / 500 x 100 = 80%", from the check's own counts (code)."""
+    pairs = {"ratio_threshold": ("matching", "rows", False), "empty_column": ("empty", "rows", True),
+             "open_too_long": ("too_long", "open_rows", True), "value_in": ("matching", "rows", True),
+             "shared_usage": ("shared_keys", "keys", True), "missing_field": ("missing", "rows", True)}
+    if check == "cross_file_match":
+        bad = counts.get("not_found", counts.get("found", 0))
+        total, good = counts.get("keys_checked", 0), counts.get("keys_checked", 0) - bad
+    elif check == "stale_date" and mode == "each":
+        total = counts.get("rows", 0)
+        good = total - counts.get("older_than_limit", 0) - counts.get("undated", 0)
+    elif check in pairs:
+        part, whole, failing = pairs[check]
+        total = counts.get(whole, 0)
+        good = total - counts.get(part, 0) if failing else counts.get(part, 0)
+    else:
+        return None
+    if not total:
+        return None
+    pct = round(good / total * 100, 1)
+    return {"covered": good, "total": total, "percent": pct,
+            "text": f"coverage = {good} ÷ {total} × 100 = {pct:g}%"}
+
+
+def _assessment(c: dict, parts: list[dict]) -> str:
+    """The control's assessment in the handbook's words (HB p.16, worked register)."""
+    verdicts = {p["verdict"] for p in parts}
+    if not parts or verdicts == {"Not covered"}:
+        return "Exists (reported); effectiveness under review (HB p.16): evidence requested"
+    if verdicts == {"Supported"}:
+        return "Implementation confirmed from the records; effectiveness verified for the tested parts (HB p.16)"
+    if verdicts == {"Contradicted"}:
+        return "Operational weaknesses identified (HB p.16)"
+    if "Contradicted" in verdicts:
+        return "Partially implemented, coverage verified (HB p.16): operational weaknesses in " + ", ".join(
+            f"“{p['part']}”" for p in parts if p["verdict"] == "Contradicted")
+    return "Partially verified; effectiveness under review for " + ", ".join(
+        f"“{p['part']}”" for p in parts if p["verdict"] == "Not covered") + " (HB p.16)"
+
+
+def run_checks(user, case_id) -> dict:
+    """Step 16: code runs the reviewed check plan (no AI), each check once per key (R2), at the scope's reference
+    date (R3) with the confirmed criteria (R4). Writes no finding and no platform record."""
+    from . import discovery as dv
+    from . import discovery_checks as dc
+
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        require_s6(case, hb)
+        draft = hb.get("controls_draft")
+        if not draft:
+            raise hc.CaseError("Prepare the control inventory first (step 16).", http_status=409,
+                               code="controls_draft_required")
+        checkable = [c for c in draft["inventory"] if _checkable(c)]
+        missing = [c["key"] for c in checkable if c["key"] not in draft["plan"]]
+        if missing:
+            raise hc.CaseError(f"{', '.join(missing)}: no check plan yet; continue the plan or set it yourself.",
+                               http_status=409, code="plan_pending")
+        reference = hs.scope_state(case).get("reference_date")
+        if not reference:
+            raise hc.CaseError("The scope has no reference date (rule R3).", http_status=409, code="reference_date")
+        criteria = _criteria(hb)
+        files, sha = load_files(user, case)
+        new = reused = 0
+        verification, requests, teams_of = {}, [], {c["record_id"]: set(c["owner_teams"]) for c in draft["inventory"]}
+        for c in checkable:
+            parts = []
+            for x in draft["plan"][c["key"]]["parts"]:
+                params = {**x["parameters"], "file": x["file"]}
+                a = criteria.get(x.get("assumption") or "")
+                threshold = dv.threshold_of(a) if a else None
+                read = [x["file"], *([params["other_file"]] if params.get("other_file") else [])]
+                inputs = {"rule": CHECK_RULE, "check": x["check"], "parameters": params, "threshold": threshold,
+                          "criterion": a and {"id": a["id"], "value": a["value"]}, "reference_date": reference,
+                          "files": {f: sha.get(f) for f in read}}
+                key = hcur.result_key("hb16check", inputs)
+                result = hcur.stored_result(hb, key)
+                if result is None:
+                    if any(f not in files for f in read):
+                        result = {"outcome": "not_run", "counts": {}, "condition": "The file is no longer readable.",
+                                  "failing_units": [], "failing_units_total": 0}
+                    else:
+                        try:
+                            result = dc.run_check(x["check"], files, params, threshold=threshold,
+                                                  reference_date=date.fromisoformat(reference))
+                        except (KeyError, ValueError, TypeError) as exc:
+                            result = {"outcome": "not_run", "counts": {}, "failing_units": [],
+                                      "failing_units_total": 0,
+                                      "condition": f"The check could not run on the file ({type(exc).__name__})."}
+                    result = {**result, "failing_units": result.get("failing_units", [])[:50],
+                              "first_stage": "step 16"}
+                    hcur.store_result(hb, key, "hb16check", inputs, result)
+                    new += 1
+                else:
+                    reused += 1
+                verdict = VERDICT[result["outcome"]]
+                parts.append({"part": x["part"], "file": x["file"], "file_name": getattr(files.get(x["file"]), "name",
+                                                                                        x["file"]),
+                              "check": x["check"], "on": x["on"], "criterion": a and f"{a['label']}: {a['value']}",
+                              "verdict": verdict, "effectiveness": EFFECTIVENESS[verdict],
+                              "condition": result["condition"], "counts": result.get("counts", {}),
+                              "coverage": coverage(x["check"], params.get("mode"), result.get("counts", {})),
+                              "evidence": result["failing_units"][:EVIDENCE_UNITS],
+                              "evidence_total": result.get("failing_units_total", 0), "result_key": key})
+            verification[c["key"]] = {"parts": parts, "assessment": _assessment(c, parts)}
+            uncovered = [p["part"] for p in parts if p["verdict"] == "Not covered"]
+            if not parts or uncovered:
+                what = f" ({', '.join(uncovered)})" if uncovered else ""
+                requests.append(hcur.s4_request(
+                    hb, f"R16-{len(requests) + 1}", 16,
+                    f"{c['name']}: provide the records that show “{c['claim']}”{what} operates, for the period of the "
+                    "scope (HB p.16: verify controls rather than take claims at face value).",
+                    records=[{"kind": "control", "id": c["record_id"], "name": c["name"]}], teams_of=teams_of,
+                    source="step 16 evidence request"))
+        interviews, by_owner = [], {}
+        for c in checkable:
+            by_owner.setdefault(c["owner"], []).append(c)
+        for owner, group in by_owner.items():
+            interviews.append({"key": f"I16-{len(interviews) + 1}", "step": 16, "owner": owner,
+                               "owner_note": group[0]["owner_note"], "controls": [c["key"] for c in group],
+                               "text": "Interview (HB p.16): ask how " + ", ".join(c["name"] for c in group)
+                                       + " are operated and checked, and which records show it.",
+                               "state": "requested: performed in step 23 (S9)"})
+        draft["verification"] = verification
+        draft["requests"], draft["interviews"] = requests, interviews
+        draft["checks_run"] = {"new": new, "reused": reused, "reference_date": reference, "at": _now(),
+                               "findings": 0}
+        hc._save_hb(case, hb)
+    return draft
+
+
 # ------------------------------------------------------------------------------- view
 
 def controls_view(user, case, hb) -> dict:

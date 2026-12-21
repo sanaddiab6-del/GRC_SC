@@ -1819,6 +1819,18 @@
         s2Action('set_check_plan', { control: ctEditKey, parts }, `Check plan of ${ctEditKey} set by you. It runs only when you run the checks.`,
             () => { ctEditKey = ''; ctParts = []; });
     }
+    function whyRunChecks(): string {
+        if (hbBusy) return 'Working…';
+        const cd = hbCase?.controls_draft;
+        const keys = (cd?.inventory ?? []).filter((c: Record<string, any>) => c.implementation === 'reported' && !c.document).map((c: Record<string, any>) => c.key);
+        const missing = keys.filter((k: string) => !cd?.plan?.[k]);
+        if (missing.length) return `No check plan yet for ${missing.join(', ')}.`;
+        if (ctEditKey) return 'Save or cancel the plan you are editing first.';
+        return '';
+    }
+    function runChecks() {
+        s2Action('run_checks', {}, 'Checks run by code on the supplied files (no AI), each once and stored (R2), at the reference date of the scope. The results are the evidence under each control; no finding was created and nothing was changed in the platform.');
+    }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
     async function aiLoop(action: string, data: Record<string, any>, progress: (text: string) => void) {
@@ -3845,6 +3857,32 @@
                                     {/if}
                                 {/each}</tbody>
                             </table>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyRunChecks())} title={whyRunChecks()} onclick={runChecks}>Run the checks (code · no AI · each check once)</button>
+                                {#if whyRunChecks()}<span class="hb-why">{whyRunChecks()}</span>{/if}
+                            </div>
+                            {#if cd.verification}
+                                <p class="cs-note">Checks run at the reference date {cd.checks_run.reference_date} (rule R3) with the confirmed criteria: {cd.checks_run.new} new, {cd.checks_run.reused} reused (rule R2) · the result is the evidence under each control, never a finding (findings come at steps 29–32)</p>
+                                <table class="ss-files">
+                                    <thead><tr><th>Control</th><th>Implementation status</th><th>Assessment <span class="cs-note">HB p.16</span></th><th>Effectiveness by part <span class="cs-note">the check result is the evidence under it</span></th></tr></thead>
+                                    <tbody>{#each cd.inventory as c (c.key)}
+                                        {@const vr = cd.verification[c.key]}
+                                        <tr><td>{c.key} {c.name}</td><td>{c.implementation_text}</td><td>{vr ? vr.assessment : c.document ? 'Policy or procedure: see the document inventory (step 9); not tested here' : 'No credit (HB p.16–17)'}</td>
+                                            <td>{#if vr}{#each vr.parts as x, j (j)}<p><strong>“{x.part}”</strong>: {x.effectiveness}<span class="cs-note">Evidence: {x.verdict} · {x.condition}{x.coverage ? ` · ${x.coverage.text}` : ''} · {x.file_name}{x.criterion ? ` · ${x.criterion}` : ''}</span>{#if x.evidence.length}<span class="cs-note">Rows: {x.evidence.map((u: Record<string, any>) => locatorText(u.locator ?? {})).join('; ')}{x.evidence_total > x.evidence.length ? ` … (${x.evidence_total} in all)` : ''}</span>{/if}</p>{:else}<span class="cs-note">No supplied file tests this claim: effectiveness unknown, not credited (HB p.17); evidence requested</span>{/each}{/if}</td></tr>
+                                    {/each}</tbody>
+                                </table>
+                                {#if cd.requests?.length}
+                                    <table class="ss-files">
+                                        <thead><tr><th>Key</th><th>Evidence request (step 16)</th><th>Owner</th></tr></thead>
+                                        <tbody>{#each cd.requests as r (r.key)}<tr><td>{r.key}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
+                                    </table>
+                                {/if}
+                                {#if cd.interviews?.length}
+                                    <details class="cs-skipped"><summary>Interview requests ({cd.interviews.length}): recorded now, performed in step 23 (Q7)</summary>
+                                        <ul class="un-list">{#each cd.interviews as r (r.key)}<li>{r.key} · {stakeholder(r.owner)}: {r.text}<span class="cs-note">{r.state}</span></li>{/each}</ul>
+                                    </details>
+                                {/if}
+                            {/if}
                             <details class="cs-skipped"><summary>Risk scenarios evaluated in steps 16–17 ({cd.scenarios.length}): the prior register and the active scenarios of step 15 (never a dropped one)</summary>
                                 <ul class="un-list">{#each cd.scenarios as sc (sc.key)}<li>{sc.key} {sc.name}<span class="cs-note">{sc.origin === 'register' ? `${sc.register} · stored current ${sc.stored_current ? `${sc.stored_current.likelihood} × ${sc.stored_current.impact} = ${sc.stored_current.level}` : 'not rated'} (read only)` : 'step 15'} · {sc.assets.map((a: Record<string, any>) => a.name).join(', ')}</span></li>{/each}</ul>
                             </details>

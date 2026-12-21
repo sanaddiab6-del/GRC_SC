@@ -157,3 +157,94 @@ class HandbookCheckPlanTests(HandbookControlsBase):
         kept, _sel = self.inventory(case, answer)
         self.assertEqual(kept["plan"]["C-09"], entry)  # the lead's plan is never replaced by the AI
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+
+def pick(draft, name, check, **params):
+    """(file id, option id) of the check code lists for the named file with these parameters."""
+    f = next(f for f in draft["check_files"] if f["name"] == name)
+    return f["id"], next(o["id"] for o in f["options"] if o["check"] == check
+                         and all(o["parameters"].get(k) == v for k, v in params.items()))
+
+
+class HandbookControlChecksTests(HandbookControlsBase):
+    def lead_plans(self, case, draft):
+        """The plan the lead sets for C-01..C-10 (Q4), on the dummy files; C-11 and C-12 have no file."""
+        def part(words, name, check, criterion=None, where=None, **params):
+            fid, oid = pick(draft, name, check, **params)
+            return {"part": words, "file": fid, "option": oid, "assumption": criterion,
+                    **({"where_column": where[0], "where_values": where[1]} if where else {})}
+
+        cov = "control_coverage_min_percent"
+        sup = next(f for f in draft["check_files"] if f["name"] == "supplier_register.xlsx")
+        plans = {
+            "C-01": [part("multi-factor authentication", "aws_iam_mfa_export.csv", "ratio_threshold", cov,
+                          column="mfa_active")],
+            "C-02": [part("laptops are encrypted", "laptop_encryption_report.csv", "ratio_threshold", cov,
+                          column="encryption_status")],
+            "C-03": [part("accounts are disabled", "hr_leavers_2026.xlsx", "cross_file_match", mode="found")],
+            "C-04": [part("nightly backup", "backup_log_90_days.csv", "ratio_threshold", cov, column="status"),
+                     part("restore test", "backup_log_90_days.csv", "empty_column", column="restore_test")],
+            "C-05": [part("personal named account", "prod_db_access_log.csv", "shared_usage", "account_max_users",
+                          key_column="db_user", actor_column="os_user")],
+            "C-06": [part("logs are reviewed every month", "log_review_register.csv", "stale_date",
+                          "log_review_max_age_days", date_column="review_date", mode="latest")],
+            "C-07": [part("critical vulnerabilities fixed within 30 days", "vulnerability_scan_2026-11.csv",
+                          "open_too_long", "critical_vulnerability_max_open_days", where_values=["Critical"]),
+                     part("high vulnerabilities fixed within 90 days", "vulnerability_scan_2026-11.csv",
+                          "open_too_long", "high_vulnerability_max_open_days", where_values=["High"])],
+            "C-08": [part("staff complete the security awareness course", "security_training_records.xlsx",
+                          "ratio_threshold", "training_completion_min_percent", column="Status")],
+            "C-09": [part("suppliers assessed every year", "supplier_register.xlsx", "stale_date",
+                          "record_review_max_age_days", where=("Data access", [v for v in sup["values"]["Data access"]
+                                                                               if v != "None"]),
+                          date_column="Last security assessment", mode="each")],
+            "C-10": [part("every asset has a named owner", "asset_inventory.xlsx", "missing_field",
+                          fields=["Owner"])],
+            "C-11": [], "C-12": []}
+        for key, parts in plans.items():
+            self.ok(action="set_check_plan", case_id=str(case.pk), data={"control": key, "parts": parts})
+
+    def test_answer_key_the_checks_verify_c01_to_c13_once_with_no_finding(self):
+        from core.models import Finding
+
+        case, _t, _w = self.confirmed_step_15()
+        draft, _sel = self.inventory(case)
+        res = self.call(action="run_checks", case_id=str(case.pk))
+        self.assertEqual(res.status_code, 200, res.data)  # every control has a plan (here: none fits)
+        self.lead_plans(case, draft)
+        before, records, findings = grc_state(), thr.risk_records(), Finding.objects.count()
+        result = self.ok(action="run_checks", case_id=str(case.pk))["result"]
+        v = result["verification"]
+        verdicts = {k: [(p["part"], p["verdict"]) for p in x["parts"]] for k, x in v.items()}
+        self.assertEqual({k: [x[1] for x in parts] for k, parts in verdicts.items()}, {
+            "C-01": ["Supported"], "C-02": ["Supported"], "C-03": ["Contradicted"],
+            "C-04": ["Supported", "Contradicted"], "C-05": ["Contradicted"], "C-06": ["Contradicted"],
+            "C-07": ["Contradicted", "Supported"], "C-08": ["Contradicted"], "C-09": ["Contradicted"],
+            "C-10": ["Contradicted"], "C-11": [], "C-12": []})
+        part = lambda k, i=0: v[k]["parts"][i]  # noqa
+        self.assertEqual((part("C-01")["coverage"]["covered"], part("C-01")["coverage"]["total"]), (14, 14))
+        self.assertEqual(part("C-01")["coverage"]["text"], "coverage = 14 ÷ 14 × 100 = 100%")
+        self.assertEqual((part("C-02")["coverage"]["covered"], part("C-02")["coverage"]["total"]), (95, 95))
+        self.assertEqual((part("C-03")["counts"]["found"], part("C-03")["counts"]["keys_checked"]), (3, 12))
+        self.assertEqual((part("C-04")["coverage"]["covered"], part("C-04", 1)["counts"]["empty"]), (90, 90))
+        self.assertIn("db_admin: 3", part("C-05")["condition"])
+        self.assertEqual((part("C-06")["counts"]["latest_date"], part("C-06")["counts"]["age_days"]),
+                         ("2026-06-04", 180))
+        self.assertEqual((part("C-07")["counts"]["too_long"], part("C-07")["counts"]["longest_days"]), (4, 190))
+        self.assertEqual((part("C-07", 1)["counts"]["too_long"], part("C-07", 1)["counts"]["longest_days"]), (0, 56))
+        self.assertEqual((part("C-08")["coverage"]["covered"], part("C-08")["coverage"]["total"]), (72, 120))
+        self.assertEqual((part("C-09")["counts"]["rows"], part("C-09")["counts"]["older_than_limit"],
+                          part("C-09")["counts"]["undated"]), (4, 0, 1))  # SecurePrint passes at 364 days
+        self.assertEqual((part("C-10")["counts"]["missing"], part("C-10")["counts"]["rows"]), (5, 20))
+        # Effectiveness is kept apart from the implementation status; the check result is its evidence (Q8).
+        self.assertTrue(part("C-03")["effectiveness"].startswith("Operational weaknesses identified (HB p.16)"))
+        self.assertIn("Partially implemented, coverage verified (HB p.16)", v["C-04"]["assessment"])
+        self.assertIn("effectiveness under review (HB p.16)", v["C-11"]["assessment"])
+        self.assertEqual([r["text"].split(":")[0] for r in result["requests"]],
+                         ["Firewall rule review (DUMMY)", "Endpoint protection (DUMMY)"])  # C-13: no request
+        self.assertTrue(all(i["state"].endswith("(S9)") for i in result["interviews"]))
+        self.assertEqual((result["checks_run"]["new"], result["checks_run"]["reference_date"]), (12, "2026-12-01"))
+        # Running again: every result is reused (R2), nothing new runs; no finding, no platform record.
+        again = self.ok(action="run_checks", case_id=str(case.pk))["result"]
+        self.assertEqual((again["checks_run"]["new"], again["checks_run"]["reused"]), (0, 12))
+        self.assertEqual((grc_state(), thr.risk_records(), Finding.objects.count()), (before, records, findings))
