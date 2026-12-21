@@ -229,7 +229,8 @@ class HandbookCaseView(APIView):
                 done = hr.methodology_draft(user, case_id)
             elif action == "submit_methodology":
                 done = hr.submit_methodology(user, case_id, fields=data.get("fields") if isinstance(
-                    data.get("fields"), dict) else {}, notes=values["notes"])
+                    data.get("fields"), dict) else {}, notes=values["notes"],
+                    new_version=data.get("new_version") is True)
             elif action == "confirm_threats":
                 done = hr.confirm_threats(user, case_id, drop=data.get("drop"), relevance=data.get("relevance"),
                                           keep_candidates=data.get("keep_candidates"), add=data.get("add"))

@@ -168,6 +168,7 @@
     // S5 (handbook steps 12-15)
     let mtFields = $state<Record<string, any>>({});
     let mtNotes = $state('');
+    let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
     let thRel = $state<Record<string, string>>({});
@@ -1734,25 +1735,40 @@
     }
     // ---- Handbook step 12 (S5): risk methodology ------------------------------------------------
     const MT_REOPEN = ['change_requested', 'rejected', 'revoked', 'dropped', 'expired'];
-    function draftMethodology() {
-        s2Action('methodology_draft', {}, 'Methodology proposal prepared by code from the loaded matrix and the existing registers (no AI). Write the appetite and the acceptance authority of every level, then submit it to the sponsor.',
+    function draftMethodology(newVersion = false) {
+        s2Action('methodology_draft', {}, newVersion
+            ? 'New methodology version: the other fields come from the approved version; write the appetite and the acceptance authority of every level again (no default text), then submit it to the sponsor. The approved version stays in force until the sponsor accepts the new one.'
+            : 'Methodology proposal prepared by code from the loaded matrix and the existing registers (no AI). Write the appetite and the acceptance authority of every level, then submit it to the sponsor.',
             (res) => {
-                const prev = hbCase?.methodology;
-                const fields = { ...(res.result?.fields ?? {}), ...(prev && MT_REOPEN.includes(prev.status) ? prev.fields : {}) };
+                const draft = res.result?.fields ?? {};
+                let fields: Record<string, any>;
+                if (newVersion) {
+                    const next = hbCase?.methodology_next;
+                    const approved = next?.status === 'accepted' ? next : hbCase?.methodology;
+                    fields = next && MT_REOPEN.includes(next.status) ? { ...draft, ...next.fields } : { ...draft, ...(approved?.fields ?? {}), levels: draft.levels };
+                } else {
+                    const prev = hbCase?.methodology;
+                    fields = { ...draft, ...(prev && MT_REOPEN.includes(prev.status) ? prev.fields : {}) };
+                }
+                mtNew = newVersion;
                 mtFields = JSON.parse(JSON.stringify(fields));
             });
     }
     function submitMethodology() {
         void s2Run(async () => {
-            const res = await handbookCall({ action: 'submit_methodology', case_id: hbCase?.id, data: { fields: mtFields }, notes: mtNotes.trim() });
+            const res = await handbookCall({ action: 'submit_methodology', case_id: hbCase?.id, data: { fields: mtFields, new_version: mtNew }, notes: mtNotes.trim() });
             applyHandbookCase(res.case ?? hbCase);
             mtNotes = '';
-            s2Notice = `Methodology request ${res.case?.methodology?.ref_id ?? ''} submitted to the sponsor named in the RACI. Formal ratings rely on it only once accepted.`;
+            s2Notice = mtNew
+                ? `New methodology version ${res.case?.methodology_next?.ref_id ?? ''} submitted to the sponsor named in the RACI. The approved version stays in force until the sponsor accepts it.`
+                : `Methodology request ${res.case?.methodology?.ref_id ?? ''} submitted to the sponsor named in the RACI. Formal ratings rely on it only once accepted.`;
+            mtNew = false;
         });
     }
     function whySubmitMethodology(): string {
         if (hbBusy) return 'Working…';
-        if (['submitted', 'accepted'].includes(hbCase?.methodology?.status)) return `The methodology request is ${hbCase?.methodology?.status}.`;
+        if (mtNew && hbCase?.methodology_next?.status === 'submitted') return 'The new version is already with the sponsor.';
+        if (!mtNew && ['submitted', 'accepted'].includes(hbCase?.methodology?.status)) return `The methodology request is ${hbCase?.methodology?.status}.`;
         if (!mtFields.period_from || !mtFields.period_to) return 'Choose the assessment period.';
         if (!(mtFields.period_from < mtFields.period_to)) return 'The assessment period must start before it ends.';
         if ((mtFields.review_frequency ?? '').trim().length < 5) return 'Write the review frequency.';
@@ -3457,7 +3473,7 @@
                     </div>
                 {/if}
                 <div class="hb-step" aria-label="Step 12 risk methodology">
-                    <h3>Step 12 · Risk methodology {#if hbCase.methodology}<span class="status-pill">{hbCase.methodology.ref_id} · {hbCase.methodology.status}</span>{/if} <span class="footnote">HB p.11–12 · approved by the sponsor named in the RACI before relying on formal ratings</span></h3>
+                    <h3>Step 12 · Risk methodology {#if hbCase.methodology}<span class="status-pill">{hbCase.methodology.ref_id} · {hbCase.methodology.status}</span>{/if}{#if hbCase.methodology_in_force && hbCase.methodology_version} <span class="status-pill">in force: version {hbCase.methodology_version}</span>{/if} <span class="footnote">HB p.11–12 · approved by the sponsor named in the RACI before relying on formal ratings</span></h3>
                     {#if !hbCase.raci}
                         <p class="hb-why">Confirm the stakeholders and the RACI first (step 6).</p>
                     {:else}
@@ -3467,12 +3483,25 @@
                             {#if hbCase.methodology.change_note}<p class="cs-new" role="status">Changes requested by {hbCase.methodology.change_note.by} on {personDate(hbCase.methodology.change_note.at)}: “{hbCase.methodology.change_note.notes}”. Prepare the methodology again: the form keeps your previous text.</p>{/if}
                             <details class="cs-skipped"><summary>The submitted methodology</summary><pre class="hb-request">{hbCase.methodology.request_notes}</pre></details>
                         {/if}
-                        {#if !['submitted', 'accepted'].includes(hbCase.methodology?.status)}
+                        {#if hbCase.methodology_next}
+                            {@const nx = hbCase.methodology_next}
+                            <p><strong>New version {nx.version} · {nx.ref_id}</strong> <span class="status-pill">{nx.status}</span> <span class="cs-note">replaces the approved version once the sponsor accepts it · <a href={nx.native_url}>Open in Validation flows</a></span></p>
+                            <ol class="hb-events">{#each nx.events as e, i (i)}<li>{personDate(e.at)} · {e.type} · {e.actor}{e.notes ? ` — ${e.notes}` : ''}</li>{/each}</ol>
+                            {#if nx.change_note}<p class="cs-new" role="status">Changes requested by {nx.change_note.by} on {personDate(nx.change_note.at)}: “{nx.change_note.notes}”. Prepare the new version again: the form keeps your text.</p>{/if}
+                            <details class="cs-skipped"><summary>The submitted new version</summary><pre class="hb-request">{nx.request_notes}</pre></details>
+                        {/if}
+                        {#if hbCase.methodology?.status === 'accepted' && hbCase.methodology_next?.status !== 'submitted' && !mtNew}
                             <div class="hb-actions">
-                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={draftMethodology}>Prepare the methodology (code: the loaded matrix · no AI)</button>
+                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftMethodology(true)}>Prepare a new methodology version (appetite and authority written again)</button>
+                                <span class="cs-note">The approved version stays in force until the sponsor accepts the new one; ratings use the latest approved version.</span>
                             </div>
                         {/if}
-                        {#if hbCase.methodology_draft && mtFields.levels && !['submitted', 'accepted'].includes(hbCase.methodology?.status)}
+                        {#if !['submitted', 'accepted'].includes(hbCase.methodology?.status)}
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftMethodology(false)}>Prepare the methodology (code: the loaded matrix · no AI)</button>
+                            </div>
+                        {/if}
+                        {#if hbCase.methodology_draft && mtFields.levels && (mtNew || !['submitted', 'accepted'].includes(hbCase.methodology?.status))}
                             {@const md = hbCase.methodology_draft}
                             <p class="cs-note">Matrix: {md.matrix.name} ({md.matrix.urn}) · {md.reuse_note}</p>
                             {#if md.registers.length}<ul class="un-list">{#each md.registers as r (r.id)}<li>{r.name}{r.version ? ` v${r.version}` : ''} · {r.state || '—'} · matrix {r.matrix ?? '—'} · {r.scenarios} scenarios<span class="cs-note">{r.description}</span></li>{/each}</ul>{/if}
@@ -3499,7 +3528,8 @@
                             </table>
                             <label class="hb-field">Note to the sponsor (optional)<input type="text" maxlength="1000" bind:value={mtNotes} disabled={hbBusy} /></label>
                             <div class="hb-actions">
-                                <button type="button" class="hb-btn" disabled={Boolean(whySubmitMethodology())} title={whySubmitMethodology()} onclick={submitMethodology}>Submit the methodology to {md.sponsor?.person ?? 'the sponsor'}</button>
+                                <button type="button" class="hb-btn" disabled={Boolean(whySubmitMethodology())} title={whySubmitMethodology()} onclick={submitMethodology}>{mtNew ? 'Submit the new version' : 'Submit the methodology'} to {md.sponsor?.person ?? 'the sponsor'}</button>
+                                {#if mtNew}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { mtNew = false; }}>Cancel the new version</button>{/if}
                                 {#if whySubmitMethodology()}<span class="hb-why">{whySubmitMethodology()}</span>{/if}
                             </div>
                         {/if}

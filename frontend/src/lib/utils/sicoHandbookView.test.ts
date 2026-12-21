@@ -29,5 +29,6 @@ describe('flowLabel', () => {
     it('names the three approval flows of a case', () => {
         expect([flowLabel('mandate'), flowLabel('scope'), flowLabel('methodology'), flowLabel(undefined)])
             .toEqual(['Mandate', 'Scope', 'Risk methodology', 'Mandate']);
+        expect(flowLabel('methodology_next')).toBe('Risk methodology (new version)');
     });
 });

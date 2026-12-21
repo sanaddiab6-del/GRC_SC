@@ -11,6 +11,7 @@ export function isoDay(value: unknown): string {
 
 // The native approval flows of a case (mandate step 2, scope step 5, risk methodology step 12).
 export function flowLabel(kind: unknown): string {
+    if (kind === 'methodology_next') return 'Risk methodology (new version)';
     return kind === 'scope' ? 'Scope' : kind === 'methodology' ? 'Risk methodology' : 'Mandate';
 }
 

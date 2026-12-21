@@ -239,6 +239,67 @@ class HandbookMethodologyTests(HandbookRiskBase):
         self.assertEqual((view["methodology"]["status"], view["previous_methodologies"]), ("submitted", 1))
 
 
+    def test_a_new_methodology_version_is_written_again_and_replaces_the_approved_one_only_once_accepted(self):
+        """S6 Q5: the lead writes the real appetite and authority in a new version (no default text); the sponsor
+        approves it through ValidationFlow; ratings use the latest approved version only."""
+        case = self.with_raci()
+        records = risk_records()
+        _draft, fields = self.methodology_fields(case)
+        first = self.ok(action="submit_methodology", case_id=str(case.pk), data={"fields": fields})["case"]
+        res = self.call(action="submit_methodology", case_id=str(case.pk), data={"fields": fields, "new_version": True})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "methodology_not_approved"))
+        v1 = first["methodology"]["flow_id"]
+        self.ok(self.sponsor, action="decide", flow_id=v1, decision="accept")
+        # The new version starts with no appetite or authority (the proposal never fills them).
+        draft = self.ok(action="methodology_draft", case_id=str(case.pk))["result"]
+        self.assertEqual({(r["appetite"], r["authority"]) for r in draft["fields"]["levels"]}, {("", "")})
+        res = self.call(action="submit_methodology", case_id=str(case.pk), data={"fields": fields, "new_version": True})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "methodology_unchanged"))
+        real = {"1 - very low": "Acceptable with risk-owner approval", "2 - low": "Acceptable with risk-owner approval",
+                "3 - medium": "Acceptable with risk-owner approval", "4 - high": "Requires treatment",
+                "5 - very high": "Not acceptable"}
+        who = {"4 - high": "Executive management only", "5 - very high": "Nobody: never accepted"}
+        fields2 = {**fields, "levels": [{"level": lv, "appetite": a, "authority": who.get(lv, "The risk owner")}
+                                        for lv, a in real.items()]}
+        view = self.ok(action="submit_methodology", case_id=str(case.pk),
+                       data={"fields": fields2, "new_version": True})["case"]
+        nxt = view["methodology_next"]
+        self.assertEqual((nxt["status"], nxt["version"], view["methodology"]["status"]), ("submitted", 2, "accepted"))
+        self.assertIn(f"Version 2: replaces the approved methodology {first['methodology']['ref_id']}",
+                      nxt["request_notes"])
+        self.assertIn("- 4 - high: appetite: Requires treatment; acceptance authority: Executive management only",
+                      nxt["request_notes"])
+        self.assertTrue(view["methodology_in_force"])
+        self.assertEqual(view["methodology_version"], 1)
+        self.assertIn("New version 2", view["methodology_reason"])
+        case.refresh_from_db()
+        self.assertEqual(hr.methodology_in_force(case)["fields"]["levels"], fields["levels"])  # still version 1
+        res = self.call(action="submit_methodology", case_id=str(case.pk), data={"fields": fields2, "new_version": True})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "methodology_open"))
+        approvals = self.ok(self.sponsor, action="get")["approvals"]
+        self.assertIn(("methodology_next", nxt["flow_id"]), [(a["kind"], a["flow_id"]) for a in approvals])
+        self.ok(self.sponsor, action="decide", flow_id=nxt["flow_id"], decision="accept")
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertEqual((view["methodology_in_force"], view["methodology_version"]), (True, 2))
+        case.refresh_from_db()
+        self.assertEqual([r["authority"] for r in hr.methodology_in_force(case)["fields"]["levels"]][3:],
+                         ["Executive management only", "Nobody: never accepted"])
+        execution = EngagementExecution.objects.get(engagement=case, stage=hr.METHOD_STAGE, batch_key=nxt["ref_id"])
+        self.assertEqual((execution.status, execution.prepared_result["version"]), ("committed", 2))
+        # A third version: version 2 becomes the current record, version 1 is history.
+        fields3 = {**fields2, "review_frequency": "Every year, after a major change and after an incident"}
+        view = self.ok(action="submit_methodology", case_id=str(case.pk),
+                       data={"fields": fields3, "new_version": True})["case"]
+        self.assertEqual((view["methodology"]["ref_id"], view["methodology_next"]["version"],
+                          view["previous_methodologies"], view["methodology_version"]),
+                         (nxt["ref_id"], 3, 1, 2))
+        # Revoking the approved version 2 never brings version 1 back.
+        self.ok(self.sponsor, action="decide", flow_id=nxt["flow_id"], decision="revoke", notes="Appetite to revise.")
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        self.assertFalse(view["methodology_in_force"])
+        self.assertEqual(risk_records(), records)  # no platform risk record written
+
+
 class HandbookThreatTests(HandbookRiskBase):
     @classmethod
     def setUpTestData(cls):

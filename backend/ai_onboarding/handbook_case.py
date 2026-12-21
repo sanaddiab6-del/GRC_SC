@@ -633,7 +633,9 @@ _TRANSITIONS = {  # (current status, decision) -> new status; the approver decid
 # The native approval flows of a case: the mandate (step 2) and the scope (step 5, S2). Same ValidationFlow,
 # same rules: the named approver decides, never the requester; every change is a FlowEvent.
 # S5: the risk methodology (step 12) is approved by the RACI sponsor through the same native flow (Q1, 2026-12-19).
-FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope", "methodology": "hb12_methodology"}
+# A new methodology version (S6 Q5) is a second flow of the same kind while the approved one stays in force.
+FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope", "methodology": "hb12_methodology",
+              "methodology_next": "hb12_methodology"}
 
 
 def _case_of_flow(flow) -> tuple[Engagement | None, str | None]:

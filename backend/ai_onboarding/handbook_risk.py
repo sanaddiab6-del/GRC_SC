@@ -185,21 +185,24 @@ def clean_methodology(fields: dict, matrix: dict, scope: dict) -> dict:
             "levels": clean_levels, **optional}
 
 
-def methodology_text(hb, fields: dict, matrix: dict, *, approver, case_id) -> str:
+def methodology_text(hb, fields: dict, matrix: dict, *, approver, case_id, version: int = 1,
+                     replaces: str | None = None) -> str:
     options = dict(TREATMENT_OPTIONS)
-    lines = [f"Risk assessment methodology request (SICO case {case_id}; handbook step 12)",
-             f"Organization: {hb['inputs']['organization']['name']}",
-             f"Approved objective: {hb['objective']['text']}",
-             f"Scope: {hb['scope']['ref_id']} · RACI v{hb['raci']['version']}",
-             f"Approver (the sponsor named in the RACI): {hc._person(approver)}",
-             f"Risk matrix: {matrix['name']} ({matrix['urn']}; definition SHA-256 {matrix['sha256'][:16]})",
-             "Likelihood: " + "; ".join(f"{x['label']} ({x['description']})" for x in matrix["likelihood"]),
-             "Impact: " + "; ".join(f"{x['label']} ({x['description']})" for x in matrix["impact"]),
-             "Risk level = the matrix cell of likelihood and impact.",
-             f"Assessment period: {fields['period_from']} to {fields['period_to']}",
-             f"Review frequency: {fields['review_frequency']}",
-             "Treatment options: " + "; ".join(options[k] for k in fields["treatment_options"]),
-             f"Uncertainties and controls: {fields['uncertainty_rule']}"]
+    lines = [f"Risk assessment methodology request (SICO case {case_id}; handbook step 12)"]
+    if version > 1:
+        lines.append(f"Version {version}: replaces the approved methodology {replaces} once you accept it.")
+    lines += [f"Organization: {hb['inputs']['organization']['name']}",
+              f"Approved objective: {hb['objective']['text']}",
+              f"Scope: {hb['scope']['ref_id']} · RACI v{hb['raci']['version']}",
+              f"Approver (the sponsor named in the RACI): {hc._person(approver)}",
+              f"Risk matrix: {matrix['name']} ({matrix['urn']}; definition SHA-256 {matrix['sha256'][:16]})",
+              "Likelihood: " + "; ".join(f"{x['label']} ({x['description']})" for x in matrix["likelihood"]),
+              "Impact: " + "; ".join(f"{x['label']} ({x['description']})" for x in matrix["impact"]),
+              "Risk level = the matrix cell of likelihood and impact.",
+              f"Assessment period: {fields['period_from']} to {fields['period_to']}",
+              f"Review frequency: {fields['review_frequency']}",
+              "Treatment options: " + "; ".join(options[k] for k in fields["treatment_options"]),
+              f"Uncertainties and controls: {fields['uncertainty_rule']}"]
     if fields.get("impact_criteria"):
         lines.append(f"Impact criteria: {fields['impact_criteria']}")
     if fields.get("reuse"):
@@ -211,9 +214,17 @@ def methodology_text(hb, fields: dict, matrix: dict, *, approver, case_id) -> st
     return "\n".join(lines)
 
 
-def submit_methodology(user, case_id, *, fields: dict, notes: str = "") -> dict:
+def _ever_accepted(flow) -> bool:
+    return flow is not None and flow.events.filter(event_type="accepted").exists()
+
+
+def submit_methodology(user, case_id, *, fields: dict, notes: str = "", new_version: bool = False) -> dict:
     """The methodology request: a native ValidationFlow to the RACI's sponsor (Q1), or the resubmission of the
-    flow the sponsor sent back for changes. Same rules as the mandate and the scope."""
+    flow the sponsor sent back for changes. Same rules as the mandate and the scope.
+
+    new_version (S6 Q5): once a methodology is approved, the lead may write a new version (appetite and authority
+    written again, no default text) and send it to the sponsor. The approved version stays in force until the
+    sponsor accepts the new one; ratings always use the latest approved version (methodology_in_force)."""
     from core.models import FlowEvent, ValidationFlow
     from iam.models import User
 
@@ -232,10 +243,30 @@ def submit_methodology(user, case_id, *, fields: dict, notes: str = "") -> dict:
         flow = ValidationFlow.objects.filter(pk=current["flow_id"]).first() if current else None
         if flow is not None:
             hc.refresh_expiry(flow, current)
-            if flow.status in ("submitted", "accepted"):
-                raise hc.CaseError(f"The methodology request {flow.ref_id} is already {flow.status}.",
-                                   http_status=409, code="methodology_open")
-        text = methodology_text(hb, clean, matrix, approver=approver, case_id=case.pk)
+        slot, version, replaces = "methodology", 1, None
+        if new_version:
+            if flow is None or not _ever_accepted(flow):
+                raise hc.CaseError("A new version replaces an approved methodology: none is approved yet.",
+                                   http_status=409, code="methodology_not_approved")
+            nxt = hb.get("methodology_next")
+            nflow = ValidationFlow.objects.filter(pk=nxt["flow_id"]).first() if nxt else None
+            if nflow is not None and _ever_accepted(nflow):  # the last new version was approved: it is the current
+                hb["previous_methodologies"] = [*hb.get("previous_methodologies", []), current]
+                hb["methodology"], hb["methodology_next"] = nxt, None
+                current, flow, nxt, nflow = nxt, nflow, None, None
+            base = current.get("version", 1)
+            if clean == current["fields"]:
+                raise hc.CaseError("The new version is the same as the approved methodology: change it first.",
+                                   code="methodology_unchanged")
+            slot, version, replaces = "methodology_next", base + 1, current["ref_id"]
+            current, flow = nxt, nflow
+            if flow is not None:
+                hc.refresh_expiry(flow, current)
+        if flow is not None and flow.status in ("submitted", "accepted"):
+            raise hc.CaseError(f"The methodology request {flow.ref_id} is already {flow.status}.",
+                               http_status=409, code="methodology_open")
+        text = methodology_text(hb, clean, matrix, approver=approver, case_id=case.pk, version=version,
+                                replaces=replaces)
         digest = hc.sha256(text)
         valid_until = date.fromisoformat(hb["mandate"]["valid_until"])  # never outlives the mandate
         domain = hc.readable_domain(user, case.folder_id)
@@ -256,7 +287,8 @@ def submit_methodology(user, case_id, *, fields: dict, notes: str = "") -> dict:
             flow = ValidationFlow.objects.create(folder=domain, requester=user, approver=approver,
                                                  status=ValidationFlow.Status.SUBMITTED, request_notes=text,
                                                  validation_deadline=valid_until)
-            event_notes = "Methodology request submitted from the SICO case."
+            event_notes = ("Methodology request submitted from the SICO case." if version == 1 else
+                           f"New methodology version {version} submitted from the SICO case (replaces {replaces}).")
         if notes.strip():
             event_notes += f" {notes.strip()}"
         FlowEvent.objects.create(validation_flow=flow, event_type=flow.status, event_actor=user,
@@ -264,27 +296,21 @@ def submit_methodology(user, case_id, *, fields: dict, notes: str = "") -> dict:
         EngagementExecution.objects.update_or_create(
             engagement=case, stage=METHOD_STAGE, batch_key=flow.ref_id,
             defaults=dict(status=EngagementExecution.Status.PREPARED, prepared_digest=digest,
-                          prepared_result={"flow_id": str(flow.pk), "fields": clean}, committed_digest="",
-                          committed_result={}, approved_by_id=""))
-        hb["methodology"] = {"flow_id": str(flow.pk), "ref_id": flow.ref_id, "requester_id": str(user.pk),
-                             "approver_id": str(approver.pk), "fields": clean, "matrix": matrix,
-                             "valid_from": timezone.localdate().isoformat(), "valid_until": valid_until.isoformat(),
-                             "sha256": digest, "raci_sha256": hb["raci"]["sha256"], "submitted_at": _now()}
+                          prepared_result={"flow_id": str(flow.pk), "fields": clean, "version": version},
+                          committed_digest="", committed_result={}, approved_by_id=""))
+        hb[slot] = {"flow_id": str(flow.pk), "ref_id": flow.ref_id, "requester_id": str(user.pk),
+                    "approver_id": str(approver.pk), "fields": clean, "matrix": matrix, "version": version,
+                    "replaces": replaces, "valid_from": timezone.localdate().isoformat(),
+                    "valid_until": valid_until.isoformat(), "sha256": digest, "raci_sha256": hb["raci"]["sha256"],
+                    "submitted_at": _now()}
         hc._save_hb(case, hb)
-    return hb["methodology"]
+    return hb[slot]
 
 
-def methodology_state(case) -> dict:
-    """{"in_force": bool, "reason": str}: ratings rely on the methodology only once it is in force (HB p.11)."""
+def _record_state(hb, record) -> dict:
+    """The approval state of one methodology version (same checks for the first and for a new version)."""
     from core.models import ValidationFlow
 
-    hb = hc._hb(case)
-    record = hb.get("methodology")
-    scope = hs.scope_state(case)
-    if not scope["in_force"]:
-        return {"in_force": False, "reason": "The scope is not in force: " + scope["reason"]}
-    if not record:
-        return {"in_force": False, "reason": "No methodology has been submitted for approval yet (step 12)."}
     flow = ValidationFlow.objects.filter(pk=record["flow_id"]).first()
     if flow is None:
         return {"in_force": False, "reason": "The methodology approval record no longer exists."}
@@ -308,6 +334,44 @@ def methodology_state(case) -> dict:
     return {"in_force": True, "flow_status": flow.status, "reason": f"Methodology {flow.ref_id} approved.",
             "ref_id": flow.ref_id, "accepted_at": accepted.created_at.isoformat()}
 
+
+def _in_force_slot(hb) -> str:
+    """The latest approved version: a new version replaces the first one from the moment the sponsor accepted it
+    (a later revocation of it does not bring the replaced version back)."""
+    from core.models import ValidationFlow
+
+    nxt = hb.get("methodology_next")
+    if nxt and _ever_accepted(ValidationFlow.objects.filter(pk=nxt["flow_id"]).first()):
+        return "methodology_next"
+    return "methodology"
+
+
+def methodology_state(case) -> dict:
+    """{"in_force": bool, "reason": str, "version": int}: ratings rely on the methodology only once it is in force
+    (HB p.11), and always on its latest approved version (S6 Q5)."""
+    hb = hc._hb(case)
+    scope = hs.scope_state(case)
+    if not scope["in_force"]:
+        return {"in_force": False, "reason": "The scope is not in force: " + scope["reason"]}
+    if not hb.get("methodology"):
+        return {"in_force": False, "reason": "No methodology has been submitted for approval yet (step 12)."}
+    record = hb[_in_force_slot(hb)]
+    state = {**_record_state(hb, record), "version": record.get("version", 1)}
+    nxt = hb.get("methodology_next")
+    if nxt and record is not nxt and state["in_force"]:
+        pending = _record_state(hb, nxt)
+        state["reason"] += (f" New version {nxt.get('version')} ({nxt['ref_id']}) is "
+                            f"{pending.get('flow_status', 'not available')}: the approved version stays in force "
+                            "until the sponsor accepts it.")
+    return state
+
+
+def methodology_in_force(case) -> dict | None:
+    """The fields of the latest approved methodology version (appetite and authority by level), or None."""
+    hb = hc._hb(case)
+    if not methodology_state(case)["in_force"]:
+        return None
+    return hb[_in_force_slot(hb)]
 
 
 # ------------------------------------------------------------------------------- AI calls of steps 13-15
@@ -1931,13 +1995,16 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
 def risk_view(user, case, hb) -> dict:
     from core.models import ValidationFlow
 
-    record = hb.get("methodology")
-    flow = ValidationFlow.objects.select_related("approver", "requester").filter(
-        pk=record["flow_id"]).first() if record else None
+    def flow_view(record):
+        flow = ValidationFlow.objects.select_related("approver", "requester").filter(
+            pk=record["flow_id"]).first() if record else None
+        return ({**hc.mandate_view(flow, record), "matrix": record.get("matrix"), "version": record.get("version", 1)}
+                if flow else None)
+
     state = methodology_state(case)
-    return {"methodology": ({**hc.mandate_view(flow, record), "matrix": record.get("matrix")} if flow else None),
+    return {"methodology": flow_view(hb.get("methodology")), "methodology_next": flow_view(hb.get("methodology_next")),
             "methodology_draft": hb.get("methodology_draft"), "methodology_in_force": state["in_force"],
-            "methodology_reason": state["reason"],
+            "methodology_reason": state["reason"], "methodology_version": state.get("version"),
             "previous_methodologies": len(hb.get("previous_methodologies", [])),
             "threats": hb.get("threats"), "threats_draft": _draft_view(hb.get("threats_draft")),
             "threat_choices": _threat_choices() if hb.get("threats_draft") else [],
