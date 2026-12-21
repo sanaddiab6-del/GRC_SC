@@ -403,15 +403,16 @@ class HandbookRatingTests(HandbookControlsBase):
         draft = thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
         r = draft["ratings"]
         pair = lambda k: (r[k]["current"]["likelihood"], r[k]["current"]["impact"])  # noqa
+        # The count each check states in its own condition (decided 2026-12-21); C-06 states a date, no count.
         self.assertEqual({k: x["provisional"] for k, x in r.items()}, {
-            "R-01": "provisional: linked control C-03 contradicted",
-            "R-02": "provisional: linked control C-04 contradicted",
-            "R-03": "provisional: linked control C-07 contradicted",
+            "R-01": "provisional: linked control C-03 contradicted (3 of 12)",
+            "R-02": "provisional: linked control C-04 contradicted (90 of 90)",
+            "R-03": "provisional: linked control C-07 contradicted (4 of 4)",
             "R-05": "", "R-06": "",
-            "R-07": "provisional: linked control C-05 contradicted",
+            "R-07": "provisional: linked control C-05 contradicted (1 of 3)",
             "R-08": "provisional: linked control C-06 contradicted",
-            "R-09": "provisional: linked control C-08 contradicted",
-            "RS-001": "provisional: linked control C-09 contradicted"})
+            "R-09": "provisional: linked control C-08 contradicted (72 of 120)",
+            "RS-001": "provisional: linked control C-09 contradicted (0 of 4, 1 undated)"})
         for k in ("R-01", "R-02", "R-03", "R-07", "R-08", "RS-001"):
             self.assertEqual(pair(k), (L[3], I[3]), k)  # no credit: current = inherent
         self.assertEqual(r["R-01"]["current"]["code_notes"], [hctl.NO_CREDIT.format(axis="likelihood"),

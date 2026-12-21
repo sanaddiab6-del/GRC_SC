@@ -20,6 +20,7 @@ no finding.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from django.db import transaction
@@ -943,6 +944,36 @@ def control_credit(controls: dict, key: str) -> dict:
     return {"controls": out, "credit": credit, "provisional": provisional}
 
 
+_COUNT = re.compile(r"\b(\d+) of (\d+)\b")
+_UNDATED = re.compile(r"\band (\d+) (?:have|has) no date\b")
+
+
+def _count_of(part: dict) -> str:
+    """The count the check states in its own condition ("3 of 12 ..."), and the undated rows if it names them."""
+    condition = part.get("condition") or ""
+    m = _COUNT.search(condition)
+    if not m:
+        return ""
+    u = _UNDATED.search(condition)
+    return f"{m.group(1)} of {m.group(2)}" + (f", {u.group(1)} undated" if u else "")
+
+
+def provisional_text(controls: dict, credit: dict) -> str:
+    """"provisional: linked control C-03 contradicted (3 of 12)": the controls that keep the current rating
+    provisional, with the count of each contradicted or not covered part (decided 2026-12-21). Display only: the
+    R2 inputs of the ratings keep the plain states, so no rating is asked again because of this text."""
+    rows = {c["key"]: c for c in controls["controls"]}
+    out = []
+    for c in credit["controls"]:
+        if c["state"] not in ("contradicted", "not covered"):
+            continue
+        parts = ((rows.get(c["control"]) or {}).get("verification") or {}).get("parts") or []
+        counts = [x for x in (_count_of(p) for p in parts if (not c["parts"] or p["part"] in c["parts"])
+                              and p["verdict"] != "Supported") if x]
+        out.append(f"linked control {c['control']} {c['state']}" + (f" ({'; '.join(counts)})" if counts else ""))
+    return ("provisional: " + "; ".join(out)) if out else ""
+
+
 def _index(matrix: dict, axis: str, label: str) -> int:
     return [x["label"] for x in matrix[axis]].index(label)
 
@@ -976,7 +1007,7 @@ def appetite_of(method: dict, level: str) -> dict:
             "methodology": f"{method['ref_id']} v{method.get('version', 1)}"}
 
 
-def rated_row(matrix: dict, method: dict, sc: dict, result: dict, credit: dict) -> dict:
+def rated_row(matrix: dict, method: dict, sc: dict, result: dict, credit: dict, controls: dict) -> dict:
     """One scenario's ratings from the stored AI result and the confirmed controls (code)."""
     inherent = result["inherent"]
     current, notes = gated_current(matrix, inherent, result["current"], credit["credit"])
@@ -995,11 +1026,10 @@ def rated_row(matrix: dict, method: dict, sc: dict, result: dict, credit: dict) 
     else:
         compare = (f"re-rating proposal: the platform record says {stored['likelihood']} × {stored['impact']} = "
                    f"{stored['level']}; the platform record is not changed (Q2)")
-    provisional = "; ".join(credit["provisional"])
     return {"inherent": {**inherent, "source": "proposed by the AI: confirm"},
             "current": {**current, "source": "proposed by the AI, checked by code: confirm", "code_notes": notes},
             "controls": credit["controls"], "credit": credit["credit"],
-            "provisional": f"provisional: {provisional}" if provisional else "",
+            "provisional": provisional_text(controls, credit),
             "platform": compare, "appetite": appetite_of(method, current["level"])}
 
 
@@ -1061,7 +1091,7 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         for g in groups:
             result = run["results"].get(g["id"])
             if result is not None:
-                draft["ratings"][g["id"]] = {**rated_row(matrix, method, g["scenario"], result, g["credit"]),
+                draft["ratings"][g["id"]] = {**rated_row(matrix, method, g["scenario"], result, g["credit"], controls),
                                              "result_key": g["key"], "facts": g["facts"]}
         draft["needs_review"] = run["needs_review"]
         draft["progress"] = run["progress"]
@@ -1162,7 +1192,7 @@ def confirm_ratings(user, case_id, *, ratings=None, owner_confirmations=None) ->
             stored = sc.get("stored_current")
             row.update(key=key, name=sc["name"], origin=sc["origin"], controls=credit["controls"],
                        credit=credit["credit"],
-                       provisional=("provisional: " + "; ".join(credit["provisional"])) if credit["provisional"] else "",
+                       provisional=provisional_text(controls, credit),
                        appetite=appetite_of(method, row["current"]["level"]))
             if row.get("lead_changed"):
                 row["platform"] = (None if stored is None and sc["origin"] == "case" else
