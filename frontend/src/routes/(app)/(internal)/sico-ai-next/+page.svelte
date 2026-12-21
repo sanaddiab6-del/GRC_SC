@@ -177,6 +177,9 @@
     let ctReqs = $state<Record<string, string[]>>({}); // controls whose requirement picks the lead changed (Q7)
     let ctReqText = $state<Record<string, string>>({});
     let ctOverrides = $state<Record<string, Record<string, any>>>({});
+    let rtProgress = $state(''); // step 17 (S6)
+    let rtEdits = $state<Record<string, Record<string, any>>>({}); // ratings the lead sets (with a reason)
+    let rtOwner = $state<Record<string, Record<string, any>>>({}); // Q6: confirmed on behalf of the risk owner
     let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
@@ -1907,6 +1910,47 @@
         s2Action('confirm_controls', { links, requirements: ctReqs, overrides: ctOverrides },
             'Control inventory confirmed (step 16) as a new version: links, effects and requirement links are yours; nothing was written to the platform and no finding was created.',
             () => { ctLinks = {}; ctReqs = {}; ctReqText = {}; ctOverrides = {}; ctAddControl = {}; });
+    }
+    // ---- Handbook step 17 (S6): inherent and current ratings (HB p.17-18) ----------------------------------
+    function draftRatings(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('ratings_draft', { restart }, (t) => { rtProgress = t; });
+            s2Notice = 'Ratings proposed one scenario at a time (AI); code checked the labels, computed each level from the approved matrix and allowed a lower current rating only where a linked control is verified (HB p.17). Nothing was changed in the platform.';
+        });
+    }
+    function rtConfirmed(key: string): Record<string, any> | undefined {
+        return (hbCase?.ratings?.rows ?? []).find((r: Record<string, any>) => r.key === key);
+    }
+    function rtEdit(key: string, stage: string, axis: string, value: string) {
+        const base = rtEdits[key] ?? {};
+        const row = rtConfirmed(key)?.lead_changed ? rtConfirmed(key) : hbCase?.ratings_draft?.ratings?.[key];
+        const now = { likelihood: row?.[stage]?.likelihood ?? '', impact: row?.[stage]?.impact ?? '', ...(base[stage] ?? {}) };
+        rtEdits = { ...rtEdits, [key]: { ...base, [stage]: { ...now, [axis]: value } } };
+    }
+    function rtOwnerSet(key: string, change: Record<string, any> | null) {
+        const next = { ...rtOwner };
+        if (change === null) delete next[key];
+        else next[key] = { owner: '', method: '', on: '', note: '', ...(next[key] ?? {}), ...change };
+        rtOwner = next;
+    }
+    function whyConfirmRatings(): string {
+        if (hbBusy) return 'Working…';
+        const rd = hbCase?.ratings_draft;
+        if (!rd) return 'Prepare the ratings first.';
+        const missing = (hbCase?.controls?.scenarios ?? []).map((s: Record<string, any>) => s.key).filter((k: string) => !rd.ratings?.[k] && !rtEdits[k]);
+        if (missing.length) return `Rate ${missing.join(', ')} first (continue, or set the rating yourself).`;
+        for (const [k, e] of Object.entries(rtEdits)) {
+            if ((e.reason ?? '').trim().length < 10) return `${k}: give the reason for setting the rating yourself (10 characters or more).`;
+        }
+        for (const [k, o] of Object.entries(rtOwner)) {
+            if ((o.owner ?? '').trim().length < 3 || !o.method || !o.on) return `${k}: name the owner, how and when they confirmed.`;
+        }
+        return '';
+    }
+    function confirmRatings() {
+        s2Action('confirm_ratings', { ratings: rtEdits, owner_confirmations: rtOwner },
+            'Ratings confirmed (step 17) as a new version. Owner validations you recorded are shown as confirmed on behalf of the owner; the others are requests to the risk owners. Nothing was written to the platform and no finding was created.',
+            () => { rtEdits = {}; rtOwner = {}; });
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
@@ -4021,6 +4065,79 @@
                             <details class="cs-skipped"><summary>Risk scenarios evaluated in steps 16–17 ({cd.scenarios.length}): the prior register and the active scenarios of step 15 (never a dropped one)</summary>
                                 <ul class="un-list">{#each cd.scenarios as sc (sc.key)}<li>{sc.key} {sc.name}<span class="cs-note">{sc.origin === 'register' ? `${sc.register} · stored current ${sc.stored_current ? `${sc.stored_current.likelihood} × ${sc.stored_current.impact} = ${sc.stored_current.level}` : 'not rated'} (read only)` : 'step 15'} · {sc.assets.map((a: Record<string, any>) => a.name).join(', ')}</span></li>{/each}</ul>
                             </details>
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 17 risk ratings">
+                    <h3>Step 17 · Inherent and current risk {#if hbCase.ratings}<span class="status-pill">Confirmed v{hbCase.ratings.version}</span>{/if} <span class="footnote">HB p.17–18 · “Do not credit controls with unknown effectiveness as though verified” · target risk: treatment planning (S7)</span></h3>
+                    {#if !hbCase.controls}
+                        <p class="hb-why">Confirm the control inventory first (step 16).</p>
+                    {:else if !hbCase.methodology_in_force}
+                        <p class="hb-why">No approved methodology is in force (step 12): {hbCase.methodology_reason}</p>
+                    {:else}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftRatings(false)}>{hbCase.ratings_draft ? 'Continue / refresh the ratings' : 'Propose the ratings (AI, one scenario at a time; code computes each level)'}</button>
+                            {#if rtProgress}<span class="cs-note" role="status">{rtProgress}</span>{/if}
+                        </div>
+                        {#if hbCase.ratings_draft}
+                            {@const rd = hbCase.ratings_draft}
+                            <p class="cs-note">Methodology in force: {rd.methodology?.ref_id} version {rd.methodology?.version} (Q5: always the latest approved version) · matrix {rd.matrix?.name} · inherent = before the protections; current = after the existing controls and their verified effectiveness (HB p.17)</p>
+                            {#if (rd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">no valid answer after two attempts: {rd.needs_review.join(', ')} · set the rating yourself</span></p>{/if}
+                            <table class="ss-files">
+                                <thead><tr><th>Risk</th><th>Inherent</th><th>Current residual</th><th>Controls considered</th><th>Appetite (HB p.18)</th><th>Risk owner validation (Q6)</th></tr></thead>
+                                <tbody>{#each hbCase.controls.scenarios as sc (sc.key)}
+                                    {@const conf = rtConfirmed(sc.key)}
+                                    {@const r = conf?.lead_changed ? { ...rd.ratings?.[sc.key], ...conf } : rd.ratings?.[sc.key]}
+                                    {@const ed = rtEdits[sc.key]}
+                                    {@const ow = rtOwner[sc.key]}
+                                    <tr><td>{sc.key} {sc.name}{#if r?.platform}<span class="cs-note">{r.platform}</span>{/if}</td>
+                                        <td>{#if r}{r.inherent.likelihood} × {r.inherent.impact} = <strong>{r.inherent.level}</strong><span class="cs-note">{r.inherent.rationale}</span><span class="cs-note">{r.inherent.source}</span>{:else}<span class="cs-note">not rated yet</span>{/if}</td>
+                                        <td>{#if r}{r.current.likelihood} × {r.current.impact} = <strong>{r.current.level}</strong>{#if r.provisional} <span class="hb-warn">{r.provisional}</span>{/if}<span class="cs-note">{r.current.rationale}</span>{#each r.current.code_notes ?? [] as n (n)}<span class="cs-note">{n}</span>{/each}<span class="cs-note">{r.current.source}</span>{/if}</td>
+                                        <td>{#each r?.controls ?? [] as c (c.control)}<span class="cs-note">{c.control} · {c.state} · lowers {c.effect}{c.verdicts.length ? ` · ${c.verdicts.join('; ')}` : ''}</span>{:else}<span class="cs-note">no linked control: current = inherent</span>{/each}</td>
+                                        <td>{#if r}<span class="cs-note">{r.appetite.level}: {r.appetite.appetite || '—'}</span><span class="cs-note">acceptance authority: {r.appetite.authority || '—'} · {r.appetite.methodology}</span>{/if}</td>
+                                        <td><span class="cs-note">{stakeholder(conf?.owner ?? '')} {conf ? `· ${conf.owner_state}` : ''}</span>
+                                            {#if !ow}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => rtOwnerSet(sc.key, {})}>Record the owner's confirmation</button>
+                                            {:else}<div class="hb-actions">
+                                                <input type="text" maxlength="120" placeholder="Owner's name" value={ow.owner} disabled={hbBusy} aria-label="Owner of {sc.key}" oninput={(e) => rtOwnerSet(sc.key, { owner: (e.currentTarget as HTMLInputElement).value })} />
+                                                <select value={ow.method} disabled={hbBusy} aria-label="How the owner of {sc.key} confirmed" onchange={(e) => rtOwnerSet(sc.key, { method: (e.currentTarget as HTMLSelectElement).value })}><option value="">how…</option><option value="meeting">meeting</option><option value="email">email</option><option value="other">other</option></select>
+                                                <input type="date" value={ow.on} disabled={hbBusy} aria-label="Date the owner of {sc.key} confirmed" oninput={(e) => rtOwnerSet(sc.key, { on: (e.currentTarget as HTMLInputElement).value })} />
+                                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => rtOwnerSet(sc.key, null)}>Cancel</button>
+                                                <span class="cs-note">shown as “confirmed on behalf of” the owner, never as the owner's own validation</span>
+                                            </div>{/if}</td></tr>
+                                    <tr><td colspan="6">
+                                        {#if !ed}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Set the rating of {sc.key} yourself" onclick={() => { rtEdits = { ...rtEdits, [sc.key]: { reason: '' } }; }}>Set the rating yourself</button>
+                                        {:else}<div class="hb-actions">
+                                            {#each ['inherent', 'current'] as stage (stage)}
+                                                <span class="cs-note">{stage}</span>
+                                                <select value={ed[stage]?.likelihood ?? r?.[stage]?.likelihood ?? ''} disabled={hbBusy} aria-label="{stage} likelihood of {sc.key}" onchange={(e) => rtEdit(sc.key, stage, 'likelihood', (e.currentTarget as HTMLSelectElement).value)}><option value="">likelihood…</option>{#each rd.matrix?.likelihood ?? [] as l (l)}<option value={l}>{l}</option>{/each}</select>
+                                                <select value={ed[stage]?.impact ?? r?.[stage]?.impact ?? ''} disabled={hbBusy} aria-label="{stage} impact of {sc.key}" onchange={(e) => rtEdit(sc.key, stage, 'impact', (e.currentTarget as HTMLSelectElement).value)}><option value="">impact…</option>{#each rd.matrix?.impact ?? [] as l (l)}<option value={l}>{l}</option>{/each}</select>
+                                            {/each}
+                                            <input type="text" maxlength="300" placeholder="Reason (10 characters or more)" value={ed.reason ?? ''} disabled={hbBusy} aria-label="Reason for the rating of {sc.key}" oninput={(e) => { rtEdits = { ...rtEdits, [sc.key]: { ...rtEdits[sc.key], reason: (e.currentTarget as HTMLInputElement).value } }; }} />
+                                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { const n = { ...rtEdits }; delete n[sc.key]; rtEdits = n; }}>Cancel</button>
+                                            <span class="cs-note">current may be lower than inherent only on an axis a verified control lowers (Q3)</span>
+                                        </div>{/if}</td></tr>
+                                {/each}</tbody>
+                            </table>
+                            <div class="hb-actions">
+                                <button type="button" class="hb-btn" disabled={Boolean(whyConfirmRatings())} title={whyConfirmRatings()} onclick={confirmRatings}>Confirm the ratings (step 17)</button>
+                                {#if whyConfirmRatings()}<span class="hb-why">{whyConfirmRatings()}</span>{/if}
+                            </div>
+                        {/if}
+                        {#if hbCase.ratings}
+                            {@const rt = hbCase.ratings}
+                            <p class="cs-note">Confirmed by {rt.confirmed_by_email} on {personDate(rt.confirmed_at)} · methodology {rt.methodology.ref_id} v{rt.methodology.version} · current by level: {Object.entries(rt.current_by_level).map(([k, n]) => `${k}: ${n}`).join(' · ')} · {rt.note}</p>
+                            {#each [['Inherent', rt.inherent_matrix], ['Current residual', rt.current_matrix]] as [title, cells] (title)}
+                                <table class="ss-files" aria-label="{title} risk matrix">
+                                    <thead><tr><th>{title}: likelihood ↓ / impact →</th>{#each rt.matrix.impact as im (im)}<th>{im}</th>{/each}</tr></thead>
+                                    <tbody>{#each [...rt.matrix.likelihood.keys()].reverse() as p (p)}<tr><td>{rt.matrix.likelihood[p]}</td>{#each rt.matrix.grid[p] as level, k (k)}<td><span class="cs-note">{level}</span>{(cells as any)[p][k].map((x: Record<string, any>) => `${x.key}${x.provisional ? ' (provisional)' : ''}`).join(', ')}</td>{/each}</tr>{/each}</tbody>
+                                </table>
+                            {/each}
+                            {#if rt.requests.length}
+                                <table class="ss-files">
+                                    <thead><tr><th>Key</th><th>Risk owner validation request (step 17)</th><th>Owner</th></tr></thead>
+                                    <tbody>{#each rt.requests as q (q.key)}<tr><td>{q.key}</td><td>{q.text}</td><td>{stakeholder(q.owner)}<span class="cs-note">{q.owner_note}</span></td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
                         {/if}
                     {/if}
                 </div>

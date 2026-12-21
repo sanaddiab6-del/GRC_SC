@@ -1066,9 +1066,155 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         draft["needs_review"] = run["needs_review"]
         draft["progress"] = run["progress"]
         draft["methodology"] = {"ref_id": method["ref_id"], "version": method.get("version", 1)}
+        draft["matrix"] = {"name": matrix["name"], "likelihood": [x["label"] for x in matrix["likelihood"]],
+                           "impact": [x["label"] for x in matrix["impact"]], "grid": matrix["grid"]}
         hb["ratings_draft"] = draft
         hc._save_hb(case, hb)
     return draft
+
+
+def _risk_owner(hb, sc: dict) -> tuple[str, str]:
+    """The risk owner: the step 15 owner of a case scenario; for a prior risk, the RACI owner of its owning team."""
+    if sc["origin"] == "case" and sc.get("owner"):
+        return sc["owner"], "risk owner from step 15"
+    return hp.drl_owner(hb, [{"kind": "risk", "id": sc["record_id"], "name": sc["name"]}],
+                        {sc["record_id"]: set(sc.get("owner_teams") or [])})
+
+
+def _lead_rating(matrix: dict, key: str, edit: dict, base: dict | None, credit: dict, today: str) -> dict:
+    """A rating the lead sets: matrix labels, a reason, and the same Q3 gate as the AI (HB p.17)."""
+    reason = _words(edit.get("reason"))[:300]
+    if len(reason) < 10:
+        raise hc.CaseError(f"{key}: give the reason for setting the rating yourself.", code="reason")
+    out = {}
+    for stage in ("inherent", "current"):
+        value = edit.get(stage) or (base or {}).get(stage) or {}
+        if value.get("likelihood") not in [x["label"] for x in matrix["likelihood"]] or \
+                value.get("impact") not in [x["label"] for x in matrix["impact"]]:
+            raise hc.CaseError(f"{key}: choose the {stage} likelihood and impact on the approved matrix.",
+                               code="rating")
+        out[stage] = _rating(matrix, value["likelihood"], value["impact"])
+    for axis in AXES:
+        i, c = _index(matrix, axis, out["inherent"][axis]), _index(matrix, axis, out["current"][axis])
+        if c > i:
+            raise hc.CaseError(f"{key}: the current {axis} cannot be above the inherent one.",
+                               code="current_above_inherent")
+        if c < i and not credit["credit"][axis]:
+            raise hc.CaseError(f"{key}: no linked control is verified Supported for the {axis}; current stays at "
+                               "inherent (HB p.17: do not credit controls with unknown effectiveness as though "
+                               "verified).", code="no_credit")
+    source = f"set by the assessment lead on {today}: {reason}"
+    return {"inherent": {**out["inherent"], "rationale": reason, "source": source},
+            "current": {**out["current"], "rationale": reason, "source": source, "code_notes": []}}
+
+
+def populated_matrix(matrix: dict, rows: list[dict], stage: str) -> list[list[list[dict]]]:
+    """HB p.18: "A populated matrix places each risk by its actual likelihood and impact, not score alone"."""
+    cells = [[[] for _i in matrix["impact"]] for _l in matrix["likelihood"]]
+    for r in rows:
+        rating = r[stage]
+        cells[_index(matrix, "likelihood", rating["likelihood"])][_index(matrix, "impact", rating["impact"])].append(
+            {"key": r["key"], "provisional": bool(r["provisional"]) and stage == "current"})
+    return cells
+
+
+def confirm_ratings(user, case_id, *, ratings=None, owner_confirmations=None) -> dict:
+    """The lead confirms the step 17 ratings (a new version each time). A rating the lead sets needs a reason and
+    passes the Q3 gate. The risk owner validates (Q6): a request per risk owner, or the lead records the owner's
+    confirmation ON BEHALF of the owner (name, how, when), never shown as the owner's own validation. The last
+    confirmed version wins unless the lead sends a change. Nothing is written to the platform (Q2); no finding."""
+    ratings = ratings if isinstance(ratings, dict) else {}
+    owner_confirmations = owner_confirmations if isinstance(owner_confirmations, dict) else {}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        method = require_ratings(case, hb)
+        matrix = hr.matrix_view()
+        controls, draft = hb["controls"], hb.get("ratings_draft")
+        basis = {"controls_version": controls["version"], "methodology": method["ref_id"],
+                 "methodology_version": method.get("version", 1), "matrix": matrix["sha256"]}
+        if not draft or draft.get("basis") != basis:
+            raise hc.CaseError("Prepare the ratings again: the controls or the methodology in force changed.",
+                               http_status=409, code="ratings_stale")
+        keys = [sc["key"] for sc in controls["scenarios"]]
+        unknown = sorted((set(ratings) | set(owner_confirmations)) - set(keys))
+        if unknown:
+            raise hc.CaseError(f"{', '.join(unknown)}: not a scenario of this stage.", code="rating")
+        missing = [k for k in keys if k not in draft["ratings"] and k not in ratings]
+        if missing:
+            raise hc.CaseError(f"Rate {', '.join(missing)} first (continue, or set the rating yourself).",
+                               http_status=409, code="ratings_pending")
+        today = timezone.localdate().isoformat()
+        lead = next((s for s in hb["raci"]["stakeholders"] if s["kind"] == "lead"), {})
+        prev = {r["key"]: r for r in (hb.get("ratings") or {}).get("rows", [])}
+        crit = _criticality_of(hb)
+        rows = []
+        for sc in controls["scenarios"]:
+            key, base = sc["key"], draft["ratings"].get(sc["key"])
+            credit = control_credit(controls, key)
+            old = prev.get(key)
+            row = dict(base) if base else {"facts": _scenario_facts(sc, crit), "result_key": None}
+            if key in ratings:
+                row.update(_lead_rating(matrix, key, ratings[key] if isinstance(ratings[key], dict) else {},
+                                        base, credit, today))
+                row["lead_changed"] = True
+            elif old and old.get("lead_changed") and old.get("result_key") == row.get("result_key"):
+                row.update(inherent=old["inherent"], current=old["current"], lead_changed=True)  # never undone
+            stored = sc.get("stored_current")
+            row.update(key=key, name=sc["name"], origin=sc["origin"], controls=credit["controls"],
+                       credit=credit["credit"],
+                       provisional=("provisional: " + "; ".join(credit["provisional"])) if credit["provisional"] else "",
+                       appetite=appetite_of(method, row["current"]["level"]))
+            if row.get("lead_changed"):
+                row["platform"] = (None if stored is None and sc["origin"] == "case" else
+                                   "the platform record has no current rating" if stored is None else
+                                   "same as the platform record: no re-rating proposal" if _same(row["current"], stored)
+                                   else f"re-rating proposal: the platform record says {stored['likelihood']} × "
+                                        f"{stored['impact']} = {stored['level']}; the platform record is not changed (Q2)")
+            owner, note = _risk_owner(hb, sc)
+            pair = lambda r: [(r["inherent"]["likelihood"], r["inherent"]["impact"]),  # noqa: E731
+                              (r["current"]["likelihood"], r["current"]["impact"])]
+            if key in owner_confirmations:
+                confirmation = hcur._owner_confirmation(owner_confirmations[key], key)
+            elif old and old.get("owner_confirmation") and pair(old) == pair(row):
+                confirmation = old["owner_confirmation"]  # the owner confirmed this same rating before
+            else:
+                confirmation = None
+            row.update(owner=owner, owner_note=note, owner_confirmation=confirmation,
+                       owner_state=(f"confirmed on behalf of {confirmation['owner']} by "
+                                    f"{lead.get('person', 'the assessment lead')} ({confirmation['method']}, "
+                                    f"{confirmation['on']})") if confirmation
+                       else "awaiting the risk owner's validation")
+            rows.append(row)
+        requests, by_owner = [], {}
+        for r in rows:
+            if not r["owner_confirmation"]:
+                by_owner.setdefault(r["owner"], []).append(r)
+        for owner, group in by_owner.items():
+            requests.append({"key": f"R17-{len(requests) + 1}", "step": 17, "owner": owner,
+                             "owner_note": group[0]["owner_note"], "records": [],
+                             "text": ("Validate the ratings of " + ", ".join(r["key"] for r in group) + " (HB p.18: "
+                                      "risk owner validation): inherent and current likelihood and impact, the "
+                                      "rationale, and the provisional ones until the controls are verified."),
+                             "source": "step 17 risk owner validation", "state": "requested",
+                             "risks": [r["key"] for r in group]})
+        by_level = {}
+        for r in rows:
+            by_level[r["current"]["level"]] = by_level.get(r["current"]["level"], 0) + 1
+        body = {"rows": rows, "matrix": {"likelihood": [x["label"] for x in matrix["likelihood"]],
+                                         "impact": [x["label"] for x in matrix["impact"]], "grid": matrix["grid"],
+                                         "name": matrix["name"]},
+                "inherent_matrix": populated_matrix(matrix, rows, "inherent"),
+                "current_matrix": populated_matrix(matrix, rows, "current"),
+                "current_by_level": by_level, "methodology": {"ref_id": method["ref_id"],
+                                                              "version": method.get("version", 1)},
+                "controls_version": controls["version"], "requests": requests, "findings": [],
+                "note": ("Target risk is not rated here: it is an estimate finalized during treatment planning "
+                         "(HB p.17, stage S7). Compare current residual risks with appetite to identify treatment "
+                         "priorities (HB p.18).")}
+        return hcur._confirm(user, case, hb, "ratings", RATING_STAGE, body,
+                             {"risks": len(rows), "provisional": sum(bool(r["provisional"]) for r in rows),
+                              "owner_confirmed": sum(bool(r["owner_confirmation"]) for r in rows),
+                              "requests": len(requests), "findings": 0})
 
 
 def ratings_view(user, case, hb) -> dict:

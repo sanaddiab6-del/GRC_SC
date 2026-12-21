@@ -72,7 +72,8 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_classification", "methodology_draft", "submit_methodology",
            "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
            "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-           "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft"]
+           "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft",
+           "confirm_ratings"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
@@ -80,7 +81,8 @@ CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confir
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
                 "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
                 "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-                "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft"]
+                "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft",
+                "confirm_ratings"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets", "threats_draft", "propose_weaknesses",
               "scenarios_draft", "controls_draft", "control_links", "ratings_draft")
@@ -254,6 +256,9 @@ class HandbookCaseView(APIView):
             elif action == "confirm_controls":
                 done = hctl.confirm_controls(user, case_id, links=data.get("links"),
                                              requirements=data.get("requirements"), overrides=data.get("overrides"))
+            elif action == "confirm_ratings":
+                done = hctl.confirm_ratings(user, case_id, ratings=data.get("ratings"),
+                                            owner_confirmations=data.get("owner_confirmations"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

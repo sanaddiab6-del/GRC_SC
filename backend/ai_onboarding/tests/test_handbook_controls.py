@@ -441,3 +441,56 @@ class HandbookRatingTests(HandbookControlsBase):
         self.assertEqual((v2["methodology"]["version"], v2["ratings"]["R-06"]["appetite"]["appetite"]),
                          (2, f"Real appetite for {m['grid'][0][3]}"))
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+    def test_the_lead_confirms_the_ratings_the_owner_validation_is_on_behalf_and_the_matrices_are_populated(self):
+        from django.utils import timezone
+
+        case = self.linked_case()
+        before, records = grc_state(), thr.risk_records()
+        m = thr.hr.matrix_view()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        answer = lambda p: {"inherent": {"likelihood": L[3], "impact": I[3], "rationale": "Exposure, threat, weakness."},  # noqa
+                            "current": {"likelihood": L[0], "impact": I[2], "rationale": "After the existing controls."}}
+        res = self.call(action="confirm_ratings", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "ratings_stale"))
+        thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
+        why = "Two incidents last year raise the likelihood."
+        today = timezone.localdate().isoformat()
+        bad = [({"R-05": {"current": {"likelihood": L[0], "impact": I[1]}, "reason": why}}, {}, "no_credit"),
+               ({"R-01": {"current": {"likelihood": L[4], "impact": I[3]}, "reason": why}}, {}, "current_above_inherent"),
+               ({"R-01": {"inherent": {"likelihood": L[4], "impact": I[3]}, "reason": "short"}}, {}, "reason"),
+               # raising inherent leaves current below it without a verified control: refused (Q3)
+               ({"R-01": {"inherent": {"likelihood": L[4], "impact": I[3]}, "reason": why}}, {}, "no_credit"),
+               ({}, {"RS-001": {"owner": "Risk Owner", "method": "phone", "on": today}}, "owner_confirmation")]
+        for r, o, code in bad:
+            res = self.call(action="confirm_ratings", case_id=str(case.pk), data={"ratings": r, "owner_confirmations": o})
+            self.assertEqual((res.status_code, res.data["code"]), (400, code))
+        v1 = self.ok(action="confirm_ratings", case_id=str(case.pk), data={
+            "ratings": {"R-01": {"inherent": {"likelihood": L[4], "impact": I[3]},
+                                 "current": {"likelihood": L[4], "impact": I[3]}, "reason": why}},
+            "owner_confirmations": {"R-06": {"owner": "Risk Owner (DUMMY)", "method": "meeting", "on": today}}})["result"]
+        rows = {r["key"]: r for r in v1["rows"]}
+        self.assertEqual((rows["R-01"]["inherent"]["level"], rows["R-01"]["inherent"]["source"]),
+                         (m["grid"][4][3], f"set by the assessment lead on {today}: {why}"))
+        self.assertEqual((rows["R-01"]["current"]["likelihood"], rows["R-01"]["current"]["impact"]), (L[4], I[3]))
+        self.assertTrue(rows["R-06"]["owner_state"].startswith("confirmed on behalf of Risk Owner (DUMMY) by "))
+        self.assertTrue(rows["R-06"]["owner_state"].endswith(f"(meeting, {today})"))
+        self.assertEqual(rows["R-05"]["owner_state"], "awaiting the risk owner's validation")
+        asked = sorted(k for q in v1["requests"] for k in q["risks"])
+        self.assertEqual(asked, sorted(k for k in rows if k != "R-06"))
+        self.assertTrue(all(q["key"].startswith("R17-") for q in v1["requests"]))
+        self.assertIn({"key": "R-01", "provisional": True}, v1["current_matrix"][4][3])
+        self.assertIn({"key": "R-02", "provisional": True}, v1["current_matrix"][3][3])
+        self.assertIn({"key": "R-01", "provisional": False}, v1["inherent_matrix"][4][3])
+        self.assertIn({"key": "R-06", "provisional": False}, v1["current_matrix"][0][3])
+        self.assertEqual((v1["version"], v1["findings"], v1["methodology"]["version"]), (1, [], 1))
+        # Confirming again with nothing sent keeps the lead's rating and the owner's confirmation (never undone).
+        v2 = self.ok(action="confirm_ratings", case_id=str(case.pk), data={})["result"]
+        rows2 = {r["key"]: r for r in v2["rows"]}
+        self.assertEqual((v2["version"], rows2["R-01"]["inherent"], rows2["R-06"]["owner_state"]),
+                         (2, rows["R-01"]["inherent"], rows["R-06"]["owner_state"]))
+        # A new version of the control inventory makes the ratings stale until they are prepared again.
+        self.ok(action="confirm_controls", case_id=str(case.pk), data={})
+        res = self.call(action="confirm_ratings", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "ratings_stale"))
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
