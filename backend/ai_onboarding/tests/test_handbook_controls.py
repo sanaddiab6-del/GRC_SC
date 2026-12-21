@@ -363,12 +363,12 @@ class HandbookRatingTests(HandbookControlsBase):
         def answer(p):
             key = p["scenario"]["key"]
             tries[key] = tries.get(key, 0) + 1
-            self.assertNotIn("controls", p)  # inherent: before considering the protections (HB p.17)
+            why = f"{key} is exposed to the threat through the weakness."
             if key == "R-01" and tries[key] == 1:
-                return {"inherent": {"likelihood": lv, "impact": im, "rationale": "too short"}}
-            return {"inherent": {"likelihood": lv, "impact": im,
-                                 "rationale": f"{p['scenario']['assets'][0]['name'] if p['scenario']['assets'] else key}"
-                                              " is exposed to the threat through the weakness."}}
+                return {"inherent": {"likelihood": lv, "impact": im, "rationale": "too short"},
+                        "current": {"likelihood": lv, "impact": im, "rationale": why}}
+            return {"inherent": {"likelihood": lv, "impact": im, "rationale": why},
+                    "current": {"likelihood": lv, "impact": im, "rationale": why}}
 
         sel = thr.scripted(answer)
         draft = thr.run_all(self, "ratings_draft", case, sel=sel)
@@ -382,4 +382,62 @@ class HandbookRatingTests(HandbookControlsBase):
         sel2 = thr.scripted(answer)
         again = thr.run_all(self, "ratings_draft", case, sel=sel2)
         self.assertEqual((sel2.provider.calls, again["ratings"]), ([], r))  # stored results reused (R2)
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+    def test_answer_key_current_is_lower_only_where_a_linked_control_is_verified_and_stays_provisional_otherwise(self):
+        """Q3 (HB p.17): credit only from a linked control verified Supported for the relevant part, on the axis
+        of its confirmed effect; contradicted or not covered keeps current provisional (HB B5 p.53, B8 p.55);
+        planned controls give no credit (C-13). Appetite and authority come from the methodology in force (Q5)."""
+        case = self.linked_case()
+        before, records = grc_state(), thr.risk_records()
+        m = thr.hr.matrix_view()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+
+        def answer(p):
+            key = p["scenario"]["key"]
+            high = (4, 4) if key == "R-09" else (0, 2)  # R-09: a current above inherent is set back by code
+            return {"inherent": {"likelihood": L[3], "impact": I[3], "rationale": f"{key}: exposure, threat, weakness."},
+                    "current": {"likelihood": L[high[0]], "impact": I[high[1]],
+                                "rationale": f"{key}: after the existing controls."}}
+
+        draft = thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
+        r = draft["ratings"]
+        pair = lambda k: (r[k]["current"]["likelihood"], r[k]["current"]["impact"])  # noqa
+        self.assertEqual({k: x["provisional"] for k, x in r.items()}, {
+            "R-01": "provisional: linked control C-03 contradicted",
+            "R-02": "provisional: linked control C-04 contradicted",
+            "R-03": "provisional: linked control C-07 contradicted",
+            "R-05": "", "R-06": "",
+            "R-07": "provisional: linked control C-05 contradicted",
+            "R-08": "provisional: linked control C-06 contradicted",
+            "R-09": "provisional: linked control C-08 contradicted",
+            "RS-001": "provisional: linked control C-09 contradicted"})
+        for k in ("R-01", "R-02", "R-03", "R-07", "R-08", "RS-001"):
+            self.assertEqual(pair(k), (L[3], I[3]), k)  # no credit: current = inherent
+        self.assertEqual(r["R-01"]["current"]["code_notes"], [hctl.NO_CREDIT.format(axis="likelihood"),
+                                                         hctl.NO_CREDIT.format(axis="impact")])
+        self.assertEqual(r["R-09"]["current"]["code_notes"], [hctl.ABOVE.format(axis="likelihood"),
+                                                         hctl.ABOVE.format(axis="impact")])
+        # R-05: C-02 verified, lowers the likelihood only; the platform's 0/2 lowers the impact without credit.
+        self.assertEqual((pair("R-05"), r["R-05"]["credit"]), ((L[0], I[3]), {"likelihood": ["C-02"], "impact": []}))
+        self.assertTrue(r["R-05"]["platform"].startswith("re-rating proposal: the platform record says"))
+        # R-06: C-01 verified (likelihood); C-13 planned gives no credit and does not make it provisional.
+        self.assertEqual([(c["control"], c["state"]) for c in r["R-06"]["controls"]],
+                         [("C-01", "verified"), ("C-13", "no credit: proposed or not in force (HB p.16)")])
+        self.assertEqual((pair("R-06"), r["R-06"]["platform"]),
+                         ((L[0], I[3]), "same as the platform record: no re-rating proposal"))
+        self.assertEqual(r["R-06"]["current"]["level"], m["grid"][0][3])
+        self.assertEqual(r["R-06"]["appetite"]["appetite"], f"Appetite written by the lead for {m['grid'][0][3]}")
+        self.assertIsNone(r["RS-001"]["platform"])
+        # Q5: a new methodology version is used only once the sponsor accepted it.
+        _d, fields = self.methodology_fields(case)
+        fields2 = {**fields, "levels": [{**x, "appetite": f"Real appetite for {x['level']}"} for x in fields["levels"]]}
+        nxt = self.ok(action="submit_methodology", case_id=str(case.pk),
+                      data={"fields": fields2, "new_version": True})["case"]["methodology_next"]
+        same = thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
+        self.assertEqual((same["methodology"]["version"], same["ratings"]), (1, r))
+        self.ok(self.sponsor, action="decide", flow_id=nxt["flow_id"], decision="accept")
+        v2 = thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
+        self.assertEqual((v2["methodology"]["version"], v2["ratings"]["R-06"]["appetite"]["appetite"]),
+                         (2, f"Real appetite for {m['grid'][0][3]}"))
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))

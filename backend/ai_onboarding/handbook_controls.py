@@ -848,7 +848,7 @@ def controls_view(user, case, hb) -> dict:
 # matrix cell, never the model). Ratings use the latest approved methodology (Q5). Nothing is written to the
 # platform's risk records (Q2): a stored platform rating is shown beside the case's rating, never changed.
 
-RATE_RULE = "hb17-ratings-v1"
+RATE_RULE = "hb17-ratings-v2"
 RATE_SYSTEM = (
     "You rate one information security risk scenario for an assessment lead, on an approved likelihood and impact "
     "scale. Use only the facts given. Answer with JSON only."
@@ -856,8 +856,16 @@ RATE_SYSTEM = (
 RATE_TASK = (
     "Inherent risk is the estimated risk before considering relevant security protections (HB p.17). Choose the "
     "inherent likelihood and impact from the listed labels and give the rationale in one or two sentences that "
-    "name the facts you used (asset criticality, threat, weakness, consequence). Do not assume any control works."
+    "name the facts you used (asset criticality, threat, weakness, consequence). Do not assume any control works. "
+    "Current residual risk is what remains after existing controls and their effectiveness are considered: lower "
+    "the likelihood or the impact only on an axis listed in credit_allowed, and say which verified control "
+    "supports it; a control that is contradicted, not covered or only planned gives no credit (HB p.17: do not "
+    "credit controls with unknown effectiveness as though verified)."
 )
+NO_CREDIT = ("code kept the {axis} at the inherent rating: no linked control is verified Supported for it (HB p.17: "
+             "do not credit controls with unknown effectiveness as though verified)")
+ABOVE = "code set the {axis} to the inherent rating: current residual risk is not above inherent risk"
+AXES = ("likelihood", "impact")
 MIN_RATIONALE = 20
 
 
@@ -899,8 +907,100 @@ def _axis_schema(labels_l: list[str], labels_i: list[str]) -> dict:
 def _rate_schema(matrix: dict) -> dict:
     labels_l = [x["label"] for x in matrix["likelihood"]]
     labels_i = [x["label"] for x in matrix["impact"]]
-    return {"type": "object", "additionalProperties": False, "required": ["inherent"],
-            "properties": {"inherent": _axis_schema(labels_l, labels_i)}}
+    return {"type": "object", "additionalProperties": False, "required": ["inherent", "current"],
+            "properties": {"inherent": _axis_schema(labels_l, labels_i), "current": _axis_schema(labels_l, labels_i)}}
+
+
+def control_credit(controls: dict, key: str) -> dict:
+    """Q3 (HB p.17): which linked controls may lower the current rating, and on which axis. Credit only from a
+    control reported as implemented whose relevant parts (the parts of the link, or all its checked parts) are all
+    verified Supported, and only on the axis of its confirmed effect. A contradicted or not covered control makes
+    the current rating provisional (HB B5 p.53, B8 p.55); a planned control gives no credit and changes nothing."""
+    rows = {c["key"]: c for c in controls["controls"]}
+    out, credit, provisional = [], {"likelihood": [], "impact": []}, []
+    for link in (controls.get("links") or {}).get(key, []):
+        row = rows.get(link["control"]) or {}
+        parts = ((row.get("verification") or {}).get("parts") or [])
+        relevant = [p for p in parts if not link["parts"] or p["part"] in link["parts"]]
+        if link.get("planned") or row.get("implementation") != "reported":
+            state = "no credit: proposed or not in force (HB p.16)"
+        elif not relevant:
+            state = "not covered"
+        elif all(p["verdict"] == "Supported" for p in relevant):
+            state = "verified"
+        elif any(p["verdict"] == "Contradicted" for p in relevant):
+            state = "contradicted"
+        else:
+            state = "not covered"
+        if state == "verified":
+            for axis in AXES:
+                if link["effect"] in (axis, "both"):
+                    credit[axis].append(link["control"])
+        elif state in ("contradicted", "not covered"):
+            provisional.append(f"linked control {link['control']} {state}")
+        out.append({"control": link["control"], "effect": link["effect"], "parts": link["parts"],
+                    "verdicts": [f"{p['part']}: {p['verdict']}" for p in relevant], "state": state})
+    return {"controls": out, "credit": credit, "provisional": provisional}
+
+
+def _index(matrix: dict, axis: str, label: str) -> int:
+    return [x["label"] for x in matrix[axis]].index(label)
+
+
+def gated_current(matrix: dict, inherent: dict, proposed: dict, credit: dict) -> tuple[dict, list[str]]:
+    """The current rating as code allows it (Q3): never above inherent; lower than inherent only on an axis a
+    verified control credits."""
+    out, notes = {}, []
+    for axis in AXES:
+        i, c = _index(matrix, axis, inherent[axis]), _index(matrix, axis, proposed[axis])
+        if c > i:
+            out[axis] = inherent[axis]
+            notes.append(ABOVE.format(axis=axis))
+        elif c < i and not credit[axis]:
+            out[axis] = inherent[axis]
+            notes.append(NO_CREDIT.format(axis=axis))
+        else:
+            out[axis] = proposed[axis]
+    return _rating(matrix, out["likelihood"], out["impact"]), notes
+
+
+def _same(a: dict | None, b: dict | None) -> bool:
+    return bool(a and b) and (a["likelihood"], a["impact"]) == (b["likelihood"], b["impact"])
+
+
+def appetite_of(method: dict, level: str) -> dict:
+    """HB p.18: "Compare current residual risks with appetite to identify treatment priorities." The appetite and
+    the acceptance authority of the level, as the sponsor approved them in the methodology in force (Q5)."""
+    row = next((x for x in method["fields"]["levels"] if x["level"] == level), None) or {}
+    return {"level": level, "appetite": row.get("appetite", ""), "authority": row.get("authority", ""),
+            "methodology": f"{method['ref_id']} v{method.get('version', 1)}"}
+
+
+def rated_row(matrix: dict, method: dict, sc: dict, result: dict, credit: dict) -> dict:
+    """One scenario's ratings from the stored AI result and the confirmed controls (code)."""
+    inherent = result["inherent"]
+    current, notes = gated_current(matrix, inherent, result["current"], credit["credit"])
+    stored = sc.get("stored_current")
+    if stored and not credit["provisional"]:
+        kept, _n = gated_current(matrix, inherent, stored, credit["credit"])
+        if _same(kept, stored):  # every linked control verified: the platform's rating stands
+            current, notes = {**kept}, []
+            current["rationale"] = ("the current rating stored in the platform record; every linked control is "
+                                    "verified for the relevant part")
+    current.setdefault("rationale", result["current"]["rationale"])
+    if stored is None:
+        compare = "the platform record has no current rating" if sc["origin"] == "register" else None
+    elif _same(current, stored):
+        compare = "same as the platform record: no re-rating proposal"
+    else:
+        compare = (f"re-rating proposal: the platform record says {stored['likelihood']} × {stored['impact']} = "
+                   f"{stored['level']}; the platform record is not changed (Q2)")
+    provisional = "; ".join(credit["provisional"])
+    return {"inherent": {**inherent, "source": "proposed by the AI: confirm"},
+            "current": {**current, "source": "proposed by the AI, checked by code: confirm", "code_notes": notes},
+            "controls": credit["controls"], "credit": credit["credit"],
+            "provisional": f"provisional: {provisional}" if provisional else "",
+            "platform": compare, "appetite": appetite_of(method, current["level"])}
 
 
 def _checked_axis(raw: dict, matrix: dict, what: str) -> dict:
@@ -931,10 +1031,12 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
     groups = []
     for sc in controls["scenarios"]:
         facts = _scenario_facts(sc, crit)
+        credit = control_credit(controls, sc["key"])
         inputs = {"rule": RATE_RULE, "scenario": facts, "matrix": matrix["sha256"],
-                  "methodology": [method["ref_id"], method["sha256"]]}
+                  "methodology": [method["ref_id"], method["sha256"]], "controls": credit,
+                  "stored_current": sc.get("stored_current")}
         groups.append({"id": sc["key"], "label": sc["name"], "key": hcur.result_key("hb17rate", inputs),
-                       "inputs": inputs, "facts": facts})
+                       "inputs": inputs, "facts": facts, "credit": credit, "scenario": sc})
     model = hr._Selection(selection, "rate the risk scenarios")
     fields = method["fields"]
 
@@ -942,12 +1044,15 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         payload = {"task": RATE_TASK, "scenario": group["facts"],
                    "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"],
                    "methodology": {"impact_criteria": fields.get("impact_criteria", ""),
-                                   "uncertainties_and_controls": fields["uncertainty_rule"]}}
+                                   "uncertainties_and_controls": fields["uncertainty_rule"]},
+                   "existing_controls": group["credit"]["controls"],
+                   "credit_allowed": [a for a in AXES if group["credit"]["credit"][a]]}
         if reason:
             payload["previous_answer_refused"] = reason
         raw = hr._model_call(model.get(), system_prompt=RATE_SYSTEM, payload=payload, schema=_rate_schema(matrix),
-                             schema_name="sico_hb17_ratings_v1", max_tokens=500)
-        return {"inherent": _checked_axis(raw.get("inherent") or {}, matrix, "inherent")}
+                             schema_name="sico_hb17_ratings_v2", max_tokens=700)
+        return {"inherent": _checked_axis(raw.get("inherent") or {}, matrix, "inherent"),
+                "current": _checked_axis(raw.get("current") or {}, matrix, "current")}
 
     run = hr._run_next(hb, "hb17rate", groups, restart=restart, call=call)
     with transaction.atomic():
@@ -956,8 +1061,7 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         for g in groups:
             result = run["results"].get(g["id"])
             if result is not None:
-                draft["ratings"][g["id"]] = {"inherent": {**result["inherent"],
-                                                          "source": "proposed by the AI: confirm"},
+                draft["ratings"][g["id"]] = {**rated_row(matrix, method, g["scenario"], result, g["credit"]),
                                              "result_key": g["key"], "facts": g["facts"]}
         draft["needs_review"] = run["needs_review"]
         draft["progress"] = run["progress"]
