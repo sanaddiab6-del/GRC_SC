@@ -1060,3 +1060,27 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 **Not in the handbook (design choices, marked):** the "criticality pending" label (Q6); "candidate" for a threat outside the catalogue (Q5); the R2 keys and batches (rules R2, R5); grouping the non-critical scan rows per asset (Q3); the "full product" test (HB p.16 only says "do not mechanically generate" it; code removes an asset's set when it is every threat × every weakness with at least 2 of each); RS-/T-/W-/R15-/W14- numbering (HB p.16 only asks for stable unique IDs); one six-questions request per asset (HB p.16 lists the questions, not how to ask them); a scenario needs a confirmed weakness record (an exposure with no record is raised first as a step 14 hypothesis).
 
 **Open items after S5:** (a) the 4 old `Threat` rows in "Nawras Pay" (above); (b) step 15 runs one model call for all assets (no batches): fine for 20 assets, to batch if a case has many more; (c) scenario owners come from the RACI's "Provide the records and evidence of <team>" activity: the risk owner is agreed at the kickoff when the RACI names none (owner note shown); (d) a weakness linked to no asset (e.g. departures ↔ accounts) can be linked to any asset's scenario: the person checks it.
+
+### 7j. S5 status (2026-12-21)
+
+**S5 is DONE.** It was browser-tested on the live stack on 2026-12-20 (Nawras Pay (DUMMY), case `a8d06710`) and accepted by the human after the screenshot review. Steps 12–15 are confirmed on live: methodology VAL.000005 accepted, threats v2, weaknesses v2, scenarios v5.
+
+| Item | Value |
+|---|---|
+| Commits | `fa2d1a7..826808a` (C0–C6, then the AI fixes: one asset per call, retry then "needs review", server log, schema enforced at generation for steps 13–15 only, asset-less weaknesses wait, requirements from existing links or the lead's picker, the lead adds a catalogue threat, the lead adds or drops a scenario, "Prepare again" keeps the lead's work) |
+| Images | backend `f9bb84b5700a`, frontend `89c9fcb9e2c0`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s5`, `before-s5-ai-fix`, `before-s5-pickers`, `sanadcom-frontend:before-s5-step13-fix`, `sanadcom-{backend,frontend}:before-s5-manual` |
+| Backups | `C:\Users\Eqra\sico-backups\before-threat-catalog.dump`, `C:\Users\Eqra\sico-backups\before-s5-manual.dump` |
+| Library | `intuitem-common-catalog` loaded (7i) |
+
+**Open items:**
+
+| Item | Note |
+|---|---|
+| (a) Old threats | 4 old `Threat` rows with no library in the folder "Nawras Pay" (not DUMMY): to clean later, with the human's approval |
+| (b) Weaknesses waiting for an asset | W-004, W-006, W-009, W-013 |
+| (c) Requirements | 14 scenarios are "to be linked" to requirements (human work) |
+| (d) Step 13 time | About 11 minutes for 20 assets on this laptop: prepare the results before any live demo |
+| (e) Browser-test script | The script failed to read the v5 result (a script issue); the product was verified from the DB |
+| (f) Scenario plausibility | Several AI scenarios pair a threat with an unrelated weakness (e.g. physical access or shadow IT + a CVE weakness on Payment gateway servers; physical access + the ownership weakness on Backup server; physical access T-032 + the supplier weakness W-019 on Customer records). HB p.15 requires a real "because of": the lead must review and drop these before the S6 rating. A later plausibility check is a proposal (not in the handbook; decision pending, human) |
+| (g) Cosmetic | Missing space in "(DUMMY)criticality pending" in step 15 |
