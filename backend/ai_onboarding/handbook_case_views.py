@@ -72,7 +72,7 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_classification", "methodology_draft", "submit_methodology",
            "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
            "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-           "set_check_plan", "run_checks", "control_links", "confirm_controls"]
+           "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
@@ -80,10 +80,10 @@ CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confir
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
                 "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
                 "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-                "set_check_plan", "run_checks", "control_links", "confirm_controls"]
+                "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets", "threats_draft", "propose_weaknesses",
-              "scenarios_draft", "controls_draft", "control_links")
+              "scenarios_draft", "controls_draft", "control_links", "ratings_draft")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -280,6 +280,9 @@ class HandbookCaseView(APIView):
                                             restart=bool(data.get("restart")))
             elif action == "control_links":  # step 16: one scenario per call
                 draft = hctl.control_links(user, case_id, selection=provider_selection,
+                                           restart=bool(data.get("restart")))
+            elif action == "ratings_draft":  # step 17: one scenario per call
+                draft = hctl.ratings_draft(user, case_id, selection=provider_selection,
                                            restart=bool(data.get("restart")))
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())

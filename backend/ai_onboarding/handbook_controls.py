@@ -836,4 +836,137 @@ def confirm_controls(user, case_id, *, links=None, requirements=None, overrides=
 
 def controls_view(user, case, hb) -> dict:
     return {"controls_draft": hb.get("controls_draft"), "controls": hb.get("controls"),
-            "previous_controls": len(hb.get("previous_controls", []))}
+            "previous_controls": len(hb.get("previous_controls", [])), **ratings_view(user, case, hb)}
+
+
+# ------------------------------------------------------------------------------- step 17: ratings
+#
+# HB p.17: "Inherent risk is the estimated risk before considering relevant security protections. Current residual
+# risk is what remains after existing controls and their effectiveness are considered." The AI proposes the
+# likelihood and the impact of each scenario (one scenario per request, stored under its R2 key) from the facts of
+# the case only, with a rationale; code checks the labels against the approved matrix and computes the level (the
+# matrix cell, never the model). Ratings use the latest approved methodology (Q5). Nothing is written to the
+# platform's risk records (Q2): a stored platform rating is shown beside the case's rating, never changed.
+
+RATE_RULE = "hb17-ratings-v1"
+RATE_SYSTEM = (
+    "You rate one information security risk scenario for an assessment lead, on an approved likelihood and impact "
+    "scale. Use only the facts given. Answer with JSON only."
+)
+RATE_TASK = (
+    "Inherent risk is the estimated risk before considering relevant security protections (HB p.17). Choose the "
+    "inherent likelihood and impact from the listed labels and give the rationale in one or two sentences that "
+    "name the facts you used (asset criticality, threat, weakness, consequence). Do not assume any control works."
+)
+MIN_RATIONALE = 20
+
+
+def require_ratings(case, hb) -> dict:
+    """Step 17 follows the confirmed control inventory (step 16) and uses the latest approved methodology (Q5)."""
+    require_s6(case, hb)
+    if not hb.get("controls"):
+        raise hc.CaseError("Confirm the control inventory first (step 16).", http_status=409, code="controls_required")
+    method = hr.methodology_in_force(case)
+    if method is None:
+        raise hc.CaseError("No approved methodology is in force: " + hr.methodology_state(case)["reason"],
+                           http_status=409, code="methodology_not_in_force")
+    return method
+
+
+def _criticality_of(hb) -> dict[str, str]:
+    return {r["asset_id"]: r.get("criticality") for r in (hb.get("classification") or {}).get("rows", [])}
+
+
+def _rating(matrix: dict, likelihood: str, impact: str) -> dict:
+    return {"likelihood": likelihood, "impact": impact, "level": hr_level(matrix, likelihood, impact)}
+
+
+def _scenario_facts(sc: dict, crit: dict) -> dict:
+    return {"key": sc["key"], "name": sc["name"], "description": sc.get("description", ""),
+            "assets": [{"name": a["name"], "criticality": crit.get(a["id"]) or sc.get("criticality")
+                        or "criticality pending"} for a in sc["assets"]],
+            "threats": sc["threats"], "weakness": sc.get("weakness") or ", ".join(sc["weaknesses"]),
+            "consequence": sc.get("consequence", "")}
+
+
+def _axis_schema(labels_l: list[str], labels_i: list[str]) -> dict:
+    return {"type": "object", "additionalProperties": False, "required": ["likelihood", "impact", "rationale"],
+            "properties": {"likelihood": {"type": "string", "enum": labels_l},
+                           "impact": {"type": "string", "enum": labels_i},
+                           "rationale": {"type": "string", "maxLength": 500}}}
+
+
+def _rate_schema(matrix: dict) -> dict:
+    labels_l = [x["label"] for x in matrix["likelihood"]]
+    labels_i = [x["label"] for x in matrix["impact"]]
+    return {"type": "object", "additionalProperties": False, "required": ["inherent"],
+            "properties": {"inherent": _axis_schema(labels_l, labels_i)}}
+
+
+def _checked_axis(raw: dict, matrix: dict, what: str) -> dict:
+    if raw.get("likelihood") not in [x["label"] for x in matrix["likelihood"]] or \
+            raw.get("impact") not in [x["label"] for x in matrix["impact"]]:
+        raise ValueError(f"{what}: use the listed likelihood and impact labels.")
+    rationale = _words(raw.get("rationale"))[:500]
+    if len(rationale) < MIN_RATIONALE:
+        raise ValueError(f"{what}: give the rationale with the facts used.")
+    return {**_rating(matrix, raw["likelihood"], raw["impact"]), "rationale": rationale}
+
+
+def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> dict:
+    """Step 17: one scenario per request (R5), the AI proposes the ratings, code validates them and computes the
+    level from the approved matrix. Stored under R2 keys; a second run calls no model for an unchanged scenario."""
+    case = hc._owned_case(user, case_id)
+    hb = hc._hb(case)
+    method = require_ratings(case, hb)
+    matrix = hr.matrix_view()
+    controls = hb["controls"]
+    crit = _criticality_of(hb)
+    basis = {"controls_version": controls["version"], "methodology": method["ref_id"],
+             "methodology_version": method.get("version", 1), "matrix": matrix["sha256"]}
+    draft = hb.get("ratings_draft")
+    if restart or not draft or draft.get("basis") != basis:
+        draft = {"basis": basis, "ratings": {}, "needs_review": [], "drafted_at": _now(),
+                 "progress": {"done": 0, "total": len(controls["scenarios"]), "current": []}}
+    groups = []
+    for sc in controls["scenarios"]:
+        facts = _scenario_facts(sc, crit)
+        inputs = {"rule": RATE_RULE, "scenario": facts, "matrix": matrix["sha256"],
+                  "methodology": [method["ref_id"], method["sha256"]]}
+        groups.append({"id": sc["key"], "label": sc["name"], "key": hcur.result_key("hb17rate", inputs),
+                       "inputs": inputs, "facts": facts})
+    model = hr._Selection(selection, "rate the risk scenarios")
+    fields = method["fields"]
+
+    def call(group, reason):
+        payload = {"task": RATE_TASK, "scenario": group["facts"],
+                   "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"],
+                   "methodology": {"impact_criteria": fields.get("impact_criteria", ""),
+                                   "uncertainties_and_controls": fields["uncertainty_rule"]}}
+        if reason:
+            payload["previous_answer_refused"] = reason
+        raw = hr._model_call(model.get(), system_prompt=RATE_SYSTEM, payload=payload, schema=_rate_schema(matrix),
+                             schema_name="sico_hb17_ratings_v1", max_tokens=500)
+        return {"inherent": _checked_axis(raw.get("inherent") or {}, matrix, "inherent")}
+
+    run = hr._run_next(hb, "hb17rate", groups, restart=restart, call=call)
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        hr._save_run(hb, "hb17rate", run)
+        for g in groups:
+            result = run["results"].get(g["id"])
+            if result is not None:
+                draft["ratings"][g["id"]] = {"inherent": {**result["inherent"],
+                                                          "source": "proposed by the AI: confirm"},
+                                             "result_key": g["key"], "facts": g["facts"]}
+        draft["needs_review"] = run["needs_review"]
+        draft["progress"] = run["progress"]
+        draft["methodology"] = {"ref_id": method["ref_id"], "version": method.get("version", 1)}
+        hb["ratings_draft"] = draft
+        hc._save_hb(case, hb)
+    return draft
+
+
+def ratings_view(user, case, hb) -> dict:
+    return {"ratings_draft": hb.get("ratings_draft"), "ratings": hb.get("ratings"),
+            "previous_ratings": len(hb.get("previous_ratings", []))}

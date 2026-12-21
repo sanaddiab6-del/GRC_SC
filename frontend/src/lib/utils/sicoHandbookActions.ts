@@ -16,6 +16,6 @@ export const HANDBOOK_ACTIONS: readonly string[] = [
     'methodology_draft', 'submit_methodology', 'threats_draft', 'confirm_threats',
     'weaknesses_draft', 'confirm_weaknesses', 'propose_weaknesses',
     'scenarios_draft', 'confirm_scenarios',
-    // S6: step 16
-    'controls_draft', 'set_check_plan', 'run_checks', 'control_links', 'confirm_controls'
+    // S6: steps 16-17
+    'controls_draft', 'set_check_plan', 'run_checks', 'control_links', 'confirm_controls', 'ratings_draft'
 ];

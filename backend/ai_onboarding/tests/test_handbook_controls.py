@@ -54,6 +54,32 @@ class HandbookControlsBase(thr.HandbookRiskBase):
         return next(c["id"] for f in p["files"] for c in f["checks"]
                     if c["check"] == check and all(w in c["on"] for w in words))
 
+    def checked_case(self):
+        case, _t, _w = self.confirmed_step_15()
+        draft, _sel = self.inventory(case)
+        self.lead_plans(case, draft)
+        self.ok(action="run_checks", case_id=str(case.pk))
+        return case
+
+    def linked_case(self):
+        """Step 16 confirmed: the platform links, R-01's effect set by the lead, RS-001 linked to C-09."""
+        case = self.checked_case()
+
+        def answer(p):
+            key = p["scenario"]["key"]
+            if key == "R-02":
+                return {"links": [{"control": "C-04", "parts": ["C-04: restore test"], "effect": "impact",
+                                   "reason": "Restore tests limit the outage."}]}
+            if key == "RS-001":
+                return {"links": [{"control": "C-09", "parts": [], "effect": "likelihood", "reason": "Suppliers."}]}
+            return {"links": [{"control": c, "parts": [], "effect": "likelihood", "reason": "Recorded link."}
+                              for c in p["already_linked_in_the_platform"]]}
+
+        thr.run_all(self, "control_links", case, sel=thr.scripted(answer))
+        self.ok(action="confirm_controls", case_id=str(case.pk), data={
+            "links": {"R-01": [{"control": "C-03", "effect": "likelihood", "parts": []}]}})
+        return case
+
     def lead_plans(self, case, draft):
         """The plan the lead sets for C-01..C-10 (Q4), on the dummy files; C-11 and C-12 have no file."""
         def part(words, name, check, criterion=None, where=None, **params):
@@ -251,13 +277,6 @@ class HandbookControlChecksTests(HandbookControlsBase):
 
 
 class HandbookControlLinkTests(HandbookControlsBase):
-    def checked_case(self):
-        case, _t, _w = self.confirmed_step_15()
-        draft, _sel = self.inventory(case)
-        self.lead_plans(case, draft)
-        self.ok(action="run_checks", case_id=str(case.pk))
-        return case
-
     def test_controls_are_mapped_to_scenarios_with_their_effect_and_the_confirmed_version_is_never_undone(self):
         from django.utils import timezone
 
@@ -323,4 +342,44 @@ class HandbookControlLinkTests(HandbookControlsBase):
         v2 = self.ok(action="confirm_controls", case_id=str(case.pk), data={})["result"]
         self.assertEqual((v2["version"], v2["links"], [c["requirements_linked"] for c in v2["controls"]]),
                          (2, v1["links"], [c["requirements_linked"] for c in v1["controls"]]))
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+
+def labels(n_l, n_i):
+    m = thr.hr.matrix_view()
+    return m["likelihood"][n_l]["label"], m["impact"][n_i]["label"], m
+
+
+class HandbookRatingTests(HandbookControlsBase):
+    def test_inherent_ratings_one_scenario_at_a_time_with_the_level_from_the_matrix(self):
+        case = self.checked_case()
+        res = self.call(action="ratings_draft", case_id=str(case.pk))
+        self.assertEqual((res.status_code, res.data["code"]), (409, "controls_required"))
+        case = self.linked_case()
+        before, records = grc_state(), thr.risk_records()
+        lv, im, m = labels(3, 4)
+        tries = {}
+
+        def answer(p):
+            key = p["scenario"]["key"]
+            tries[key] = tries.get(key, 0) + 1
+            self.assertNotIn("controls", p)  # inherent: before considering the protections (HB p.17)
+            if key == "R-01" and tries[key] == 1:
+                return {"inherent": {"likelihood": lv, "impact": im, "rationale": "too short"}}
+            return {"inherent": {"likelihood": lv, "impact": im,
+                                 "rationale": f"{p['scenario']['assets'][0]['name'] if p['scenario']['assets'] else key}"
+                                              " is exposed to the threat through the weakness."}}
+
+        sel = thr.scripted(answer)
+        draft = thr.run_all(self, "ratings_draft", case, sel=sel)
+        self.assertEqual((draft["progress"]["done"], len(sel.provider.calls)), (9, 10))  # one refusal, retried
+        r = draft["ratings"]
+        self.assertEqual(sorted(r), ["R-01", "R-02", "R-03", "R-05", "R-06", "R-07", "R-08", "R-09", "RS-001"])
+        self.assertEqual((r["R-01"]["inherent"]["level"], r["R-01"]["inherent"]["source"]),
+                         (m["grid"][3][4], "proposed by the AI: confirm"))
+        self.assertEqual(r["RS-001"]["facts"]["assets"][0]["name"], "Customer records (DUMMY)")
+        self.assertEqual(draft["methodology"]["version"], 1)
+        sel2 = thr.scripted(answer)
+        again = thr.run_all(self, "ratings_draft", case, sel=sel2)
+        self.assertEqual((sel2.provider.calls, again["ratings"]), ([], r))  # stored results reused (R2)
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
