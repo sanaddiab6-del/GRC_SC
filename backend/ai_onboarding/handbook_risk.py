@@ -1623,6 +1623,43 @@ def carry_lead_work(hb, items: list[dict], links: list[dict], register: dict, to
     return out
 
 
+def synced_scenarios_draft(hb) -> dict | None:
+    """The step 15 draft as the person works on it: the last confirmed register wins for every scenario it holds
+    (same asset/threat/weakness), so a reload shows the confirmed drops, lead links and lead scenarios, and a new
+    confirmation never undoes them. The stored draft is not changed."""
+    draft, conf = hb.get("scenarios_draft"), hb.get("scenarios")
+    if not draft or not conf:
+        return draft
+    items, links = [dict(x) for x in draft["items"]], [dict(x) for x in draft["links"]]
+    active = {_ident(r): r for r in conf.get("scenarios", [])}
+    gone = {_ident(r): r for r in conf.get("dropped", [])}
+    accepted = {_ident(r): r for r in conf.get("links", [])}
+    for row in items:
+        ident = _ident(row)
+        if ident in gone:
+            row["dropped"] = gone[ident].get("dropped") or {"state": gone[ident]["state"]}
+            row["requirements"] = gone[ident].get("requirements") or []
+        elif ident in active:
+            row.pop("dropped", None)
+            row["requirements"] = active[ident].get("requirements") or []
+            row["requirements_state"] = active[ident].get("requirements_state") or row.get("requirements_state")
+            if active[ident].get("origin") == "lead":
+                row.update(origin="lead", added=active[ident].get("added"))
+    for row in links:
+        if _ident(row) in accepted:
+            row["requirements"] = accepted[_ident(row)].get("requirements") or []
+    seen = {_ident(r) for r in items}
+    for r in [*conf.get("scenarios", []), *conf.get("dropped", [])]:
+        if r.get("origin") == "lead" and _ident(r) not in seen:  # added by hand at confirmation
+            row = {k: v for k, v in r.items() if k not in ("id", "rating", "state", "request_key")}
+            row["key"] = f"D{len(items) + 1}"
+            if r in conf.get("dropped", []):
+                row["dropped"] = r.get("dropped") or {"state": r["state"]}
+            items.append(row)
+            seen.add(_ident(row))
+    return {**draft, "items": items, "links": links, "synced_with_version": conf.get("version")}
+
+
 def scenarios_draft(user, case_id, *, selection, restart: bool = False) -> dict:
     """One asset per model call and one call per request (R5): the asset's confirmed threats, the weaknesses whose
     asset is confirmed as this asset, the existing scenarios that cover it. A weakness with no confirmed asset is
@@ -1796,7 +1833,7 @@ def confirm_scenarios(user, case_id, *, drop, accept_links, requirements=None, a
     with transaction.atomic():
         case, hb = hs._locked(user, case_id)
         require_s5(case, hb)
-        draft = hb.get("scenarios_draft")
+        draft = synced_scenarios_draft(hb)  # never undo what the last confirmed version holds
         if not draft:
             raise hc.CaseError("Draft the risk scenarios first (step 15).", http_status=409,
                                code="scenarios_draft_required")
@@ -1907,7 +1944,7 @@ def risk_view(user, case, hb) -> dict:
             "previous_threats": len(hb.get("previous_threats", [])),
             "weaknesses": hb.get("weaknesses"), "weaknesses_draft": hb.get("weaknesses_draft"),
             "previous_weaknesses": len(hb.get("previous_weaknesses", [])),
-            "scenarios": hb.get("scenarios"), "scenarios_draft": hb.get("scenarios_draft"),
+            "scenarios": hb.get("scenarios"), "scenarios_draft": synced_scenarios_draft(hb),
             "requirement_choices": ([{"ref_id": r["ref_id"], "name": r["name"]}
                                      for r in hcur.requirement_index(case).values()]
                                     if hb.get("scenarios_draft") else []),
