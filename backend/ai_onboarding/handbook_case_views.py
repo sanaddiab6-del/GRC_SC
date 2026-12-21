@@ -288,7 +288,8 @@ class HandbookCaseView(APIView):
                                            restart=bool(data.get("restart")))
             elif action == "ratings_draft":  # step 17: one scenario per call
                 draft = hctl.ratings_draft(user, case_id, selection=provider_selection,
-                                           restart=bool(data.get("restart")))
+                                           restart=bool(data.get("restart")),
+                                           inherent_again=data.get("inherent_again"))
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":

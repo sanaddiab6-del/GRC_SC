@@ -495,3 +495,84 @@ class HandbookRatingTests(HandbookControlsBase):
         res = self.call(action="confirm_ratings", case_id=str(case.pk), data={})
         self.assertEqual((res.status_code, res.data["code"]), (409, "ratings_stale"))
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+    def test_inherent_is_kept_when_only_the_control_evidence_changes_and_current_is_proposed_again(self):
+        """Inherent = risk before the controls (HB p.17; rule decided by the project owner 2026-12-21): a change in the
+        control evidence keeps the confirmed inherent rating and asks the AI for the current rating only; the inherent
+        is proposed again only when the scenario changed or the lead asks. An owner's confirmation stays while the
+        confirmed rating is unchanged."""
+        from django.utils import timezone
+
+        from ai_onboarding.models import Engagement
+
+        case = self.linked_case()
+        before, records = grc_state(), thr.risk_records()
+        m = thr.hr.matrix_view()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        why = "Exposure, threat and weakness of the scenario."
+
+        def first(p):
+            return {"inherent": {"likelihood": L[3], "impact": I[3], "rationale": why},
+                    "current": {"likelihood": L[0], "impact": I[2], "rationale": "After the existing controls."}}
+
+        thr.run_all(self, "ratings_draft", case, sel=thr.scripted(first))
+        today = timezone.localdate().isoformat()
+        owner = {"owner": "Risk Owner (DUMMY)", "method": "meeting", "on": today}
+        self.ok(action="confirm_ratings", case_id=str(case.pk), data={"owner_confirmations": {"R-06": owner, "R-01": owner}})
+        # The control evidence changes: the lead sets C-02 Contradicted (R-05's only linked control).
+        self.ok(action="confirm_controls", case_id=str(case.pk), data={
+            "overrides": {"C-02": {"part": 0, "verdict": "Contradicted", "reason": "Five laptops found unencrypted on site."}}})
+
+        def later(p):  # would change the inherent if it were asked
+            if "inherent_confirmed" in p:
+                return {"current": {"likelihood": L[1], "impact": I[3], "rationale": "C-02 no longer verified."}}
+            return {"inherent": {"likelihood": L[4], "impact": I[4], "rationale": why},
+                    "current": {"likelihood": L[4], "impact": I[4], "rationale": "No verified control."}}
+
+        sel = thr.scripted(later)
+        draft = thr.run_all(self, "ratings_draft", case, sel=sel)
+        asked = [(c["user_payload"]["scenario"]["key"], "inherent_confirmed" in c["user_payload"],
+                  c["json_schema"]["required"]) for c in sel.provider.calls]
+        self.assertEqual(asked, [("R-05", True, ["current"])])  # only R-05, current only; the rest reused
+        r = draft["ratings"]
+        self.assertEqual(_pair(r["R-05"]["inherent"]), (L[3], I[3]))
+        self.assertEqual(r["R-05"]["inherent"]["source"], hctl.INHERENT_KEPT.format(version=1))
+        self.assertEqual(_pair(r["R-05"]["current"]), (L[3], I[3]))  # no credit any more: current = inherent
+        self.assertEqual(r["R-05"]["provisional"], "provisional: linked control C-02 contradicted (95 of 95)")
+        self.assertTrue(all(_pair(r[k]["inherent"]) == (L[3], I[3]) for k in r))
+        v2 = self.ok(action="confirm_ratings", case_id=str(case.pk), data={})["result"]
+        rows = {x["key"]: x for x in v2["rows"]}
+        self.assertTrue(rows["R-06"]["owner_state"].startswith("confirmed on behalf of Risk Owner (DUMMY)"))
+        self.assertTrue(rows["R-01"]["owner_state"].startswith("confirmed on behalf of Risk Owner (DUMMY)"))
+        # The lead asks for a new inherent proposal for R-06: the AI rates both again; the owner must confirm again.
+        sel = thr.scripted(later)
+        draft = thr.run_all(self, "ratings_draft", case, sel=sel, data={"inherent_again": ["R-06"]})
+        self.assertEqual([(c["user_payload"]["scenario"]["key"], "inherent_confirmed" in c["user_payload"])
+                          for c in sel.provider.calls], [("R-06", False)])
+        self.assertEqual((_pair(draft["ratings"]["R-06"]["inherent"]), draft["inherent_again"]), ((L[4], I[4]), ["R-06"]))
+        v3 = self.ok(action="confirm_ratings", case_id=str(case.pk), data={})["result"]
+        rows = {x["key"]: x for x in v3["rows"]}
+        self.assertEqual(rows["R-06"]["owner_state"], "awaiting the risk owner's validation")
+        self.assertTrue(rows["R-01"]["owner_state"].startswith("confirmed on behalf of"))
+        # A changed scenario (here the criticality of R-09's asset) gets a new inherent proposal.
+        case = Engagement.objects.get(pk=case.pk)
+        hb = case.plan["handbook"]
+        asset = next(s for s in hb["controls"]["scenarios"] if s["key"] == "R-09")["assets"][0]["id"]
+        rows_ = hb["classification"]["rows"]
+        row = next((x for x in rows_ if x["asset_id"] == asset), None)
+        if row is None:
+            rows_.append(row := {"asset_id": asset})
+        row["criticality"] = "criticality changed in step 11"
+        case.save(update_fields=["plan"])
+        changed = sorted(s["key"] for s in hb["controls"]["scenarios"] if any(a["id"] == asset for a in s["assets"]))
+        sel = thr.scripted(later)
+        draft = thr.run_all(self, "ratings_draft", case, sel=sel)
+        self.assertEqual(sorted((c["user_payload"]["scenario"]["key"], "inherent_confirmed" in c["user_payload"])
+                                for c in sel.provider.calls), [(k, False) for k in changed])
+        self.assertIn("R-09", changed)
+        self.assertEqual((_pair(draft["ratings"]["R-09"]["inherent"]), draft["inherent_again"]), ((L[4], I[4]), []))
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+
+def _pair(rating):
+    return rating["likelihood"], rating["impact"]

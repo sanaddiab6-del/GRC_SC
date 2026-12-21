@@ -17,4 +17,8 @@ describe('handbook step 17 markup (S6)', () => {
 		expect(page).toContain("{#each r.current.code_notes ?? [] as n (n)}");
 		expect(page).toContain("[['Inherent', rt.inherent_matrix], ['Current residual', rt.current_matrix]]");
 	});
+	it('keeps the confirmed inherent rating and lets the lead ask for a new proposal (HB p.17)', () => {
+		expect(page).toContain("await aiLoop('ratings_draft', { inherent_again: [key] }");
+		expect(page).toContain("{#if r?.inherent?.source?.startsWith('kept from')}");
+	});
 });

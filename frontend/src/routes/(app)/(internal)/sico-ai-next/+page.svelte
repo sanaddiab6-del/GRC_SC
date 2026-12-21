@@ -1918,6 +1918,13 @@
             s2Notice = 'Ratings proposed one scenario at a time (AI); code checked the labels, computed each level from the approved matrix and allowed a lower current rating only where a linked control is verified (HB p.17). Nothing was changed in the platform.';
         });
     }
+    // Inherent = risk before the controls (HB p.17): once confirmed it is kept; the lead may ask for a new proposal.
+    function inherentAgain(key: string) {
+        void s2Run(async () => {
+            await aiLoop('ratings_draft', { inherent_again: [key] }, (t) => { rtProgress = t; });
+            s2Notice = `Inherent rating of ${key} proposed again by the AI at your request. Confirm the ratings to keep it.`;
+        });
+    }
     function rtConfirmed(key: string): Record<string, any> | undefined {
         return (hbCase?.ratings?.rows ?? []).find((r: Record<string, any>) => r.key === key);
     }
@@ -4106,6 +4113,7 @@
                                             </div>{/if}</td></tr>
                                     <tr><td colspan="6">
                                         {#if !ed}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Set the rating of {sc.key} yourself" onclick={() => { rtEdits = { ...rtEdits, [sc.key]: { reason: '' } }; }}>Set the rating yourself</button>
+                                            {#if r?.inherent?.source?.startsWith('kept from')}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Propose the inherent rating of {sc.key} again" onclick={() => inherentAgain(sc.key)}>Propose the inherent again (AI)</button>{/if}
                                         {:else}<div class="hb-actions">
                                             {#each ['inherent', 'current'] as stage (stage)}
                                                 <span class="cs-note">{stage}</span>

@@ -863,6 +863,19 @@ RATE_TASK = (
     "supports it; a control that is contradicted, not covered or only planned gives no credit (HB p.17: do not "
     "credit controls with unknown effectiveness as though verified)."
 )
+# Inherent risk is the risk before the controls (HB p.17): a change in the control evidence never changes it. Once a
+# rating is confirmed, its inherent rating is kept and the AI proposes the current rating only; the inherent rating is
+# proposed again only when the scenario itself changed (its asset, criticality, threat, weakness or consequence) or
+# when the lead asks. Rule decided by the project owner on 2026-12-21, based on HB p.17.
+RATE_CURRENT_TASK = (
+    "The inherent rating of this scenario is confirmed and fixed (inherent_confirmed): do not change it. Current "
+    "residual risk is what remains after existing controls and their effectiveness are considered: choose the "
+    "current likelihood and impact from the listed labels, lower than inherent only on an axis listed in "
+    "credit_allowed, and give the rationale in one or two sentences naming the verified control that supports it; a "
+    "control that is contradicted, not covered or only planned gives no credit (HB p.17)."
+)
+INHERENT_KEPT = ("kept from the confirmed version v{version}: control evidence does not change inherent risk "
+                 "(HB p.17; rule decided by the project owner on 2026-12-21)")
 NO_CREDIT = ("code kept the {axis} at the inherent rating: no linked control is verified Supported for it (HB p.17: "
              "do not credit controls with unknown effectiveness as though verified)")
 ABOVE = "code set the {axis} to the inherent rating: current residual risk is not above inherent risk"
@@ -910,6 +923,13 @@ def _rate_schema(matrix: dict) -> dict:
     labels_i = [x["label"] for x in matrix["impact"]]
     return {"type": "object", "additionalProperties": False, "required": ["inherent", "current"],
             "properties": {"inherent": _axis_schema(labels_l, labels_i), "current": _axis_schema(labels_l, labels_i)}}
+
+
+def _rate_current_schema(matrix: dict) -> dict:
+    labels_l = [x["label"] for x in matrix["likelihood"]]
+    labels_i = [x["label"] for x in matrix["impact"]]
+    return {"type": "object", "additionalProperties": False, "required": ["current"],
+            "properties": {"current": _axis_schema(labels_l, labels_i)}}
 
 
 def control_credit(controls: dict, key: str) -> dict:
@@ -1043,7 +1063,11 @@ def _checked_axis(raw: dict, matrix: dict, what: str) -> dict:
     return {**_rating(matrix, raw["likelihood"], raw["impact"]), "rationale": rationale}
 
 
-def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> dict:
+def _pair(rating: dict | None) -> tuple | None:
+    return (rating["likelihood"], rating["impact"]) if rating else None
+
+
+def ratings_draft(user, case_id, *, selection=None, restart: bool = False, inherent_again=None) -> dict:
     """Step 17: one scenario per request (R5), the AI proposes the ratings, code validates them and computes the
     level from the approved matrix. Stored under R2 keys; a second run calls no model for an unchanged scenario."""
     case = hc._owned_case(user, case_id)
@@ -1055,9 +1079,16 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
     basis = {"controls_version": controls["version"], "methodology": method["ref_id"],
              "methodology_version": method.get("version", 1), "matrix": matrix["sha256"]}
     draft = hb.get("ratings_draft")
+    keys = [sc["key"] for sc in controls["scenarios"]]
+    again = sorted((set((draft or {}).get("inherent_again") or []) |
+                    {str(k) for k in (inherent_again if isinstance(inherent_again, list) else [])}) & set(keys))
     if restart or not draft or draft.get("basis") != basis:
         draft = {"basis": basis, "ratings": {}, "needs_review": [], "drafted_at": _now(),
                  "progress": {"done": 0, "total": len(controls["scenarios"]), "current": []}}
+    draft["inherent_again"] = again
+    confirmed = hb.get("ratings") or {}
+    prev_rows = {r["key"]: r for r in confirmed.get("rows", [])}
+    labels = ([x["label"] for x in matrix["likelihood"]], [x["label"] for x in matrix["impact"]])
     groups = []
     for sc in controls["scenarios"]:
         facts = _scenario_facts(sc, crit)
@@ -1065,12 +1096,44 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         inputs = {"rule": RATE_RULE, "scenario": facts, "matrix": matrix["sha256"],
                   "methodology": [method["ref_id"], method["sha256"]], "controls": credit,
                   "stored_current": sc.get("stored_current")}
-        groups.append({"id": sc["key"], "label": sc["name"], "key": hcur.result_key("hb17rate", inputs),
-                       "inputs": inputs, "facts": facts, "credit": credit, "scenario": sc})
+        key, prev, fixed = hcur.result_key("hb17rate", inputs), prev_rows.get(sc["key"]), None
+        base = key  # the scenario, its controls and the methodology, without the inherent markers below
+        if sc["key"] in again:  # the lead asks for a new inherent proposal
+            inputs = {**inputs, "inherent_again": confirmed.get("version")}
+            key = hcur.result_key("hb17rate", inputs)
+        elif prev and prev.get("facts") == facts and prev["inherent"]["likelihood"] in labels[0] \
+                and prev["inherent"]["impact"] in labels[1]:
+            fixed = {**_rating(matrix, prev["inherent"]["likelihood"], prev["inherent"]["impact"]),
+                     "rationale": prev["inherent"].get("rationale", ""),
+                     "source": INHERENT_KEPT.format(version=confirmed.get("version"))}
+            stored = hcur.stored_result(hb, key)
+            kept = hcur.stored_result(hb, prev.get("result_key") or "") if prev.get("base_key") == base else None
+            if kept and _pair(kept["inherent"]) == _pair(fixed):  # nothing changed since the confirmed version
+                key = prev["result_key"]
+            elif not (stored and (_pair(stored["inherent"]) == _pair(fixed) or prev.get("result_key") == key)):
+                inputs = {**inputs, "inherent_confirmed": _pair(fixed)}  # the AI proposes the current rating only
+                key = hcur.result_key("hb17rate", inputs)
+        groups.append({"id": sc["key"], "label": sc["name"], "key": key, "inputs": inputs, "facts": facts,
+                       "credit": credit, "scenario": sc, "fixed": fixed, "base": base})
     model = hr._Selection(selection, "rate the risk scenarios")
     fields = method["fields"]
 
     def call(group, reason):
+        if group["inputs"].get("inherent_confirmed"):
+            fixed = group["fixed"]
+            payload = {"task": RATE_CURRENT_TASK, "scenario": group["facts"],
+                       "inherent_confirmed": {k: fixed[k] for k in ("likelihood", "impact", "level", "rationale")},
+                       "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"],
+                       "methodology": {"uncertainties_and_controls": fields["uncertainty_rule"]},
+                       "existing_controls": group["credit"]["controls"],
+                       "credit_allowed": [a for a in AXES if group["credit"]["credit"][a]]}
+            if reason:
+                payload["previous_answer_refused"] = reason
+            raw = hr._model_call(model.get(), system_prompt=RATE_SYSTEM, payload=payload,
+                                 schema=_rate_current_schema(matrix), schema_name="sico_hb17_current_v1",
+                                 max_tokens=500)
+            return {"inherent": {k: fixed[k] for k in ("likelihood", "impact", "level", "rationale")},
+                    "current": _checked_axis(raw.get("current") or {}, matrix, "current")}
         payload = {"task": RATE_TASK, "scenario": group["facts"],
                    "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"],
                    "methodology": {"impact_criteria": fields.get("impact_criteria", ""),
@@ -1091,8 +1154,11 @@ def ratings_draft(user, case_id, *, selection=None, restart: bool = False) -> di
         for g in groups:
             result = run["results"].get(g["id"])
             if result is not None:
-                draft["ratings"][g["id"]] = {**rated_row(matrix, method, g["scenario"], result, g["credit"], controls),
-                                             "result_key": g["key"], "facts": g["facts"]}
+                row = rated_row(matrix, method, g["scenario"], result, g["credit"], controls)
+                if g["fixed"] and _pair(row["inherent"]) == _pair(g["fixed"]):
+                    row["inherent"] = {**row["inherent"], "rationale": g["fixed"]["rationale"],
+                                       "source": g["fixed"]["source"]}
+                draft["ratings"][g["id"]] = {**row, "result_key": g["key"], "base_key": g["base"], "facts": g["facts"]}
         draft["needs_review"] = run["needs_review"]
         draft["progress"] = run["progress"]
         draft["methodology"] = {"ref_id": method["ref_id"], "version": method.get("version", 1)}
@@ -1241,6 +1307,7 @@ def confirm_ratings(user, case_id, *, ratings=None, owner_confirmations=None) ->
                 "note": ("Target risk is not rated here: it is an estimate finalized during treatment planning "
                          "(HB p.17, stage S7). Compare current residual risks with appetite to identify treatment "
                          "priorities (HB p.18).")}
+        draft["inherent_again"] = []  # the lead's request is answered by this confirmed version
         return hcur._confirm(user, case, hb, "ratings", RATING_STAGE, body,
                              {"risks": len(rows), "provisional": sum(bool(r["provisional"]) for r in rows),
                               "owner_confirmed": sum(bool(r["owner_confirmation"]) for r in rows),
