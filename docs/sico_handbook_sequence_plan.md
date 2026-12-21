@@ -1084,3 +1084,14 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 | (e) Browser-test script | The script failed to read the v5 result (a script issue); the product was verified from the DB |
 | (f) Scenario plausibility | Several AI scenarios pair a threat with an unrelated weakness (e.g. physical access or shadow IT + a CVE weakness on Payment gateway servers; physical access + the ownership weakness on Backup server; physical access T-032 + the supplier weakness W-019 on Customer records). HB p.15 requires a real "because of": the lead must review and drop these before the S6 rating. A later plausibility check is a proposal (not in the handbook; decision pending, human) |
 | (g) Cosmetic | Missing space in "(DUMMY)criticality pending" in step 15 |
+| (h) Accepted links to existing scenarios | A ticked "link to an existing scenario" must be ticked again before a re-confirm (it is not kept from the last version). The live case has none |
+
+**Draft-sync fix (2026-12-21):** commit `780159e`. The step 15 page now shows the last confirmed version: confirmed drops, the lead's requirement links and the scenarios added by hand. A re-confirm never undoes them. The stored draft is not rewritten.
+
+| Item | Value |
+|---|---|
+| Images | backend `ebc233d10b61`, frontend `a11b3aec519d`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s5-draft-sync` (`f9bb84b5700a` / `89c9fcb9e2c0`) |
+| Backup | `C:\Users\Eqra\sico-backups\before-s5-draft-sync.dump` |
+| Live case | On 2026-12-21 the lead dropped 8 implausible AI scenarios (open item (f)). Scenarios are now v7 (a re-confirm, identical to v6): 8 active, 9 dropped |
+| Browser test | `docs/s5_browser_test_6/` (untracked): reload, re-confirm and reload all PASS; platform records unchanged |
