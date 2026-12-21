@@ -54,6 +54,43 @@ class HandbookControlsBase(thr.HandbookRiskBase):
         return next(c["id"] for f in p["files"] for c in f["checks"]
                     if c["check"] == check and all(w in c["on"] for w in words))
 
+    def lead_plans(self, case, draft):
+        """The plan the lead sets for C-01..C-10 (Q4), on the dummy files; C-11 and C-12 have no file."""
+        def part(words, name, check, criterion=None, where=None, **params):
+            fid, oid = pick(draft, name, check, **params)
+            return {"part": words, "file": fid, "option": oid, "assumption": criterion,
+                    **({"where_column": where[0], "where_values": where[1]} if where else {})}
+
+        cov = "control_coverage_min_percent"
+        sup = next(f for f in draft["check_files"] if f["name"] == "supplier_register.xlsx")
+        plans = {
+            "C-01": [part("multi-factor authentication", "aws_iam_mfa_export.csv", "ratio_threshold", cov,
+                          column="mfa_active")],
+            "C-02": [part("laptops are encrypted", "laptop_encryption_report.csv", "ratio_threshold", cov,
+                          column="encryption_status")],
+            "C-03": [part("accounts are disabled", "hr_leavers_2026.xlsx", "cross_file_match", mode="found")],
+            "C-04": [part("nightly backup", "backup_log_90_days.csv", "ratio_threshold", cov, column="status"),
+                     part("restore test", "backup_log_90_days.csv", "empty_column", column="restore_test")],
+            "C-05": [part("personal named account", "prod_db_access_log.csv", "shared_usage", "account_max_users",
+                          key_column="db_user", actor_column="os_user")],
+            "C-06": [part("logs are reviewed every month", "log_review_register.csv", "stale_date",
+                          "log_review_max_age_days", date_column="review_date", mode="latest")],
+            "C-07": [part("critical vulnerabilities fixed within 30 days", "vulnerability_scan_2026-11.csv",
+                          "open_too_long", "critical_vulnerability_max_open_days", where_values=["Critical"]),
+                     part("high vulnerabilities fixed within 90 days", "vulnerability_scan_2026-11.csv",
+                          "open_too_long", "high_vulnerability_max_open_days", where_values=["High"])],
+            "C-08": [part("staff complete the security awareness course", "security_training_records.xlsx",
+                          "ratio_threshold", "training_completion_min_percent", column="Status")],
+            "C-09": [part("suppliers assessed every year", "supplier_register.xlsx", "stale_date",
+                          "record_review_max_age_days", where=("Data access", [v for v in sup["values"]["Data access"]
+                                                                               if v != "None"]),
+                          date_column="Last security assessment", mode="each")],
+            "C-10": [part("every asset has a named owner", "asset_inventory.xlsx", "missing_field",
+                          fields=["Owner"])],
+            "C-11": [], "C-12": []}
+        for key, parts in plans.items():
+            self.ok(action="set_check_plan", case_id=str(case.pk), data={"control": key, "parts": parts})
+
 
 class HandbookControlInventoryTests(HandbookControlsBase):
     def test_step_16_needs_the_confirmed_scenarios_of_step_15(self):
@@ -167,43 +204,6 @@ def pick(draft, name, check, **params):
 
 
 class HandbookControlChecksTests(HandbookControlsBase):
-    def lead_plans(self, case, draft):
-        """The plan the lead sets for C-01..C-10 (Q4), on the dummy files; C-11 and C-12 have no file."""
-        def part(words, name, check, criterion=None, where=None, **params):
-            fid, oid = pick(draft, name, check, **params)
-            return {"part": words, "file": fid, "option": oid, "assumption": criterion,
-                    **({"where_column": where[0], "where_values": where[1]} if where else {})}
-
-        cov = "control_coverage_min_percent"
-        sup = next(f for f in draft["check_files"] if f["name"] == "supplier_register.xlsx")
-        plans = {
-            "C-01": [part("multi-factor authentication", "aws_iam_mfa_export.csv", "ratio_threshold", cov,
-                          column="mfa_active")],
-            "C-02": [part("laptops are encrypted", "laptop_encryption_report.csv", "ratio_threshold", cov,
-                          column="encryption_status")],
-            "C-03": [part("accounts are disabled", "hr_leavers_2026.xlsx", "cross_file_match", mode="found")],
-            "C-04": [part("nightly backup", "backup_log_90_days.csv", "ratio_threshold", cov, column="status"),
-                     part("restore test", "backup_log_90_days.csv", "empty_column", column="restore_test")],
-            "C-05": [part("personal named account", "prod_db_access_log.csv", "shared_usage", "account_max_users",
-                          key_column="db_user", actor_column="os_user")],
-            "C-06": [part("logs are reviewed every month", "log_review_register.csv", "stale_date",
-                          "log_review_max_age_days", date_column="review_date", mode="latest")],
-            "C-07": [part("critical vulnerabilities fixed within 30 days", "vulnerability_scan_2026-11.csv",
-                          "open_too_long", "critical_vulnerability_max_open_days", where_values=["Critical"]),
-                     part("high vulnerabilities fixed within 90 days", "vulnerability_scan_2026-11.csv",
-                          "open_too_long", "high_vulnerability_max_open_days", where_values=["High"])],
-            "C-08": [part("staff complete the security awareness course", "security_training_records.xlsx",
-                          "ratio_threshold", "training_completion_min_percent", column="Status")],
-            "C-09": [part("suppliers assessed every year", "supplier_register.xlsx", "stale_date",
-                          "record_review_max_age_days", where=("Data access", [v for v in sup["values"]["Data access"]
-                                                                               if v != "None"]),
-                          date_column="Last security assessment", mode="each")],
-            "C-10": [part("every asset has a named owner", "asset_inventory.xlsx", "missing_field",
-                          fields=["Owner"])],
-            "C-11": [], "C-12": []}
-        for key, parts in plans.items():
-            self.ok(action="set_check_plan", case_id=str(case.pk), data={"control": key, "parts": parts})
-
     def test_answer_key_the_checks_verify_c01_to_c13_once_with_no_finding(self):
         from core.models import Finding
 
@@ -248,3 +248,79 @@ class HandbookControlChecksTests(HandbookControlsBase):
         again = self.ok(action="run_checks", case_id=str(case.pk))["result"]
         self.assertEqual((again["checks_run"]["new"], again["checks_run"]["reused"]), (0, 12))
         self.assertEqual((grc_state(), thr.risk_records(), Finding.objects.count()), (before, records, findings))
+
+
+class HandbookControlLinkTests(HandbookControlsBase):
+    def checked_case(self):
+        case, _t, _w = self.confirmed_step_15()
+        draft, _sel = self.inventory(case)
+        self.lead_plans(case, draft)
+        self.ok(action="run_checks", case_id=str(case.pk))
+        return case
+
+    def test_controls_are_mapped_to_scenarios_with_their_effect_and_the_confirmed_version_is_never_undone(self):
+        from django.utils import timezone
+
+        from ai_onboarding import handbook_current as hcur
+
+        case = self.checked_case()
+        before, records = grc_state(), thr.risk_records()
+        res = self.call(action="confirm_controls", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "links_pending"))
+        tries = {}
+
+        def answer(p):
+            key = p["scenario"]["key"]
+            tries[key] = tries.get(key, 0) + 1
+            if key == "R-02" and tries[key] == 1:  # a part of another control: refused, asked again
+                return {"links": [{"control": "C-04", "parts": ["C-07: high vulnerabilities fixed within 90 days"],
+                                   "effect": "impact", "reason": "x"}]}
+            if key == "R-02":
+                return {"links": [{"control": "C-04", "parts": ["C-04: restore test"], "effect": "impact",
+                                   "reason": "Restore tests limit the outage."}]}
+            if key == "R-01":
+                return {"links": []}  # the platform link stays, its effect is for the lead to set
+            if key == "RS-001":
+                return {"links": [{"control": "C-09", "parts": ["C-09: suppliers assessed every year"],
+                                   "effect": "likelihood", "reason": "Supplier assessment."}]}
+            return {"links": [{"control": c, "parts": [], "effect": "likelihood", "reason": "Recorded link."}
+                              for c in p["already_linked_in_the_platform"]]}
+
+        draft = thr.run_all(self, "control_links", case, sel=thr.scripted(answer))
+        links = draft["links"]
+        self.assertEqual(draft["progress"]["done"], 9)  # 8 prior scenarios + RS-001 (never the dropped one)
+        self.assertEqual([(x["control"], x["parts"], x["effect"], x["source"]) for x in links["R-02"]],
+                         [("C-04", ["restore test"], "impact", "linked in the platform")])
+        self.assertEqual([(x["control"], x["effect"], x["planned"]) for x in links["R-06"]],
+                         [("C-01", "likelihood", False), ("C-13", "likelihood", True)])
+        self.assertEqual([(x["control"], x["effect"]) for x in links["R-01"]], [("C-03", None)])
+        self.assertEqual([(x["control"], x["source"]) for x in links["RS-001"]],
+                         [("C-09", "proposed by the AI: confirm")])
+        res = self.call(action="confirm_controls", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "control_links"))  # R-01: effect not set
+        refs = [r["ref_id"] for r in hcur.requirement_index(case).values()]
+        res = self.call(action="confirm_controls", case_id=str(case.pk), data={
+            "links": {"R-01": [{"control": "C-03", "effect": "likelihood", "parts": []}]},
+            "overrides": {"C-10": {"part": 0, "verdict": "Supported", "reason": "short"}}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "reason"))
+        res = self.call(action="confirm_controls", case_id=str(case.pk), data={
+            "links": {"R-01": [{"control": "C-03", "effect": "likelihood", "parts": []}]},
+            "requirements": {"C-11": ["Z.99"]}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "requirement_not_in_framework"))
+        v1 = self.ok(action="confirm_controls", case_id=str(case.pk), data={
+            "links": {"R-01": [{"control": "C-03", "effect": "likelihood", "parts": []}]},
+            "requirements": {"C-11": [refs[0]]}})["result"]
+        today = timezone.localdate().isoformat()
+        rows = {c["key"]: c for c in v1["controls"]}
+        self.assertEqual(v1["version"], 1)
+        self.assertEqual(v1["links"]["R-01"][0]["source"], f"set by the assessment lead on {today}")
+        self.assertEqual([(r["ref_id"], r["state"]) for r in rows["C-11"]["requirements_linked"]],
+                         [(refs[0], f"linked by the assessment lead on {today}")])
+        self.assertEqual((rows["C-12"]["requirements_state"], rows["C-04"]["scenarios"]), (thr.hr.TO_BE_LINKED, ["R-02"]))
+        self.assertEqual(rows["C-09"]["assets"], ["Customer records (DUMMY)"])
+        self.assertEqual(v1["findings"], [])
+        # Confirming again with nothing sent keeps the lead's links and picks (never undone).
+        v2 = self.ok(action="confirm_controls", case_id=str(case.pk), data={})["result"]
+        self.assertEqual((v2["version"], v2["links"], [c["requirements_linked"] for c in v2["controls"]]),
+                         (2, v1["links"], [c["requirements_linked"] for c in v1["controls"]]))
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))

@@ -171,6 +171,12 @@
     let ctProgress = $state(''); // step 16 (S6)
     let ctEditKey = $state(''); // Q4: the control whose check plan the lead is editing
     let ctParts = $state<Record<string, any>[]>([]);
+    let ctLinkProgress = $state('');
+    let ctLinks = $state<Record<string, Record<string, any>[]>>({}); // scenarios whose links the lead edited
+    let ctAddControl = $state<Record<string, string>>({});
+    let ctReqs = $state<Record<string, string[]>>({}); // controls whose requirement picks the lead changed (Q7)
+    let ctReqText = $state<Record<string, string>>({});
+    let ctOverrides = $state<Record<string, Record<string, any>>>({});
     let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
@@ -1830,6 +1836,77 @@
     }
     function runChecks() {
         s2Action('run_checks', {}, 'Checks run by code on the supplied files (no AI), each once and stored (R2), at the reference date of the scope. The results are the evidence under each control; no finding was created and nothing was changed in the platform.');
+    }
+    // Step 16 (C4): which controls address each scenario, the parts that matter and their effect (HB p.17).
+    function linkControls(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('control_links', { restart }, (t) => { ctLinkProgress = t; });
+            s2Notice = 'Controls mapped to the scenarios, one scenario at a time (AI proposes, code validates). Links recorded in the platform are always kept; review the effect of each link and confirm. Nothing was changed in the platform.';
+        });
+    }
+    function ctBaseLinks(key: string): Record<string, any>[] {
+        return hbCase?.controls?.links?.[key] ?? hbCase?.controls_draft?.links?.[key] ?? [];
+    }
+    function ctScenarioLinks(key: string): Record<string, any>[] {
+        return ctLinks[key] ?? ctBaseLinks(key);
+    }
+    function ctEditLink(key: string, i: number, change: Record<string, any>) {
+        const rows = ctScenarioLinks(key).map((x, j) => (j === i ? { ...x, ...change } : { ...x }));
+        ctLinks = { ...ctLinks, [key]: rows };
+    }
+    function ctRemoveLink(key: string, i: number) {
+        ctLinks = { ...ctLinks, [key]: ctScenarioLinks(key).filter((_, j) => j !== i) };
+    }
+    function ctAddLink(key: string) {
+        const control = ctAddControl[key];
+        if (!control || ctScenarioLinks(key).some((x) => x.control === control)) return;
+        ctLinks = { ...ctLinks, [key]: [...ctScenarioLinks(key), { control, parts: [], effect: '', reason: '' }] };
+        ctAddControl = { ...ctAddControl, [key]: '' };
+    }
+    function ctPartsOf(control: string): string[] {
+        return (hbCase?.controls_draft?.plan?.[control]?.parts ?? []).map((x: Record<string, any>) => x.part);
+    }
+    function ctLeadReqs(control: string): string[] {
+        if (ctReqs[control]) return ctReqs[control];
+        const row = (hbCase?.controls?.controls ?? []).find((c: Record<string, any>) => c.key === control);
+        return (row?.requirements_linked ?? []).filter((r: Record<string, any>) => r.state.startsWith('linked by the assessment lead')).map((r: Record<string, any>) => r.ref_id);
+    }
+    function ctLinkRequirement(control: string) {
+        const r = requirementChoice(ctReqText[control]);
+        if (!r) return;
+        const now = ctLeadReqs(control);
+        if (!now.includes(r.ref_id)) ctReqs = { ...ctReqs, [control]: [...now, r.ref_id] };
+        ctReqText = { ...ctReqText, [control]: '' };
+    }
+    function ctSetOverride(control: string, change: Record<string, any> | null) {
+        const next = { ...ctOverrides };
+        if (change === null) delete next[control];
+        else next[control] = { part: 0, verdict: '', reason: '', ...(next[control] ?? {}), ...change };
+        ctOverrides = next;
+    }
+    function whyConfirmControls(): string {
+        if (hbBusy) return 'Working…';
+        const cd = hbCase?.controls_draft;
+        if (!cd?.verification) return 'Run the checks first.';
+        const pr = cd.links_progress;
+        if (!pr || pr.done < pr.total) return 'Map the controls to every scenario first.';
+        for (const sc of cd.scenarios ?? []) {
+            const open = ctScenarioLinks(sc.key).filter((x) => !['likelihood', 'impact', 'both'].includes(x.effect));
+            if (open.length) return `${sc.key}: say whether ${open.map((x) => x.control).join(', ')} lowers the likelihood, the impact or both (HB p.17).`;
+        }
+        for (const [k, o] of Object.entries(ctOverrides)) {
+            if (!o.verdict) return `${k}: choose the verdict you set.`;
+            if ((o.reason ?? '').trim().length < 10) return `${k}: give the reason for setting the verdict yourself (10 characters or more).`;
+        }
+        if (ctEditKey) return 'Save or cancel the check plan you are editing first.';
+        return '';
+    }
+    function confirmControls() {
+        const links: Record<string, any[]> = {};
+        for (const [k, rows] of Object.entries(ctLinks)) links[k] = rows.map((x) => ({ control: x.control, parts: x.parts ?? [], effect: x.effect, reason: x.reason ?? '' }));
+        s2Action('confirm_controls', { links, requirements: ctReqs, overrides: ctOverrides },
+            'Control inventory confirmed (step 16) as a new version: links, effects and requirement links are yours; nothing was written to the platform and no finding was created.',
+            () => { ctLinks = {}; ctReqs = {}; ctReqText = {}; ctOverrides = {}; ctAddControl = {}; });
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
@@ -3881,6 +3958,64 @@
                                     <details class="cs-skipped"><summary>Interview requests ({cd.interviews.length}): recorded now, performed in step 23 (Q7)</summary>
                                         <ul class="un-list">{#each cd.interviews as r (r.key)}<li>{r.key} · {stakeholder(r.owner)}: {r.text}<span class="cs-note">{r.state}</span></li>{/each}</ul>
                                     </details>
+                                {/if}
+                                <h4>Controls and scenarios <span class="cs-note">HB p.17: link each control to the risks it addresses and say whether it lowers the likelihood, the impact or both · planned and in-progress controls never give credit</span></h4>
+                                <div class="hb-actions">
+                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => linkControls(false)}>{cd.links_progress ? 'Continue / refresh the links' : 'Link the controls to the scenarios (AI, one scenario at a time)'}</button>
+                                    {#if cd.links_progress && cd.links_progress.done >= cd.links_progress.total}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => linkControls(true)}>Start the links again</button>{/if}
+                                    {#if ctLinkProgress}<span class="cs-note" role="status">{ctLinkProgress}</span>{/if}
+                                </div>
+                                {#if (cd.links_needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">no valid answer after two attempts: {cd.links_needs_review.join(', ')} · add the links yourself</span></p>{/if}
+                                {#if cd.links_progress}
+                                    {#if hbCase.controls}<p class="cs-note">Shown: the confirmed version v{hbCase.controls.version} with your changes; a new AI proposal never replaces what you confirmed.</p>{/if}
+                                    <table class="ss-files">
+                                        <thead><tr><th>Scenario</th><th>Control · parts that matter · effect (HB p.17) · source</th></tr></thead>
+                                        <tbody>{#each cd.scenarios as sc (sc.key)}
+                                            <tr><td>{sc.key} {sc.name}{#if ctLinks[sc.key]}<span class="cs-note">changed by you</span>{/if}</td>
+                                                <td>{#each ctScenarioLinks(sc.key) as x, i (x.control)}
+                                                    <div class="hb-actions">
+                                                        <strong>{x.control}</strong>{#if x.planned}<span class="cs-note">planned / not reported: no credit</span>{/if}
+                                                        {#each ctPartsOf(x.control) as part (part)}<label class="cs-note"><input type="checkbox" checked={(x.parts ?? []).includes(part)} disabled={hbBusy} onchange={() => ctEditLink(sc.key, i, { parts: toggle(x.parts ?? [], part) })} /> {part}</label>{/each}
+                                                        <select value={x.effect ?? ''} disabled={hbBusy} aria-label="Effect of {x.control} on {sc.key}" onchange={(e) => ctEditLink(sc.key, i, { effect: (e.currentTarget as HTMLSelectElement).value })}><option value="">effect…</option><option value="likelihood">lowers the likelihood</option><option value="impact">lowers the impact</option><option value="both">lowers both</option></select>
+                                                        <span class="cs-note">{x.source ?? 'added by you'}{x.reason ? ` · ${x.reason}` : ''}</span>
+                                                        <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => ctRemoveLink(sc.key, i)}>remove</button>
+                                                    </div>
+                                                {:else}<span class="cs-note">no control addresses this scenario</span>{/each}
+                                                    <div class="hb-actions">
+                                                        <select value={ctAddControl[sc.key] ?? ''} disabled={hbBusy} aria-label="Control to add to {sc.key}" onchange={(e) => { ctAddControl = { ...ctAddControl, [sc.key]: (e.currentTarget as HTMLSelectElement).value }; }}><option value="">add a control…</option>{#each cd.inventory.filter((c: Record<string, any>) => !c.document && !ctScenarioLinks(sc.key).some((x) => x.control === c.key)) as c (c.key)}<option value={c.key}>{c.key} {c.name}</option>{/each}</select>
+                                                        <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !ctAddControl[sc.key]} onclick={() => ctAddLink(sc.key)}>Add</button>
+                                                    </div></td></tr>
+                                        {/each}</tbody>
+                                    </table>
+                                    <h4>Requirements of each control <span class="cs-note">HB p.17 · Q7: platform links first; otherwise choose from the case framework</span></h4>
+                                    <datalist id="hb-control-requirement-choices">{#each hbCase.requirement_choices ?? [] as r (r.ref_id)}<option value={r.ref_id}>{r.ref_id} — {r.name}</option>{/each}</datalist>
+                                    <table class="ss-files">
+                                        <thead><tr><th>Control</th><th>Requirements</th><th>Verdict set by you <span class="cs-note">only with a reason; the check result stays shown</span></th></tr></thead>
+                                        <tbody>{#each cd.inventory.filter((c: Record<string, any>) => !c.document) as c (c.key)}
+                                            {@const vr = cd.verification[c.key]}
+                                            {@const ov = ctOverrides[c.key]}
+                                            <tr><td>{c.key} {c.name}</td>
+                                                <td>{#each c.requirements as r (r)}<span class="cs-note">{r} · linked in the platform</span>{/each}
+                                                    {#each ctLeadReqs(c.key) as r (r)}<span class="cs-note">{r} · chosen by you <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { ctReqs = { ...ctReqs, [c.key]: ctLeadReqs(c.key).filter((y) => y !== r) }; }}>remove</button></span>{/each}
+                                                    {#if !c.requirements.length && !ctLeadReqs(c.key).length}<span class="cs-note">to be linked</span>{/if}
+                                                    <input type="search" list="hb-control-requirement-choices" placeholder="Search a requirement (ref or name)" value={ctReqText[c.key] ?? ''} disabled={hbBusy} aria-label="Requirement for {c.key}" oninput={(e) => { ctReqText = { ...ctReqText, [c.key]: (e.currentTarget as HTMLInputElement).value }; }} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); ctLinkRequirement(c.key); } }} />
+                                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy || !requirementChoice(ctReqText[c.key] ?? '')} onclick={() => ctLinkRequirement(c.key)}>Link</button></td>
+                                                <td>{#if vr?.parts?.length}
+                                                    {#if !ov}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => ctSetOverride(c.key, {})}>Set a verdict yourself</button>
+                                                    {:else}<div class="hb-actions">
+                                                        <select value={ov.part} disabled={hbBusy} aria-label="Part of {c.key}" onchange={(e) => ctSetOverride(c.key, { part: Number((e.currentTarget as HTMLSelectElement).value) })}>{#each vr.parts as x, j (j)}<option value={j}>{x.part} (check: {x.verdict})</option>{/each}</select>
+                                                        <select value={ov.verdict} disabled={hbBusy} aria-label="Verdict of {c.key}" onchange={(e) => ctSetOverride(c.key, { verdict: (e.currentTarget as HTMLSelectElement).value })}><option value="">verdict…</option><option>Supported</option><option>Contradicted</option><option>Not covered</option></select>
+                                                        <input type="text" maxlength="300" placeholder="Reason (10 characters or more)" value={ov.reason} disabled={hbBusy} aria-label="Reason for {c.key}" oninput={(e) => ctSetOverride(c.key, { reason: (e.currentTarget as HTMLInputElement).value })} />
+                                                        <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => ctSetOverride(c.key, null)}>Cancel</button>
+                                                    </div>{/if}
+                                                {:else}<span class="cs-note">no check: nothing to override</span>{/if}</td></tr>
+                                        {/each}</tbody>
+                                    </table>
+                                    <div class="hb-actions">
+                                        <button type="button" class="hb-btn" disabled={Boolean(whyConfirmControls())} title={whyConfirmControls()} onclick={confirmControls}>Confirm the control inventory (step 16)</button>
+                                        {#if whyConfirmControls()}<span class="hb-why">{whyConfirmControls()}</span>{/if}
+                                    </div>
+                                    {#if hbCase.controls}<p class="cs-note">Confirmed v{hbCase.controls.version} by {hbCase.controls.confirmed_by_email} on {personDate(hbCase.controls.confirmed_at)}: {hbCase.controls.controls.length} controls · {Object.values(hbCase.controls.links).reduce((n: number, r: any) => n + r.length, 0)} links · {hbCase.controls.requests.length} evidence requests · no finding</p>{/if}
                                 {/if}
                             {/if}
                             <details class="cs-skipped"><summary>Risk scenarios evaluated in steps 16–17 ({cd.scenarios.length}): the prior register and the active scenarios of step 15 (never a dropped one)</summary>

@@ -72,7 +72,7 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "confirm_classification", "methodology_draft", "submit_methodology",
            "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
            "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-           "set_check_plan", "run_checks"]
+           "set_check_plan", "run_checks", "control_links", "confirm_controls"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
@@ -80,10 +80,10 @@ CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confir
                 "confirm_criticality_rule", "classification_draft", "confirm_classification", "methodology_draft",
                 "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
                 "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
-                "set_check_plan", "run_checks"]
+                "set_check_plan", "run_checks", "control_links", "confirm_controls"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets", "threats_draft", "propose_weaknesses",
-              "scenarios_draft", "controls_draft")
+              "scenarios_draft", "controls_draft", "control_links")
 
 
 class HandbookCaseInput(serializers.Serializer):
@@ -251,6 +251,9 @@ class HandbookCaseView(APIView):
                 done = hctl.set_check_plan(user, case_id, control=data.get("control"), parts=data.get("parts"))
             elif action == "run_checks":
                 done = hctl.run_checks(user, case_id)
+            elif action == "confirm_controls":
+                done = hctl.confirm_controls(user, case_id, links=data.get("links"),
+                                             requirements=data.get("requirements"), overrides=data.get("overrides"))
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection
@@ -275,6 +278,9 @@ class HandbookCaseView(APIView):
             elif action == "controls_draft":  # step 16: the inventory by code; the check plan one control per call
                 draft = hctl.controls_draft(user, case_id, selection=provider_selection,
                                             restart=bool(data.get("restart")))
+            elif action == "control_links":  # step 16: one scenario per call
+                draft = hctl.control_links(user, case_id, selection=provider_selection,
+                                           restart=bool(data.get("restart")))
             elif action == "draft_objective":
                 draft = hc.draft_objective(user, values["case_id"], provider_selection())
             elif action == "propose_obligations":
@@ -286,7 +292,7 @@ class HandbookCaseView(APIView):
                              "organization_records_read": action in ("governance_draft", "map_clauses",
                                                                      "propose_assets", "threats_draft",
                                                                      "propose_weaknesses", "scenarios_draft",
-                                                                     "controls_draft")})
+                                                                     "controls_draft", "control_links")})
         except hc.CaseError as exc:
             return Response({"detail": str(exc), "code": exc.code}, status=exc.http_status)
         except (AiProviderError, TimeoutError) as exc:
