@@ -168,6 +168,7 @@
     // S5 (handbook steps 12-15)
     let mtFields = $state<Record<string, any>>({});
     let mtNotes = $state('');
+    let ctProgress = $state(''); // step 16 (S6)
     let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
@@ -1779,6 +1780,13 @@
             if ((l.authority ?? '').trim().length < 3) return `Write who may accept a risk of level ${l.level}.`;
         }
         return '';
+    }
+    // ---- Handbook step 16 (S6): existing controls ------------------------------------------------------------
+    function draftControls(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('controls_draft', { restart }, (t) => { ctProgress = t; });
+            s2Notice = 'Control inventory prepared by code from the platform records (no AI). A status is a claim until the files support it (HB p.16). Nothing was changed in the platform.';
+        });
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
@@ -3754,6 +3762,29 @@
                                     <tbody>{#each hbCase.scenarios.requests as r (r.key)}<tr><td>{r.key}</td><td>{r.text}</td><td>{stakeholder(r.owner)}<span class="cs-note">{r.owner_note}</span></td></tr>{/each}</tbody>
                                 </table>
                             {/if}
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 16 existing controls">
+                    <h3>Step 16 · Existing security controls {#if hbCase.controls}<span class="status-pill">Confirmed v{hbCase.controls.version}</span>{/if} <span class="footnote">HB p.16–17 · “Verify controls rather than take claims at face value” · “Proposed controls do not count as currently implemented”</span></h3>
+                    {#if !hbCase.scenarios}
+                        <p class="hb-why">Confirm the risk scenarios first (step 15).</p>
+                    {:else}
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftControls(false)}>{hbCase.controls_draft ? 'Continue / refresh the control inventory' : 'Prepare the control inventory (code: platform records · no AI)'}</button>
+                            {#if ctProgress}<span class="cs-note" role="status">{ctProgress}</span>{/if}
+                        </div>
+                        {#if hbCase.controls_draft}
+                            {@const cd = hbCase.controls_draft}
+                            <p class="cs-note">{cd.note}</p>
+                            <p class="cs-note">{cd.counts.controls} controls · {cd.counts.documents} policies and procedures · {cd.counts.reported} reported as implemented · {cd.counts.planned} planned · {cd.counts.in_progress} being put in place</p>
+                            <table class="ss-files">
+                                <thead><tr><th>Control</th><th>Claim (the record)</th><th>Implementation status <span class="cs-note">HB p.16–17</span></th><th>Owner (RACI)</th><th>Linked risks</th><th>Requirements</th></tr></thead>
+                                <tbody>{#each cd.inventory as c (c.key)}<tr><td>{c.key} {c.name}<span class="cs-note">{c.kind}{c.eta ? ` · ETA ${c.eta}` : ''}</span></td><td>{c.claim}</td><td>{c.implementation_text}</td><td>{stakeholder(c.owner)}<span class="cs-note">{c.owner_note}</span></td><td>{c.risks.join(', ') || '—'}{#if c.planned_for.length}<span class="cs-note">planned for {c.planned_for.join(', ')}</span>{/if}</td><td>{c.requirements.join(', ') || 'to be linked'}</td></tr>{/each}</tbody>
+                            </table>
+                            <details class="cs-skipped"><summary>Risk scenarios evaluated in steps 16–17 ({cd.scenarios.length}): the prior register and the active scenarios of step 15 (never a dropped one)</summary>
+                                <ul class="un-list">{#each cd.scenarios as sc (sc.key)}<li>{sc.key} {sc.name}<span class="cs-note">{sc.origin === 'register' ? `${sc.register} · stored current ${sc.stored_current ? `${sc.stored_current.likelihood} × ${sc.stored_current.impact} = ${sc.stored_current.level}` : 'not rated'} (read only)` : 'step 15'} · {sc.assets.map((a: Record<string, any>) => a.name).join(', ')}</span></li>{/each}</ul>
+                            </details>
                         {/if}
                     {/if}
                 </div>
