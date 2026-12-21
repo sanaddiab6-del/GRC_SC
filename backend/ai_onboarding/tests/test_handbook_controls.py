@@ -43,9 +43,16 @@ class HandbookControlsBase(thr.HandbookRiskBase):
         case.refresh_from_db()
         return case, t, w
 
-    def inventory(self, case):
-        with patch("ai_onboarding.pre_assessment_views.provider_selection", side_effect=AssertionError("no model")):
-            return self.ok(action="controls_draft", case_id=str(case.pk))["draft"]
+    def inventory(self, case, answer=None):
+        """Step 16 until every control is planned; by default the AI finds no check (parts empty)."""
+        sel = thr.scripted(answer or (lambda p: {"parts": [], "why": "No listed check tests this claim."}))
+        return thr.run_all(self, "controls_draft", case, sel=sel), sel
+
+    @staticmethod
+    def option(p, check, words):
+        """The id of a listed check of the payload whose description holds all the words."""
+        return next(c["id"] for f in p["files"] for c in f["checks"]
+                    if c["check"] == check and all(w in c["on"] for w in words))
 
 
 class HandbookControlInventoryTests(HandbookControlsBase):
@@ -59,7 +66,7 @@ class HandbookControlInventoryTests(HandbookControlsBase):
 
         case, _t, _w = self.confirmed_step_15()
         before, records, findings = grc_state(), thr.risk_records(), Finding.objects.count()
-        draft = self.inventory(case)
+        draft, _sel = self.inventory(case)
         inv = {c["key"]: c for c in draft["inventory"]}
         self.assertEqual(draft["counts"], {"controls": 13, "documents": 8, "reported": 19, "planned": 1,
                                            "in_progress": 1})
@@ -87,3 +94,66 @@ class HandbookControlInventoryTests(HandbookControlsBase):
         self.assertEqual((sc["RS-001"]["origin"], sc["RS-001"]["assets"][0]["name"]),
                          ("case", "Customer records (DUMMY)"))
         self.assertEqual((grc_state(), thr.risk_records(), Finding.objects.count()), (before, records, findings))
+
+
+class HandbookCheckPlanTests(HandbookControlsBase):
+    def test_the_ai_picks_listed_checks_code_refuses_a_bad_pick_and_the_lead_edits_the_plan(self):
+        case, _t, _w = self.confirmed_step_15()
+        before, records = grc_state(), thr.risk_records()
+        tries = {}
+
+        def answer(p):
+            key = p["control"]["key"]
+            tries[key] = tries.get(key, 0) + 1
+            if key == "C-01":
+                return {"parts": [{"part": "multi-factor authentication", "assumption": "control_coverage_min_percent",
+                                   "option": self.option(p, "ratio_threshold", ["mfa_active"])}], "why": "MFA column."}
+            if key == "C-02" and tries[key] == 1:  # words that are not in the claim: refused, asked again
+                return {"parts": [{"part": "endpoint protection agents", "assumption": "control_coverage_min_percent",
+                                   "option": self.option(p, "ratio_threshold", ["encryption_status"])}], "why": "x"}
+            if key == "C-02":
+                assert "use only words of the control's claim" in p["previous_answer_refused"]
+                return {"parts": [{"part": "laptops are encrypted", "assumption": "control_coverage_min_percent",
+                                   "option": self.option(p, "ratio_threshold", ["encryption_status"])}], "why": "y"}
+            return {"parts": [], "why": "No listed check tests this claim."}
+
+        draft, sel = self.inventory(case, answer)
+        checked = [c["key"] for c in draft["inventory"] if c["implementation"] == "reported" and not c["document"]]
+        self.assertEqual(checked, [f"C-{n:02d}" for n in range(1, 13)])  # C-13 planned, policies not tested
+        self.assertEqual((len(sel.provider.calls), draft["progress"]["done"], draft["progress"]["total"]), (13, 12, 12))
+        plan = draft["plan"]
+        files = {f["id"]: f["name"] for f in draft["check_files"]}
+        [mfa] = plan["C-01"]["parts"]
+        self.assertEqual((files[mfa["file"]], mfa["check"], mfa["assumption"]),
+                         ("aws_iam_mfa_export.csv", "ratio_threshold", "control_coverage_min_percent"))
+        self.assertEqual(plan["C-02"]["parts"][0]["part"], "laptops are encrypted")
+        self.assertEqual(plan["C-11"]["parts"], [])
+        self.assertIn("review it before the checks run", plan["C-01"]["source"])
+        self.assertNotIn("C-13", plan)
+        # Running again calls no model (stored results, R2).
+        again, sel2 = self.inventory(case, answer)
+        self.assertEqual((sel2.provider.calls, again["plan"]["C-01"]["parts"]), ([], plan["C-01"]["parts"]))
+        # Q4: the lead replaces the plan of C-09 with the supplier check on the rows with data access only.
+        sup = next(f for f in draft["check_files"] if f["name"] == "supplier_register.xlsx")
+        stale = next(o for o in sup["options"] if o["check"] == "stale_date"
+                     and o["parameters"]["date_column"] == "Last security assessment")
+        access = [v for v in sup["values"]["Data access"] if v != "None"]
+        bad = [({"file": "F999", "option": stale["id"], "part": "suppliers assessed"}, "check_plan"),
+               ({"file": sup["id"], "option": stale["id"], "part": "suppliers assessed"}, "check_plan"),
+               ({"file": sup["id"], "option": stale["id"], "part": "suppliers assessed",
+                 "assumption": "record_review_max_age_days", "where_column": "Data access",
+                 "where_values": ["Not a value"]}, "check_plan")]
+        for part, code in bad:
+            res = self.call(action="set_check_plan", case_id=str(case.pk), data={"control": "C-09", "parts": [part]})
+            self.assertEqual((res.status_code, res.data["code"]), (400, code))
+        res = self.call(action="set_check_plan", case_id=str(case.pk), data={"control": "C-13", "parts": []})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "check_plan"))  # planned: never tested
+        entry = self.ok(action="set_check_plan", case_id=str(case.pk), data={"control": "C-09", "parts": [
+            {"file": sup["id"], "option": stale["id"], "part": "suppliers assessed every year",
+             "assumption": "record_review_max_age_days", "where_column": "Data access", "where_values": access}]})[
+            "result"]
+        self.assertEqual(entry["parts"][0]["parameters"]["where_values"], access)
+        self.assertTrue(entry["source"].startswith("set by the assessment lead on "))
+        kept, _sel = self.inventory(case, answer)
+        self.assertEqual(kept["plan"]["C-09"], entry)  # the lead's plan is never replaced by the AI
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))

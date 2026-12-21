@@ -169,6 +169,8 @@
     let mtFields = $state<Record<string, any>>({});
     let mtNotes = $state('');
     let ctProgress = $state(''); // step 16 (S6)
+    let ctEditKey = $state(''); // Q4: the control whose check plan the lead is editing
+    let ctParts = $state<Record<string, any>[]>([]);
     let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
@@ -1787,6 +1789,35 @@
             await aiLoop('controls_draft', { restart }, (t) => { ctProgress = t; });
             s2Notice = 'Control inventory prepared by code from the platform records (no AI). A status is a claim until the files support it (HB p.16). Nothing was changed in the platform.';
         });
+    }
+    function ctFile(id: string): Record<string, any> | undefined {
+        return (hbCase?.controls_draft?.check_files ?? []).find((f: Record<string, any>) => f.id === id);
+    }
+    function ctOption(part: Record<string, any>): Record<string, any> | undefined {
+        return ctFile(part.file)?.options.find((o: Record<string, any>) => o.id === part.option);
+    }
+    function editPlan(key: string) {
+        ctEditKey = key;
+        ctParts = (hbCase?.controls_draft?.plan?.[key]?.parts ?? []).map((x: Record<string, any>) => ({
+            part: x.part, file: x.file, option: x.option, assumption: x.assumption ?? '',
+            where_column: x.parameters?.where_column ?? '', where_values: [...(x.parameters?.where_values ?? [])]
+        }));
+    }
+    function whyCheckPlan(): string {
+        if (hbBusy) return 'Working…';
+        for (const x of ctParts) {
+            if (!x.file || !x.option) return 'Choose a file and a check for every part.';
+            if ((x.part ?? '').trim().length < 3) return 'Name the part of the claim each check tests.';
+            if (ctOption(x)?.needs_assumption && !x.assumption) return 'Choose the confirmed criterion the check needs.';
+            if (x.where_column && !x.where_values.length) return 'Choose at least one value of the filter column.';
+        }
+        return '';
+    }
+    function saveCheckPlan() {
+        const parts = ctParts.map((x) => ({ part: x.part, file: x.file, option: x.option, assumption: x.assumption || null,
+            ...(x.where_column ? { where_column: x.where_column, where_values: x.where_values } : {}) }));
+        s2Action('set_check_plan', { control: ctEditKey, parts }, `Check plan of ${ctEditKey} set by you. It runs only when you run the checks.`,
+            () => { ctEditKey = ''; ctParts = []; });
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
@@ -3771,7 +3802,7 @@
                         <p class="hb-why">Confirm the risk scenarios first (step 15).</p>
                     {:else}
                         <div class="hb-actions">
-                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftControls(false)}>{hbCase.controls_draft ? 'Continue / refresh the control inventory' : 'Prepare the control inventory (code: platform records · no AI)'}</button>
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftControls(false)}>{hbCase.controls_draft ? 'Continue / refresh the inventory and the check plan' : 'Prepare the control inventory and the check plan (code reads the records; AI picks the checks, one control at a time)'}</button>
                             {#if ctProgress}<span class="cs-note" role="status">{ctProgress}</span>{/if}
                         </div>
                         {#if hbCase.controls_draft}
@@ -3781,6 +3812,38 @@
                             <table class="ss-files">
                                 <thead><tr><th>Control</th><th>Claim (the record)</th><th>Implementation status <span class="cs-note">HB p.16–17</span></th><th>Owner (RACI)</th><th>Linked risks</th><th>Requirements</th></tr></thead>
                                 <tbody>{#each cd.inventory as c (c.key)}<tr><td>{c.key} {c.name}<span class="cs-note">{c.kind}{c.eta ? ` · ETA ${c.eta}` : ''}</span></td><td>{c.claim}</td><td>{c.implementation_text}</td><td>{stakeholder(c.owner)}<span class="cs-note">{c.owner_note}</span></td><td>{c.risks.join(', ') || '—'}{#if c.planned_for.length}<span class="cs-note">planned for {c.planned_for.join(', ')}</span>{/if}</td><td>{c.requirements.join(', ') || 'to be linked'}</td></tr>{/each}</tbody>
+                            </table>
+                            <h4>Check plan <span class="cs-note">Q4: the AI picks among the checks code can run on a file; you review and may edit every plan before the checks run · not in the handbook: the check engine and its stored results (rules R2–R4)</span></h4>
+                            {#if (cd.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">no plan after two attempts: {cd.needs_review.join(', ')} · set the plan yourself</span></p>{/if}
+                            <table class="ss-files">
+                                <thead><tr><th>Control</th><th>Checks (part of the claim · file · check · criterion)</th><th>Plan</th></tr></thead>
+                                <tbody>{#each cd.inventory.filter((c: Record<string, any>) => c.implementation === 'reported' && !c.document) as c (c.key)}
+                                    {@const pl = cd.plan?.[c.key]}
+                                    <tr><td>{c.key} {c.name}</td>
+                                        <td>{#if !pl}<span class="cs-note">not planned yet</span>{:else if !pl.parts.length}<span class="cs-note">no supplied file tests this claim: it will be “Not covered” and an evidence request goes to the owner</span>{:else}{#each pl.parts as x, j (j)}<span class="cs-note">“{x.part}” · {ctFile(x.file)?.name ?? x.file} · {x.on}{x.assumption ? ` · ${x.assumption}` : ''}</span>{/each}{/if}{#if pl?.why}<span class="cs-note">{pl.why}</span>{/if}</td>
+                                        <td>{#if pl}<span class="cs-note">{pl.source}</span>{/if}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Edit the check plan of {c.key}" onclick={() => editPlan(c.key)}>Edit</button></td></tr>
+                                    {#if ctEditKey === c.key}
+                                        <tr><td colspan="3">
+                                            {#each ctParts as x, j (j)}
+                                                <div class="hb-actions">
+                                                    <input type="text" maxlength="100" placeholder="Part of the claim (its own words)" bind:value={ctParts[j].part} disabled={hbBusy} aria-label="Part {j + 1} of {c.key}" />
+                                                    <select bind:value={ctParts[j].file} disabled={hbBusy} aria-label="File of part {j + 1} of {c.key}" onchange={() => { ctParts[j].option = ''; ctParts[j].where_column = ''; ctParts[j].where_values = []; }}><option value="">file…</option>{#each cd.check_files as f (f.id)}<option value={f.id}>{f.name}</option>{/each}</select>
+                                                    <select bind:value={ctParts[j].option} disabled={hbBusy || !x.file} aria-label="Check of part {j + 1} of {c.key}"><option value="">check…</option>{#each ctFile(x.file)?.options ?? [] as o (o.id)}<option value={o.id}>{o.check}: {o.on}</option>{/each}</select>
+                                                    {#if ctOption(x)?.needs_assumption}<select bind:value={ctParts[j].assumption} disabled={hbBusy} aria-label="Criterion of part {j + 1} of {c.key}"><option value="">confirmed criterion…</option>{#each hbCase.criteria?.items ?? [] as a (a.id)}<option value={a.id}>{a.label}: {a.value} {a.unit ?? ''}</option>{/each}</select>{/if}
+                                                    <select bind:value={ctParts[j].where_column} disabled={hbBusy || !x.file} aria-label="Filter column of part {j + 1} of {c.key}" onchange={() => { ctParts[j].where_values = []; }}><option value="">all rows</option>{#each Object.keys(ctFile(x.file)?.values ?? {}) as col (col)}<option value={col}>only rows where {col} is…</option>{/each}</select>
+                                                    <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { ctParts = ctParts.filter((_, k) => k !== j); }}>remove</button>
+                                                </div>
+                                                {#if x.where_column}<p class="cs-note">{#each ctFile(x.file)?.values?.[x.where_column] ?? [] as v (v)}<label><input type="checkbox" checked={x.where_values.includes(v)} disabled={hbBusy} onchange={() => { ctParts[j].where_values = toggle(ctParts[j].where_values, v); }} /> {v}</label> {/each}</p>{/if}
+                                            {/each}
+                                            <div class="hb-actions">
+                                                {#if ctParts.length < 2}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { ctParts = [...ctParts, { part: '', file: '', option: '', assumption: '', where_column: '', where_values: [] }]; }}>Add a check</button>{/if}
+                                                <button type="button" class="hb-btn" disabled={Boolean(whyCheckPlan())} title={whyCheckPlan()} onclick={saveCheckPlan}>{ctParts.length ? 'Save this plan' : 'Save: no supplied file tests this claim'}</button>
+                                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => { ctEditKey = ''; ctParts = []; }}>Cancel</button>
+                                                {#if whyCheckPlan()}<span class="hb-why">{whyCheckPlan()}</span>{/if}
+                                            </div>
+                                        </td></tr>
+                                    {/if}
+                                {/each}</tbody>
                             </table>
                             <details class="cs-skipped"><summary>Risk scenarios evaluated in steps 16–17 ({cd.scenarios.length}): the prior register and the active scenarios of step 15 (never a dropped one)</summary>
                                 <ul class="un-list">{#each cd.scenarios as sc (sc.key)}<li>{sc.key} {sc.name}<span class="cs-note">{sc.origin === 'register' ? `${sc.register} · stored current ${sc.stored_current ? `${sc.stored_current.likelihood} × ${sc.stored_current.impact} = ${sc.stored_current.level}` : 'not rated'} (read only)` : 'step 15'} · {sc.assets.map((a: Record<string, any>) => a.name).join(', ')}</span></li>{/each}</ul>
