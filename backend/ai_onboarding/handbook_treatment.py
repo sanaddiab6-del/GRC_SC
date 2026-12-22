@@ -195,14 +195,18 @@ def target_matrix(matrix: dict, rows: list[dict]) -> list[list[list[dict]]]:
     return cells
 
 
-def overview(case, hb) -> dict:
-    """What the page shows before any proposal: the gate, the risks in priority order and the banner."""
+def overview(user, case, hb) -> dict:
+    """What the page shows before any proposal: the gate, the risks in priority order with their existing platform
+    acceptances (read only, Q5), and the banner."""
     try:
         method = require_s7(case, hb)
     except hc.CaseError as exc:
         return {"ready": False, "reason": str(exc), "code": exc.code}
     matrix = hr.matrix_view()
     rows = risk_rows(hb, method, matrix)
+    existing = existing_acceptances(user, case, hb, rows)
+    for r in rows:
+        r["existing_acceptances"] = existing.get(r["key"], [])
     return {"ready": True, "methodology": {"ref_id": method["ref_id"], "version": method.get("version", 1)},
             "rows": rows, "banner": banner(rows), "strategies": [
                 {"key": k, "meaning": STRATEGY_MEANING[k]} for k in method["fields"]["treatment_options"]],
@@ -217,7 +221,7 @@ def reference_date(case) -> str:
 def treatment_view(user, case, hb) -> dict:
     if not hb.get("ratings"):
         return {"treatment_overview": None, "treatment_draft": None, "treatment": None}
-    return {"treatment_overview": overview(case, hb), "treatment_draft": hb.get("treatment_draft"),
+    return {"treatment_overview": overview(user, case, hb), "treatment_draft": hb.get("treatment_draft"),
             "treatment": hb.get("treatment"), "previous_treatments": len(hb.get("previous_treatment", []))}
 
 
@@ -609,6 +613,7 @@ def confirm_treatment(user, case_id, *, decisions=None, assign=None, basis=None,
             raise hc.CaseError("Prepare the treatment proposals again: the ratings, the controls, the RACI or the "
                                "methodology in force changed.", http_status=409, code="treatment_stale")
         rows = risk_rows(hb, method, matrix)
+        existing = existing_acceptances(user, case, hb, rows)
         keys = [r["key"] for r in rows]
         unknown = sorted((set(decisions) | set(assign) | set(basis) | set(owner_confirmations)) - set(keys))
         if unknown:
@@ -688,6 +693,7 @@ def confirm_treatment(user, case_id, *, decisions=None, assign=None, basis=None,
                                 f"{confirmation['on']})") if confirmation else
                                ("awaiting the risk owner's validation" if final else
                                 "the risk owner validates once the rating is validated (step 17)"),
+                "existing_acceptances": existing.get(key, []),
                 "result_key": (proposal or {}).get("result_key"), "rtp": (old or {}).get("rtp")})
         register = _number(out_rows, prev_actions)
         body = _plan_body(hb, matrix, method, out_rows, register)
@@ -761,4 +767,87 @@ def _plan_body(hb, matrix: dict, method: dict, rows: list[dict], register: dict[
             "methodology": {"ref_id": method["ref_id"], "version": method.get("version", 1)},
             "ratings_version": hb["ratings"]["version"], "requests": requests, "findings": [],
             "note": NO_REDUCTION}
+
+
+# ------------------------------------------------------------------------------- existing acceptances (read only)
+#
+# Q5 (2026-12-22): an acceptance already recorded in the platform is shown, never changed. Code states whether it is in
+# force at the reference date (R3), whether the step 16 evidence contradicts the linked controls its risk relies on,
+# and whether its approver still has the authority for the current rating under the methodology in force. Deciding
+# again is a new acceptance request of this stage (HB p.19: acceptance by an authorized owner).
+
+DECIDE_AGAIN = ("the approver must decide again (HB p.19); this assessment does not change, revoke or expire the "
+                "platform record (Q5)")
+
+
+def _evidence_parts(row: dict, state: str) -> list[str]:
+    text = (row.get("provisional") or "").removeprefix("provisional: ")
+    return [p for p in text.split("; ") if p and f" {state}" in p]
+
+
+def acceptance_verdict(ra, row: dict, hb, reference: str) -> dict:
+    """One platform acceptance of one risk, as this assessment reads it (code only)."""
+    approver = str(ra.approver) if ra.approver_id else "no approver"
+    expiry = ra.expiry_date.isoformat() if ra.expiry_date else None
+    if ra.state != "accepted":
+        validity, valid = f"{ra.state}: not in force", False
+    elif expiry and expiry < reference:
+        validity, valid = f"expired on {expiry}", False
+    else:
+        validity, valid = (f"valid until {expiry}" if expiry else "valid (no expiry date)"), True
+    contradicted, uncovered = _evidence_parts(row, "contradicted"), _evidence_parts(row, "not covered")
+    justification = ra.justification or ""
+    if contradicted:
+        evidence = (f"its justification \"{justification}\" is contradicted by the evidence: "
+                    + "; ".join(contradicted))
+    elif uncovered:
+        evidence = f"its justification \"{justification}\" is not verified: " + "; ".join(uncovered)
+    else:
+        evidence = f"its justification \"{justification}\" is not contradicted by the step 16 evidence"
+    rule, level = row["rule"], row["current"]["level"]
+    sponsor = stakeholder(hb, "sponsor")
+    authority = None
+    if rule["accepted_by"] == "not_acceptable":
+        authority = f"the current rating {level} is not acceptable under {rule['methodology']}: treatment required"
+    elif rule["accepted_by"] == "sponsor" and str(ra.approver_id or "") != str(sponsor.get("user_id") or ""):
+        authority = (f"the current rating {level} exceeds the authority of its approver {approver}: under "
+                     f"{rule['methodology']} the sponsor ({sponsor.get('person') or 'named in the RACI'}) decides")
+    elif rule["accepted_by"] == "risk_owner" and str(ra.approver_id or "") not in (
+            str(row["owner"].get("user_id") or ""), str(sponsor.get("user_id") or "")):
+        authority = (f"its approver {approver} is not the risk owner ({row['owner'].get('person') or 'to confirm'}) "
+                     f"who may accept {level} under {rule['methodology']}")
+    again = (not valid) or bool(contradicted) or bool(authority)
+    parts = [f"acceptance \"{ra.name}\" {validity}"]
+    parts.append(("but " if valid and (contradicted or uncovered) else "") + evidence)
+    if authority:
+        parts.append(authority)
+    if again:
+        parts.append(DECIDE_AGAIN)
+    return {"record_id": str(ra.pk), "name": ra.name, "state": ra.state, "approver": approver,
+            "accepted_at": ra.accepted_at.date().isoformat() if ra.accepted_at else None, "expiry": expiry,
+            "justification": justification, "valid": valid, "contradicted": contradicted, "not_covered": uncovered,
+            "authority": authority, "decide_again": again, "text": "; ".join(parts) + "."}
+
+
+def existing_acceptances(user, case, hb, rows: list[dict]) -> dict[str, list[dict]]:
+    """The platform acceptances of the register's risks (read under the mandate, R1), by risk key."""
+    from core.models import RiskAcceptance
+
+    from . import handbook_current as hcur
+
+    by_record = {r["record_id"]: r for r in rows if r["origin"] == "register" and r.get("record_id")}
+    if not by_record:
+        return {}
+    readable = hcur._readable(user, RiskAcceptance)
+    reference = reference_date(case)
+    out: dict[str, list[dict]] = {}
+    for ra in (RiskAcceptance.objects.filter(risk_scenarios__in=list(by_record)).distinct()
+               .select_related("approver").prefetch_related("risk_scenarios").order_by("name")):
+        if str(ra.pk) not in readable:
+            continue
+        for rs in ra.risk_scenarios.all():
+            row = by_record.get(str(rs.pk))
+            if row is not None:
+                out.setdefault(row["key"], []).append(acceptance_verdict(ra, row, hb, reference))
+    return out
 

@@ -259,3 +259,49 @@ class HandbookTreatmentPlanTests(HandbookTreatmentBase):
         self.assertEqual(thr.hr.hc._hb(case)["ratings"], ratings)  # current never changed (HB p.20)
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
 
+
+def acceptance_rows():
+    from core.models import RiskAcceptance
+
+    return sorted(tuple(sorted((k, str(v)) for k, v in row.items() if k != "updated_at"))
+                  for row in RiskAcceptance.objects.values())
+
+
+class HandbookExistingAcceptanceTests(HandbookTreatmentBase):
+    def test_ra_01_is_shown_valid_with_a_contradicted_justification_and_the_authority_line_never_changed(self):
+        """Answer key R-07 / plan S7: "acceptance valid (until 2027-02-10) but its justification is contradicted by
+        evidence (#2)"; not expired, not revoked; Q5: the current rating High exceeds the authority of its approver
+        (the Finance lead): the sponsor decides."""
+        from core.models import RiskAcceptance
+
+        case, m = self.rated_case()
+        before, accepted = grc_state(), acceptance_rows()
+        view = self.ok(action="get", case_id=str(case.pk))["case"]["treatment_overview"]
+        rows = {r["key"]: r for r in view["rows"]}
+        (ra,) = rows["R-07"]["existing_acceptances"]
+        record = RiskAcceptance.objects.get(pk=ra["record_id"])
+        hb = thr.hr.hc._hb(case)
+        sponsor = htr.stakeholder(hb, "sponsor")
+        self.assertEqual((ra["valid"], ra["expiry"], ra["state"]), (True, "2027-02-10", "accepted"))
+        self.assertEqual(ra["contradicted"], ["linked control C-05 contradicted (1 of 3)"])
+        self.assertTrue(ra["text"].startswith(f"acceptance \"{record.name}\" valid until 2027-02-10; but its "
+                                              "justification \"Named administrator accounts limit misuse.\" is "
+                                              "contradicted by the evidence: linked control C-05 contradicted (1 of 3)"))
+        self.assertEqual(ra["authority"], (f"the current rating {m['grid'][3][3]} exceeds the authority of its approver "
+                                           f"{record.approver}: under {rows['R-07']['rule']['methodology']} the sponsor "
+                                           f"({sponsor['person']}) decides"))
+        self.assertTrue(ra["decide_again"])
+        self.assertTrue(ra["text"].endswith(htr.DECIDE_AGAIN + "."))
+        self.assertNotIn("expired", ra["text"])
+        self.assertEqual([r["key"] for r in view["rows"] if r["existing_acceptances"]], ["R-07"])
+        # At a reference date after its expiry it would be reported as expired (R3: never the system date).
+        record.expiry_date = "2026-11-01"
+        record.save()
+        later = self.ok(action="get", case_id=str(case.pk))["case"]["treatment_overview"]
+        (ra2,) = {r["key"]: r for r in later["rows"]}["R-07"]["existing_acceptances"]
+        self.assertEqual((ra2["valid"], ra2["text"].split("; ")[0]),
+                         (False, f"acceptance \"{record.name}\" expired on 2026-11-01"))
+        record.expiry_date = "2027-02-10"
+        record.save()
+        self.assertEqual((grc_state(), acceptance_rows()), (before, accepted))
+
