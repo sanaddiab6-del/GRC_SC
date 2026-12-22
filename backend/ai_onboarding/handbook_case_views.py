@@ -74,7 +74,8 @@ ACTIONS = ["get", "start", "draft_objective", "approve_objective", "draft_mandat
            "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
            "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
            "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft",
-           "confirm_ratings", "treatment_draft", "confirm_treatment"]
+           "confirm_ratings", "treatment_draft", "confirm_treatment",
+           "request_acceptance"]
 CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confirm_profile",
                 "propose_obligations", "confirm_register", "scope_draft", "confirm_criteria", "submit_scope",
                 "raci_draft", "confirm_raci", "plan_draft", "confirm_plan", "governance_draft", "confirm_governance",
@@ -83,7 +84,8 @@ CASE_ACTIONS = ["draft_objective", "approve_objective", "draft_mandate", "confir
                 "submit_methodology", "threats_draft", "confirm_threats", "weaknesses_draft", "confirm_weaknesses",
                 "propose_weaknesses", "scenarios_draft", "confirm_scenarios", "controls_draft",
                 "set_check_plan", "run_checks", "control_links", "confirm_controls", "ratings_draft",
-                "confirm_ratings", "treatment_draft", "confirm_treatment"]
+                "confirm_ratings", "treatment_draft", "confirm_treatment",
+           "request_acceptance"]
 AI_ACTIONS = ("draft_objective", "draft_mandate", "propose_obligations", "governance_draft", "map_clauses",
               "propose_assets", "threats_draft", "propose_weaknesses",
               "scenarios_draft", "controls_draft", "control_links", "ratings_draft", "treatment_draft")
@@ -264,6 +266,9 @@ class HandbookCaseView(APIView):
                 done = htr.confirm_treatment(user, case_id, decisions=data.get("decisions"),
                                              assign=data.get("assign"), basis=data.get("basis"),
                                              owner_confirmations=data.get("owner_confirmations"))
+            elif action == "request_acceptance":
+                done = htr.request_acceptance(user, case_id, risk=data.get("risk"), fields=data.get("fields"),
+                                              approver_id=data.get("approver_id"), notes=values["notes"])
             if action not in AI_ACTIONS:
                 return Response({"result": done, "case": hc.case_view(user, hc._owned_case(user, case_id))})
             from .pre_assessment_views import provider_selection

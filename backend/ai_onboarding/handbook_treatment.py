@@ -24,6 +24,7 @@ plan exists"). This stage creates no finding.
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date
 
 from django.utils import timezone
 
@@ -222,7 +223,8 @@ def treatment_view(user, case, hb) -> dict:
     if not hb.get("ratings"):
         return {"treatment_overview": None, "treatment_draft": None, "treatment": None}
     return {"treatment_overview": overview(user, case, hb), "treatment_draft": hb.get("treatment_draft"),
-            "treatment": hb.get("treatment"), "previous_treatments": len(hb.get("previous_treatment", []))}
+            "treatment": hb.get("treatment"), "previous_treatments": len(hb.get("previous_treatment", [])),
+            "acceptances": acceptances_view(hb)}
 
 
 # ------------------------------------------------------------------------------- AI proposal, one risk per call
@@ -851,3 +853,177 @@ def existing_acceptances(user, case, hb, rows: list[dict]) -> dict[str, list[dic
                 out.setdefault(row["key"], []).append(acceptance_verdict(ra, row, hb, reference))
     return out
 
+
+# ------------------------------------------------------------------------------- acceptance requests (Q4)
+#
+# HB p.19: "Accept: formally tolerate eligible residual risk ... The authorized ... owner documents acceptance,
+# reasons, remaining risk, monitoring and review. Acceptance is not ignoring the risk and cannot waive mandatory
+# obligations." Record fields (HB p.47): risk; residual rating; justification; authority; approval date; conditions;
+# expiry/review; monitoring. The request is a case ValidationFlow to the approver the methodology in force names for
+# the current level (Q1); code refuses any other approver, a provisional rating (Q3), a rating the owner has not
+# validated (Q7) and a level that is not acceptable. Nothing is written to RiskAcceptance or RiskScenario (Q4).
+
+URGENT_LINE = "Level {level} is to be urgently addressed (HB p.12): acceptance by the sponsor only."
+WAIVE_LINE = ("Acceptance cannot waive mandatory obligations (HB p.12, p.19): the related requirements {reqs} must "
+              "still be met.")
+
+
+def _required_approver(hb, row: dict) -> dict:
+    rule = row["rule"]
+    if rule["accepted_by"] == "not_acceptable":
+        raise hc.CaseError(f"{row['key']}: a risk of level {row['current']['level']} is not acceptable under "
+                           f"{rule['methodology']}: treat it.", http_status=409, code="not_acceptable")
+    who = stakeholder(hb, "sponsor") if rule["accepted_by"] == "sponsor" else row["risk_owner"]
+    if not who.get("user_id"):
+        raise hc.CaseError(f"{row['key']}: no person is named as {rule['accepted_by_text']} for this risk (RACI).",
+                           http_status=409, code="approver")
+    return who
+
+
+def _acceptance_fields(key: str, fields: dict, today) -> dict:
+    fields = fields if isinstance(fields, dict) else {}
+    out = {"justification": hp._short(fields.get("justification"), f"{key}: reasons for accepting", 20, 500),
+           "remaining_risk": hp._short(fields.get("remaining_risk"), f"{key}: the remaining risk", 10, 300),
+           "conditions": hp._short(fields.get("conditions"), f"{key}: the conditions of the acceptance", 5, 300),
+           "monitoring": hp._short(fields.get("monitoring"), f"{key}: how the risk is monitored", 10, 300)}
+    review = hp._date(fields.get("review_date"), f"{key}: review / expiry date")
+    if review <= today:
+        raise hc.CaseError(f"{key}: the review / expiry date must be after today.", code="dates")
+    out["review_date"] = review.isoformat()
+    return out
+
+
+def acceptance_text(hb, row: dict, clean: dict, approver: dict, *, case_id, existing: list[dict]) -> str:
+    cur, rule = row["current"], row["rule"]
+    lines = [f"Risk acceptance request (SICO case {case_id}; handbook step 18)",
+             f"Organization: {hb['inputs']['organization']['name']}",
+             f"Risk: {row['key']} {row['name']} ({row['rtp']})",
+             f"Residual rating (current, step 17): {cur['likelihood']} × {cur['impact']} = {cur['level']}",
+             f"Inherent rating: {row['inherent']['likelihood']} × {row['inherent']['impact']} = "
+             f"{row['inherent']['level']}",
+             f"Authority ({rule['methodology']}): {rule['accepted_by_text']}; {rule['authority']}",
+             f"Approver: {approver.get('person')}",
+             f"Risk owner: {row['risk_owner'].get('person') or 'to confirm'}",
+             f"Justification: {clean['justification']}",
+             f"Remaining risk: {clean['remaining_risk']}",
+             f"Conditions: {clean['conditions']}",
+             f"Monitoring: {clean['monitoring']}",
+             f"Review / expiry date: {clean['review_date']}"]
+    if row.get("urgent"):
+        lines.append(URGENT_LINE.format(level=cur["level"]))
+    lines.append(WAIVE_LINE.format(reqs=", ".join(row["requirements"])) if row["requirements"]
+                 else hr.OBLIGATIONS_LINE)
+    for ra in existing:
+        lines.append(f"Recorded platform acceptance (not changed by this request): {ra['text']}")
+    return "\n".join(lines)
+
+
+def request_acceptance(user, case_id, *, risk, fields=None, approver_id=None, notes: str = "") -> dict:
+    """The lead asks the authorized approver to accept one risk whose confirmed treatment is "accept"."""
+    from django.db import transaction
+
+    from core.models import FlowEvent, ValidationFlow
+    from iam.models import User
+
+    from .models import EngagementExecution
+
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        method = require_s7(case, hb)
+        plan = hb.get("treatment")
+        if not plan:
+            raise hc.CaseError("Confirm the treatment plan first (step 18).", http_status=409,
+                               code="treatment_required")
+        row = next((r for r in plan["rows"] if r["key"] == risk), None)
+        if row is None:
+            raise hc.CaseError(f"{risk}: not a risk of the treatment plan.", code="risk")
+        live = {r["key"]: r for r in risk_rows(hb, method, hr.matrix_view())}.get(risk)
+        if live is None or live["current"] != row["current"] or live["rule"] != row["rule"]:
+            raise hc.CaseError(f"{risk}: the rating or the methodology changed after the treatment plan: confirm the "
+                               "plan again.", http_status=409, code="treatment_stale")
+        if row["provisional"]:
+            raise hc.CaseError(f"{risk}: the current rating is provisional ({row['provisional']}): no acceptance "
+                               "until the controls are verified (Q3).", http_status=409, code="provisional")
+        if not row["final"]:
+            raise hc.CaseError(f"{risk}: the risk owner has not validated the rating (step 17): no acceptance yet "
+                               "(Q7).", http_status=409, code="rating_not_validated")
+        if row["strategy"] != "accept":
+            raise hc.CaseError(f"{risk}: the confirmed strategy is {row['strategy']}: confirm the treatment as "
+                               "\"accept\" first.", http_status=409, code="strategy_not_accept")
+        who = _required_approver(hb, row)
+        if approver_id and str(approver_id) != str(who["user_id"]):
+            raise hc.CaseError(f"{risk}: only {who.get('person')} ({row['rule']['accepted_by_text']}, "
+                               f"{row['rule']['methodology']}) may accept a {row['current']['level']} risk.",
+                               http_status=403, code="approver_not_authorized")
+        approver = User.objects.filter(pk=who["user_id"], is_active=True).first()
+        if approver is None or approver.pk == user.pk:
+            raise hc.CaseError(f"{risk}: the authorized approver's account is not available, or it is yours (no "
+                               "self-approval).", http_status=409, code="approver")
+        acceptances = hb.setdefault("acceptances", {})
+        for fid, rec in acceptances.items():
+            if rec["risk"] == risk:
+                flow = ValidationFlow.objects.filter(pk=fid).first()
+                if flow is not None and flow.status in hc.OPEN_STATUSES:
+                    raise hc.CaseError(f"{risk}: the acceptance request {flow.ref_id} is still {flow.status}.",
+                                       http_status=409, code="acceptance_open")
+        today = timezone.localdate()
+        clean = _acceptance_fields(risk, fields, today)
+        existing = existing_acceptances(user, case, hb, [live]).get(risk, [])
+        text = acceptance_text(hb, row, clean, who, case_id=case.pk, existing=existing)
+        digest = hc.sha256(text)
+        domain = hc.readable_domain(user, case.folder_id)
+        flow = ValidationFlow.objects.create(folder=domain, requester=user, approver=approver,
+                                             status=ValidationFlow.Status.SUBMITTED, request_notes=text,
+                                             validation_deadline=date.fromisoformat(clean["review_date"]))
+        FlowEvent.objects.create(validation_flow=flow, event_type=flow.status, event_actor=user,
+                                 event_notes=("Risk acceptance request submitted from the SICO case."
+                                              + (f" {notes.strip()}" if notes.strip() else "")), folder=flow.folder)
+        EngagementExecution.objects.update_or_create(
+            engagement=case, stage=hc.ACCEPTANCE_STAGE, batch_key=flow.ref_id,
+            defaults=dict(status=EngagementExecution.Status.PREPARED, prepared_digest=digest,
+                          prepared_result={"flow_id": str(flow.pk), "risk": risk, "fields": clean},
+                          committed_digest="", committed_result={}, approved_by_id=""))
+        acceptances[str(flow.pk)] = {
+            "flow_id": str(flow.pk), "ref_id": flow.ref_id, "risk": risk, "requester_id": str(user.pk),
+            "approver_id": str(approver.pk), "fields": clean, "rating": row["current"], "rule": row["rule"],
+            "urgent": row["urgent"], "treatment_version": plan["version"], "valid_from": today.isoformat(),
+            "valid_until": clean["review_date"], "sha256": digest, "submitted_at": hr._now()}
+        hc._save_hb(case, hb)
+    return acceptances[str(flow.pk)]
+
+
+def acceptance_state(hb, record: dict) -> dict:
+    """Whether an acceptance is in force: accepted by its approver, text unchanged, not past its review date, and
+    the current rating still the one accepted (a new rating needs a new decision)."""
+    from core.models import ValidationFlow
+
+    flow = ValidationFlow.objects.filter(pk=record["flow_id"]).first()
+    if flow is None:
+        return {"in_force": False, "reason": "The acceptance record no longer exists."}
+    hc.refresh_expiry(flow, record)
+    if flow.status != "accepted":
+        return {"in_force": False, "status": flow.status, "reason": f"{flow.ref_id} is {flow.status}."}
+    accepted = flow.events.filter(event_type="accepted").order_by("-created_at").first()
+    if str(flow.approver_id) != record["approver_id"] or accepted is None or accepted.event_actor_id != flow.approver_id:
+        return {"in_force": False, "status": flow.status, "reason": "No acceptance by the authorized approver."}
+    if hc.sha256(flow.request_notes or "") != record["sha256"]:
+        return {"in_force": False, "status": flow.status, "reason": "The acceptance text changed after it was sent."}
+    now = next((r for r in (hb.get("ratings") or {}).get("rows", []) if r["key"] == record["risk"]), None)
+    if now is None or _pick(now["current"]) != record["rating"]:
+        return {"in_force": False, "status": flow.status,
+                "reason": "The current rating changed after the acceptance: the approver decides again."}
+    return {"in_force": True, "status": flow.status, "accepted_at": accepted.created_at.isoformat(),
+            "reason": f"Accepted by {hc._person(flow.approver)} until {record['valid_until']}."}
+
+
+def acceptances_view(hb) -> list[dict]:
+    from core.models import ValidationFlow
+
+    out = []
+    for fid, rec in (hb.get("acceptances") or {}).items():
+        flow = ValidationFlow.objects.select_related("approver", "requester").filter(pk=fid).first()
+        if flow is None:
+            continue
+        out.append({**hc.mandate_view(flow, rec), "risk": rec["risk"], "rating": rec["rating"],
+                    "urgent": rec["urgent"], "state": acceptance_state(hb, rec)})
+    return out

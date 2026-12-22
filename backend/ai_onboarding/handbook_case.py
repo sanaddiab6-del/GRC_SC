@@ -636,6 +636,8 @@ _TRANSITIONS = {  # (current status, decision) -> new status; the approver decid
 # A new methodology version (S6 Q5) is a second flow of the same kind while the approved one stays in force.
 FLOW_KINDS = {"mandate": MANDATE_STAGE, "scope": "hb05_scope", "methodology": "hb12_methodology",
               "methodology_next": "hb12_methodology"}
+# S7 (step 18, Q4): risk acceptances are case ValidationFlows too, several per case, kept by flow id.
+ACCEPTANCE_KIND, ACCEPTANCE_STAGE = "acceptance", "hb18_acceptance"
 
 
 def _case_of_flow(flow) -> tuple[Engagement | None, str | None]:
@@ -643,7 +645,21 @@ def _case_of_flow(flow) -> tuple[Engagement | None, str | None]:
         case = Engagement.objects.filter(**{f"plan__handbook__{kind}__flow_id": str(flow.pk)}).first()
         if case is not None:
             return case, kind
+    case = Engagement.objects.filter(plan__handbook__acceptances__has_key=str(flow.pk)).first()
+    if case is not None:
+        return case, ACCEPTANCE_KIND
     return None, None
+
+
+def flow_record(hb, kind: str, flow) -> dict:
+    """The case's record of an approval flow (the acceptances are kept by flow id)."""
+    if kind == ACCEPTANCE_KIND:
+        return hb["acceptances"][str(flow.pk)]
+    return hb[kind]
+
+
+def flow_stage(kind: str) -> str:
+    return ACCEPTANCE_STAGE if kind == ACCEPTANCE_KIND else FLOW_KINDS[kind]
 
 
 def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
@@ -655,7 +671,7 @@ def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
     case, kind = _case_of_flow(flow) if flow else (None, None)
     if flow is None or case is None:
         raise CaseError("Request not found.", http_status=404, code="not_found")
-    mandate = _hb(case)[kind]
+    mandate = flow_record(_hb(case), kind, flow)
     refresh_expiry(flow, mandate)
     if decision == "drop":
         if user.pk != flow.requester_id or flow.status not in OPEN_STATUSES:
@@ -678,7 +694,7 @@ def decide_mandate(user, flow_id, *, decision: str, notes: str = "") -> dict:
         flow.save(update_fields=["status", "updated_at"])
         FlowEvent.objects.create(validation_flow=flow, event_type=new_status, event_actor=user,
                                  event_notes=notes.strip() or None, folder=flow.folder)
-        execution = EngagementExecution.objects.filter(engagement=case, stage=FLOW_KINDS[kind],
+        execution = EngagementExecution.objects.filter(engagement=case, stage=flow_stage(kind),
                                                        batch_key=flow.ref_id).first()
         if execution is not None and new_status == "accepted":
             execution.status = EngagementExecution.Status.COMMITTED
@@ -844,7 +860,7 @@ def approvals_for(user) -> list[dict]:
         case, kind = _case_of_flow(flow)
         if case is None:
             continue
-        record = _hb(case)[kind]
+        record = flow_record(_hb(case), kind, flow)
         refresh_expiry(flow, record)
         rows.append({**mandate_view(flow, record), "kind": kind, "case_id": str(case.pk),
                      "organization": _hb(case)["inputs"]["organization"]["name"],

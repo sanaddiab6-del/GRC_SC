@@ -21,7 +21,7 @@ class HandbookTreatmentBase(thc.HandbookControlsBase):
         fields["levels"] = [{**x, "accepted_by": RULES[i], "urgent": i == 4} for i, x in enumerate(fields["levels"])]
         return draft, fields
 
-    def rated_case(self, owner_confirmed=("R-06",)):
+    def rated_case(self, owner_confirmed=("R-06",), ratings=None):
         """Steps 12-17 confirmed through the real services. Inherent L4×I4 (R-09 L5×I4); the AI proposes a low
         current rating, code keeps it at inherent unless a linked control is verified (R-05, R-06: C-02, C-01)."""
         case = self.linked_case()
@@ -36,7 +36,7 @@ class HandbookTreatmentBase(thc.HandbookControlsBase):
 
         thr.run_all(self, "ratings_draft", case, sel=thr.scripted(answer))
         today = timezone.localdate().isoformat()
-        self.ok(action="confirm_ratings", case_id=str(case.pk), data={"owner_confirmations": {
+        self.ok(action="confirm_ratings", case_id=str(case.pk), data={"ratings": ratings or {}, "owner_confirmations": {
             k: {"owner": "Risk Owner (DUMMY)", "method": "meeting", "on": today} for k in owner_confirmed}})
         case.refresh_from_db()
         return case, m
@@ -305,3 +305,80 @@ class HandbookExistingAcceptanceTests(HandbookTreatmentBase):
         record.save()
         self.assertEqual((grc_state(), acceptance_rows()), (before, accepted))
 
+
+class HandbookAcceptanceTests(HandbookTreatmentBase):
+    def test_acceptance_goes_only_to_the_authorized_approver_and_writes_no_platform_acceptance(self):
+        """Plan S7 (mandatory, Q19): a High risk acceptance without the executive sponsor is refused, and it is
+        accepted when U-05 approves it. Q2: Critical only by the sponsor, flagged "urgently addressed". Q3: no
+        acceptance while the current rating is provisional. Q4: a case ValidationFlow; no RiskAcceptance."""
+        from datetime import timedelta
+
+        from core.models import ValidationFlow
+
+        m = thr.hr.matrix_view()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        why = "The owners agreed this rating in the workshop."
+        # R-05 High and R-06 Critical, both with verified controls (not provisional), validated by their owner.
+        case, m = self.rated_case(owner_confirmed=("R-05", "R-06"), ratings={
+            "R-05": {"inherent": {"likelihood": L[3], "impact": I[3]}, "current": {"likelihood": L[3], "impact": I[3]},
+                     "reason": why},
+            "R-06": {"inherent": {"likelihood": L[4], "impact": I[3]}, "current": {"likelihood": L[4], "impact": I[3]},
+                     "reason": why}})
+        before, accepted, flows = grc_state(), acceptance_rows(), ValidationFlow.objects.count()
+        thr.run_all(self, "treatment_draft", case,
+                    sel=thr.scripted(treat_answer(L, I, strategy={"R-05": "accept", "R-06": "accept"})))
+        hb = thr.hr.hc._hb(case.__class__.objects.get(pk=case.pk))
+        basis = {"feasibility": "Not needed", "cost": "unknown", "business_need": "Keeps the service simple",
+                 "expected_effectiveness": "Not applicable: accepted"}
+        plan = self.ok(action="confirm_treatment", case_id=str(case.pk),
+                       data={"basis": {"R-05": basis, "R-06": basis}})["result"]
+        rows = {r["key"]: r for r in plan["rows"]}
+        self.assertEqual((rows["R-05"]["strategy"], rows["R-05"]["target"]["level"], rows["R-05"]["acceptance_needed"]),
+                         ("accept", m["grid"][3][3], f"acceptance by the sponsor named in the RACI "
+                                                     f"({rows['R-05']['rule']['methodology']})"))
+        review = (timezone.localdate() + timedelta(days=180)).isoformat()
+        fields = {"justification": "Further controls cost more than the benefit for this service.",
+                  "remaining_risk": "Customer data exposure stays possible.", "conditions": "Quarterly review",
+                  "monitoring": "Monthly report of exceptions to the sponsor", "review_date": review}
+        sponsor = htr.stakeholder(hb, "sponsor")
+        other = next(s for s in hb["raci"]["stakeholders"] if s["kind"] == "team")
+        from iam.models import User
+
+        other_user = User.objects.get(pk=other["user_id"])
+        # Q3: a provisional current rating is never accepted.
+        res = self.call(action="request_acceptance", case_id=str(case.pk), data={"risk": "R-01", "fields": fields})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "provisional"))
+        # A High risk acceptance with another approver is refused (Q1, Q19).
+        res = self.call(action="request_acceptance", case_id=str(case.pk),
+                        data={"risk": "R-05", "fields": fields, "approver_id": other["user_id"]})
+        self.assertEqual((res.status_code, res.data["code"]), (403, "approver_not_authorized"))
+        res = self.call(action="request_acceptance", case_id=str(case.pk), data={"risk": "R-05", "fields": {}})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "text"))
+        high = self.ok(action="request_acceptance", case_id=str(case.pk), data={"risk": "R-05", "fields": fields})
+        res = self.call(action="request_acceptance", case_id=str(case.pk), data={"risk": "R-05", "fields": fields})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "acceptance_open"))
+        flow = ValidationFlow.objects.get(pk=high["result"]["flow_id"])
+        self.assertEqual(str(flow.approver_id), sponsor["user_id"])
+        self.assertIn(f"Residual rating (current, step 17): {L[3]} × {I[3]} = {m['grid'][3][3]}", flow.request_notes)
+        self.assertIn("Monitoring: Monthly report of exceptions to the sponsor", flow.request_notes)
+        self.assertIn("Acceptance cannot waive mandatory obligations", flow.request_notes.replace(
+            thr.hr.OBLIGATIONS_LINE, "Acceptance cannot waive mandatory obligations"))
+        # Only the sponsor decides; neither another team lead nor the requester.
+        res = self.call(other_user, action="decide", flow_id=str(flow.pk), decision="accept")
+        self.assertEqual((res.status_code, res.data["code"]), (403, "forbidden"))
+        res = self.call(action="decide", flow_id=str(flow.pk), decision="accept")
+        self.assertEqual((res.status_code, res.data["code"]), (403, "self_approval"))
+        self.ok(self.sponsor, action="decide", flow_id=str(flow.pk), decision="accept")
+        view = self.ok(action="get", case_id=str(case.pk))["case"]
+        state = {a["risk"]: a["state"] for a in view["acceptances"]}
+        self.assertTrue(state["R-05"]["in_force"], state["R-05"])
+        approvals = self.ok(self.sponsor, action="get")["approvals"]
+        self.assertIn(("acceptance", str(flow.pk)), [(a["kind"], a["flow_id"]) for a in approvals])
+        # Q2: Critical goes to the sponsor too, always flagged.
+        crit = self.ok(action="request_acceptance", case_id=str(case.pk), data={"risk": "R-06", "fields": fields})
+        notes = ValidationFlow.objects.get(pk=crit["result"]["flow_id"]).request_notes
+        self.assertIn(htr.URGENT_LINE.format(level=m["grid"][4][3]), notes)
+        self.assertEqual(crit["result"]["approver_id"], sponsor["user_id"])
+        # Q4: no RiskAcceptance and no other platform record; only the two ValidationFlows.
+        self.assertEqual((grc_state(), acceptance_rows(), ValidationFlow.objects.count()),
+                         (before, accepted, flows + 2))
