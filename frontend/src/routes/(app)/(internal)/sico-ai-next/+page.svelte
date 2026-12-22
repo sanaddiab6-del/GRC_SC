@@ -180,6 +180,12 @@
     let rtProgress = $state(''); // step 17 (S6)
     let rtEdits = $state<Record<string, Record<string, any>>>({}); // ratings the lead sets (with a reason)
     let rtOwner = $state<Record<string, Record<string, any>>>({}); // Q6: confirmed on behalf of the risk owner
+    let trProgress = $state(''); // step 18 (S7)
+    let trDecisions = $state<Record<string, Record<string, any>>>({}); // treatments the lead sets (with a reason)
+    let trAssign = $state<Record<string, Record<string, Record<string, string>>>>({}); // Q8: person and date per action
+    let trBasis = $state<Record<string, Record<string, string>>>({}); // HB p.19: feasibility, cost, business need, effectiveness
+    let trOwner = $state<Record<string, Record<string, any>>>({}); // Q6: treatment confirmed on behalf of the risk owner
+    let acFields = $state<Record<string, Record<string, string>>>({}); // acceptance request fields (HB p.19, p.47)
     let mtNew = $state(false); // S6 Q5: a new version of the approved methodology
     let thDrop = $state<string[]>([]);
     let thKeep = $state<string[]>([]);
@@ -1963,6 +1969,111 @@
     }
     // ---- Handbook step 13 (S5): threats from the catalogue, one batch of assets per call (R5) -------------
     // Steps 13-15: one asset per server request; the page calls again until every asset is done (R5).
+    // ---- Handbook step 18 (S7): risk treatment (HB p.19-20) ------------------------------------------------------
+    const ACCEPT_HINT = 'HB p.19: acceptance is not ignoring the risk and cannot waive mandatory obligations; the approver is the one the methodology names for the level (Q1). A case approval flow; no platform record is written (Q4).';
+    const TR_BASIS: [string, string][] = [['feasibility', 'Feasibility'], ['cost', 'Cost'], ['business_need', 'Business need'], ['expected_effectiveness', 'Expected effectiveness']];
+    function draftTreatment(restart = false) {
+        void s2Run(async () => {
+            await aiLoop('treatment_draft', { restart }, (t) => { trProgress = t; });
+            s2Notice = 'Treatments proposed one risk at a time (AI): strategy, actions with a role and a duration, document needs and a target; code kept every target at or below the current rating. The current ratings were not changed. Nothing was written to the platform.';
+        });
+    }
+    function trConfirmed(key: string): Record<string, any> | undefined {
+        return (hbCase?.treatment?.rows ?? []).find((r: Record<string, any>) => r.key === key);
+    }
+    function trPlan(key: string): Record<string, any> | undefined {
+        const conf = trConfirmed(key);
+        return conf?.lead_changed ? conf : hbCase?.treatment_draft?.proposals?.[key];
+    }
+    function trActions(key: string): Record<string, any>[] {
+        const ed = trDecisions[key];
+        if (ed?.actions) return ed.actions;
+        const conf = trConfirmed(key);
+        if (conf?.lead_changed) return (conf.action_ids ?? []).map((id: string) => (hbCase?.treatment?.actions ?? []).find((a: Record<string, any>) => a.id === id) ?? {});
+        return hbCase?.treatment_draft?.proposals?.[key]?.actions ?? [];
+    }
+    function trActionAssigned(key: string, i: number): Record<string, string> {
+        const given = trAssign[key]?.[String(i)];
+        if (given) return given;
+        const conf = trConfirmed(key);
+        const act = conf ? (hbCase?.treatment?.actions ?? []).find((a: Record<string, any>) => a.id === conf.action_ids?.[i]) : undefined;
+        return { person: act?.person ?? '', due: act?.due ?? '' };
+    }
+    function trSetAssign(key: string, i: number, field: string, value: string) {
+        const now = trActionAssigned(key, i);
+        trAssign = { ...trAssign, [key]: { ...(trAssign[key] ?? {}), [String(i)]: { ...now, [field]: value } } };
+    }
+    function trEdit(key: string, change: Record<string, any> | null) {
+        const next = { ...trDecisions };
+        if (change === null) delete next[key];
+        else {
+            const base = trPlan(key) ?? {};
+            next[key] = { strategy: base.strategy ?? '', reason: '', target: base.target ? { likelihood: base.target.likelihood, impact: base.target.impact } : {}, ...(next[key] ?? {}), ...change };
+        }
+        trDecisions = next;
+    }
+    function trAddAction(key: string, row: Record<string, any>) {
+        const list = [...(trDecisions[key]?.actions ?? trActions(key).map((a) => ({ action: a.action, addresses: a.addresses, role: a.role, closure_evidence: a.closure_evidence, success_criteria: a.success_criteria, resources: a.resources, depends_on: a.depends_on ?? [], effect: a.effect })))];
+        list.push({ action: '', addresses: row.addresses?.[0]?.key ?? '', role: '', closure_evidence: '', success_criteria: '', resources: '', depends_on: [], effect: 'both' });
+        trEdit(key, { actions: list });
+    }
+    function trSetAction(key: string, i: number, field: string, value: string) {
+        const list = [...(trDecisions[key]?.actions ?? [])];
+        list[i] = { ...list[i], [field]: value };
+        trEdit(key, { actions: list });
+    }
+    function trOwnerSet(key: string, change: Record<string, any> | null) {
+        const next = { ...trOwner };
+        if (change === null) delete next[key];
+        else next[key] = { owner: '', method: '', on: '', ...(next[key] ?? {}), ...change };
+        trOwner = next;
+    }
+    function whyConfirmTreatment(): string {
+        if (hbBusy) return 'Working…';
+        const td = hbCase?.treatment_draft;
+        if (!td) return 'Propose the treatments first.';
+        const rows = hbCase?.treatment_overview?.rows ?? [];
+        const missing = rows.map((r: Record<string, any>) => r.key).filter((k: string) => !td.proposals?.[k] && !trDecisions[k] && !trConfirmed(k)?.lead_changed);
+        if (missing.length) return `Treat ${missing.join(', ')} first (continue, or set the treatment yourself).`;
+        for (const [k, e] of Object.entries(trDecisions)) {
+            if ((e.reason ?? '').trim().length < 20) return `${k}: give the reason for the treatment you set (20 characters or more).`;
+            if (!e.strategy) return `${k}: choose the strategy.`;
+        }
+        for (const r of rows) {
+            if (!r.rating_validated) continue;
+            const b = { ...(trConfirmed(r.key)?.basis ?? {}), ...(trBasis[r.key] ?? {}) };
+            for (const [f, label] of TR_BASIS) if ((b[f] ?? '').trim().length < 3) return `${r.key}: record the ${label.toLowerCase()} considered (HB p.19; write "unknown" if not known yet).`;
+            const acts = trActions(r.key);
+            for (let i = 0; i < acts.length; i++) {
+                const a = trActionAssigned(r.key, i);
+                if (!a.person || !isoDay(a.due)) return `${r.key} action ${i + 1}: choose the person and the deadline (Q8).`;
+            }
+        }
+        for (const [k, o] of Object.entries(trOwner)) {
+            if ((o.owner ?? '').trim().length < 3 || !o.method || !isoDay(o.on)) return `${k}: the owner's name, how and when they validated the treatment.`;
+        }
+        return '';
+    }
+    function confirmTreatment() {
+        s2Action('confirm_treatment', { decisions: trDecisions, assign: trAssign, basis: trBasis, owner_confirmations: trOwner },
+            'Treatment plan confirmed (step 18) as a new version: RTP per risk, one shared action register, document needs and the target matrix. Risks whose rating the owner has not validated stay proposals (Q7). The current ratings were not changed. Nothing was written to the platform and no finding was created.',
+            () => { trDecisions = {}; trAssign = {}; trBasis = {}; trOwner = {}; });
+    }
+    function whyRequestAcceptance(key: string): string {
+        if (hbBusy) return 'Working…';
+        const f = acFields[key] ?? {};
+        if ((f.justification ?? '').trim().length < 20) return 'Write the reasons for accepting (20 characters or more).';
+        if ((f.remaining_risk ?? '').trim().length < 10) return 'Describe the remaining risk.';
+        if ((f.conditions ?? '').trim().length < 5) return 'Write the conditions.';
+        if ((f.monitoring ?? '').trim().length < 10) return 'Write how the risk is monitored.';
+        if (!isoDay(f.review_date)) return 'Choose the review / expiry date.';
+        return '';
+    }
+    function requestAcceptance(key: string) {
+        s2Action('request_acceptance', { risk: key, fields: acFields[key] ?? {} },
+            `Acceptance request for ${key} sent to the approver the methodology names for its level (Q1). It is a case approval flow; no platform risk acceptance was created (Q4).`,
+            () => { const n = { ...acFields }; delete n[key]; acFields = n; });
+    }
     async function aiLoop(action: string, data: Record<string, any>, progress: (text: string) => void) {
         let res = await handbookCall({ action, case_id: hbCase?.id, data });
         let guard = 0;
@@ -2963,7 +3074,7 @@
                 </div>
             {/if}
             {#if (hbChoices.approvals ?? []).length}
-                <h2>Requests you approve <span class="footnote">mandates (step 2), scopes (step 5) and risk methodologies (step 12)</span></h2>
+                <h2>Requests you approve <span class="footnote">mandates (step 2), scopes (step 5), risk methodologies (step 12) and risk acceptances (step 18)</span></h2>
                 {#each hbChoices.approvals as a (a.flow_id)}
                     <div class="hb-mandate">
                         <p><strong>{flowLabel(a.kind)} {a.ref_id}</strong> <span class="status-pill">{a.status}</span> · {a.organization} · requested by {a.requester}</p>
@@ -4150,6 +4261,147 @@
                                     <tbody>{#each rt.requests as q (q.key)}<tr><td>{q.key}</td><td>{q.text}</td><td>{stakeholder(q.owner)}<span class="cs-note">{q.owner_note}</span></td></tr>{/each}</tbody>
                                 </table>
                             {/if}
+                        {/if}
+                    {/if}
+                </div>
+                <div class="hb-step" aria-label="Step 18 risk treatment">
+                    <h3>Step 18 · Risk treatment {#if hbCase.treatment}<span class="status-pill">Confirmed v{hbCase.treatment.version}</span>{/if} <span class="footnote">HB p.19–20 · “Do not choose alone” · target = estimate after the proposed measures, not actual reduction (HB p.17)</span></h3>
+                    {#if !hbCase.ratings}
+                        <p class="hb-why">Confirm the ratings first (step 17).</p>
+                    {:else if !hbCase.treatment_overview?.ready}
+                        <p class="hb-why">{hbCase.treatment_overview?.reason}</p>
+                    {:else}
+                        {@const ov = hbCase.treatment_overview}
+                        {#if ov.banner?.text}<p><span class="hb-warn">ratings to review</span> <span class="cs-note" role="status">{ov.banner.text}</span></p>{/if}
+                        <p class="cs-note">Methodology in force: {ov.methodology.ref_id} v{ov.methodology.version} (appetite and who may accept each level) · reference date {ov.reference_date} · {ov.note}</p>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftTreatment(false)}>{hbCase.treatment_draft ? 'Continue / refresh the treatment proposals' : 'Propose the treatments (AI, one risk at a time; code checks)'}</button>
+                            {#if trProgress}<span class="cs-note" role="status">{trProgress}</span>{/if}
+                        </div>
+                        {#if (hbCase.treatment_draft?.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">no valid answer after two attempts: {hbCase.treatment_draft.needs_review.join(', ')} · set the treatment yourself</span></p>{/if}
+                        <table class="ss-files">
+                            <thead><tr><th>#</th><th>Risk</th><th>Current residual (step 17)</th><th>Appetite and who may accept (HB p.12)</th><th>Treatment</th><th>Decision basis (HB p.19)</th><th>Risk owner (Q6)</th></tr></thead>
+                            <tbody>{#each ov.rows as r (r.key)}
+                                {@const plan = trPlan(r.key)}
+                                {@const ed = trDecisions[r.key]}
+                                {@const conf = trConfirmed(r.key)}
+                                {@const ow = trOwner[r.key]}
+                                <tr><td>{r.priority}</td>
+                                    <td><strong>{r.key}</strong> {r.name}<span class="cs-note">rated under {r.rated_under}{r.recorded_treatment ? ` · register treatment: ${r.recorded_treatment}` : ''}</span>
+                                        {#each r.existing_acceptances ?? [] as ra (ra.record_id)}<span class="cs-note"><span class="hb-warn">platform acceptance</span> {ra.text}</span>{/each}</td>
+                                    <td>{r.current.likelihood} × {r.current.impact} = <strong>{r.current.level}</strong>{#if r.provisional}<span class="cs-note">{r.provisional}</span>{/if}<span class="cs-note">{r.rating_validated ? 'rating validated by the owner' : 'rating not validated by the owner: proposal only (Q7)'}</span></td>
+                                    <td><span class="cs-note">{r.rule.appetite}</span><span class="cs-note">accepted by: {r.rule.accepted_by_text}</span>{#if r.urgent}<span class="hb-warn">urgently addressed</span>{/if}</td>
+                                    <td>{#if plan}
+                                            <strong>{plan.strategy}</strong>{plan.combined_with ? ` + ${plan.combined_with}` : ''} <span class="cs-note">{plan.source}</span>
+                                            <span class="cs-note">{plan.reason}</span>
+                                            {#if plan.target}<span class="cs-note">target: {plan.target.likelihood} × {plan.target.impact} = {plan.target.level}{(plan.target.code_notes ?? []).length ? ` · ${plan.target.code_notes.join('; ')}` : ''}</span>{:else if plan.target_na}<span class="cs-note">target: not applicable to the avoided activity after verified cessation (HB p.20)</span>{/if}
+                                            {#each plan.notes ?? [] as n (n)}<span class="cs-note">{n}</span>{/each}
+                                            {#if plan.avoid}<span class="cs-note">alternative's risk: {plan.avoid.alternative_risk} · enforcement: {plan.avoid.enforcement}</span>{/if}
+                                            {#each plan.document_needs ?? [] as d (d.kind + d.title)}<span class="cs-note">document need: {d.kind} “{d.title}” (drafted at steps 34–36)</span>{/each}
+                                        {:else}<span class="cs-note">no proposal yet</span>{/if}
+                                        <ol class="un-list">{#each trActions(r.key) as a, i (i)}
+                                            {@const asg = trActionAssigned(r.key, i)}
+                                            <li>{#if ed?.actions}
+                                                    <input type="text" maxlength="240" placeholder="Specific action (never a vague task)" value={a.action} disabled={hbBusy} aria-label="Action {i + 1} of {r.key}" oninput={(e) => trSetAction(r.key, i, 'action', (e.currentTarget as HTMLInputElement).value)} />
+                                                    <select value={a.addresses} disabled={hbBusy} aria-label="What action {i + 1} of {r.key} addresses" onchange={(e) => trSetAction(r.key, i, 'addresses', (e.currentTarget as HTMLSelectElement).value)}>{#each r.addresses as x (x.key)}<option value={x.key}>{x.text}</option>{/each}</select>
+                                                    <select value={a.role} disabled={hbBusy} aria-label="Role of action {i + 1} of {r.key}" onchange={(e) => trSetAction(r.key, i, 'role', (e.currentTarget as HTMLSelectElement).value)}><option value="">role…</option>{#each hbCase.raci?.stakeholders ?? [] as st (st.key)}<option value={st.key}>{st.role}</option>{/each}</select>
+                                                    <input type="text" maxlength="200" placeholder="Closure evidence" value={a.closure_evidence} disabled={hbBusy} aria-label="Closure evidence of action {i + 1} of {r.key}" oninput={(e) => trSetAction(r.key, i, 'closure_evidence', (e.currentTarget as HTMLInputElement).value)} />
+                                                {:else}
+                                                    {a.id ? `${a.id} · ` : ''}{a.action} <span class="cs-note">addresses {a.addresses_text ?? a.addresses} · {a.role_text ?? stakeholder(a.role)}{a.duration_days ? ` · ${a.duration_days} days` : ''} · closure evidence: {a.closure_evidence}{a.success_criteria ? ` · success: ${a.success_criteria}` : ''}{a.resources ? ` · resources: ${a.resources}` : ''}{(a.depends_on ?? []).length ? ` · after action ${a.depends_on.map((d: number) => d + 1).join(', ')}` : ''}</span>
+                                                {/if}
+                                                <span class="cs-note">
+                                                    <select value={asg.person} disabled={hbBusy} aria-label="Person responsible for action {i + 1} of {r.key}" onchange={(e) => trSetAssign(r.key, i, 'person', (e.currentTarget as HTMLSelectElement).value)}><option value="">person…</option>{#each hbCase.raci?.stakeholders ?? [] as st (st.key)}<option value={st.key}>{st.person}</option>{/each}</select>
+                                                    <input type="date" value={asg.due} disabled={hbBusy} aria-label="Deadline of action {i + 1} of {r.key}" oninput={(e) => trSetAssign(r.key, i, 'due', (e.currentTarget as HTMLInputElement).value)} /><span class="hb-iso" aria-hidden="true">{isoDay(asg.due) || 'YYYY-MM-DD'}</span>
+                                                </span></li>
+                                        {/each}</ol>
+                                        {#if !ed}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} aria-label="Set the treatment of {r.key} yourself" onclick={() => trEdit(r.key, {})}>Set the treatment yourself</button>
+                                        {:else}<div class="hb-actions">
+                                            <select value={ed.strategy} disabled={hbBusy} aria-label="Strategy of {r.key}" onchange={(e) => trEdit(r.key, { strategy: (e.currentTarget as HTMLSelectElement).value })}><option value="">strategy…</option>{#each ov.strategies as st (st.key)}<option value={st.key} disabled={st.key === 'accept' && (Boolean(r.provisional) || r.rule.accepted_by === 'not_acceptable')}>{st.key}: {st.meaning}</option>{/each}</select>
+                                            <select value={ed.target?.likelihood ?? ''} disabled={hbBusy} aria-label="Target likelihood of {r.key}" onchange={(e) => trEdit(r.key, { target: { ...(ed.target ?? {}), likelihood: (e.currentTarget as HTMLSelectElement).value } })}><option value="">target likelihood…</option>{#each hbCase.ratings.matrix.likelihood as l (l)}<option value={l}>{l}</option>{/each}</select>
+                                            <select value={ed.target?.impact ?? ''} disabled={hbBusy} aria-label="Target impact of {r.key}" onchange={(e) => trEdit(r.key, { target: { ...(ed.target ?? {}), impact: (e.currentTarget as HTMLSelectElement).value } })}><option value="">target impact…</option>{#each hbCase.ratings.matrix.impact as l (l)}<option value={l}>{l}</option>{/each}</select>
+                                            <input type="text" maxlength="500" placeholder="Reason (20 characters or more)" value={ed.reason ?? ''} disabled={hbBusy} aria-label="Reason for the treatment of {r.key}" oninput={(e) => trEdit(r.key, { reason: (e.currentTarget as HTMLInputElement).value })} />
+                                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => trAddAction(r.key, r)}>Add an action</button>
+                                            <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => trEdit(r.key, null)}>Cancel</button>
+                                        </div>{/if}</td>
+                                    <td>{#each TR_BASIS as [f, label] (f)}<input type="text" maxlength="300" placeholder={label} value={trBasis[r.key]?.[f] ?? conf?.basis?.[f] ?? ''} disabled={hbBusy} aria-label="{label} of {r.key}" oninput={(e) => { trBasis = { ...trBasis, [r.key]: { ...(trBasis[r.key] ?? {}), [f]: (e.currentTarget as HTMLInputElement).value } }; }} />{/each}
+                                        <span class="cs-note">mandatory requirements: {r.requirements.length ? r.requirements.join(', ') : 'none linked'}</span></td>
+                                    <td>{stakeholder(r.owner.key)}{#if conf}<span class="cs-note">{conf.owner_state}</span>{/if}
+                                        {#if r.rating_validated}
+                                            {#if !ow}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => trOwnerSet(r.key, {})}>Record the owner's validation</button>
+                                            {:else}<div class="hb-actions">
+                                                <input type="text" maxlength="120" placeholder="Owner's name" value={ow.owner} disabled={hbBusy} aria-label="Owner of the treatment of {r.key}" oninput={(e) => trOwnerSet(r.key, { owner: (e.currentTarget as HTMLInputElement).value })} />
+                                                <select value={ow.method} disabled={hbBusy} aria-label="How the owner validated the treatment of {r.key}" onchange={(e) => trOwnerSet(r.key, { method: (e.currentTarget as HTMLSelectElement).value })}><option value="">how…</option><option value="meeting">meeting</option><option value="email">email</option><option value="other">other</option></select>
+                                                <input type="date" value={ow.on} disabled={hbBusy} aria-label="Date the owner validated the treatment of {r.key}" oninput={(e) => trOwnerSet(r.key, { on: (e.currentTarget as HTMLInputElement).value })} />
+                                                <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => trOwnerSet(r.key, null)}>Cancel</button>
+                                            </div>{/if}
+                                        {/if}</td></tr>
+                            {/each}</tbody>
+                        </table>
+                        <div class="hb-actions">
+                            <button type="button" class="hb-btn" disabled={Boolean(whyConfirmTreatment())} title={whyConfirmTreatment()} onclick={confirmTreatment}>Confirm the treatment plan (step 18)</button>
+                            {#if whyConfirmTreatment()}<span class="hb-why">{whyConfirmTreatment()}</span>{/if}
+                        </div>
+                        {#if hbCase.treatment}
+                            {@const tp = hbCase.treatment}
+                            <p class="cs-note">Confirmed by {tp.confirmed_by_email} on {personDate(tp.confirmed_at)} · methodology {tp.methodology.ref_id} v{tp.methodology.version} · ratings v{tp.ratings_version} · findings: 0 · nothing written to the platform · {tp.note}</p>
+                            <table class="ss-files" aria-label="Risk treatment plans">
+                                <thead><tr><th>RTP</th><th>Related risk</th><th>Current / target</th><th>Strategy</th><th>Risk owner</th><th>Coordinator</th><th>Status</th><th>Actions</th></tr></thead>
+                                <tbody>{#each tp.rows as r (r.key)}<tr><td>{r.rtp}</td><td>{r.key} {r.name}</td>
+                                    <td>{r.current.level} / {r.target ? r.target.level : 'not applicable (avoided activity)'}</td>
+                                    <td>{r.strategy}{r.combined_with ? ` + ${r.combined_with}` : ''}{#if r.acceptance_needed}<span class="cs-note">{r.acceptance_needed}</span>{/if}</td>
+                                    <td>{r.risk_owner.person ?? stakeholder(r.risk_owner.key)}<span class="cs-note">{r.owner_state}</span></td>
+                                    <td>{r.coordinator.person}</td><td>{r.status}</td><td>{r.action_ids.join(', ')}</td></tr>{/each}</tbody>
+                            </table>
+                            {#if tp.actions.length}
+                                <table class="ss-files" aria-label="Treatment actions">
+                                    <thead><tr><th>ID</th><th>Action</th><th>Risks</th><th>Responsible</th><th>Deadline</th><th>Closure evidence</th><th>Success criteria · resources · after</th></tr></thead>
+                                    <tbody>{#each tp.actions as a (a.id)}<tr><td>{a.id}</td><td>{a.action}<span class="cs-note">addresses {a.addresses_text}</span></td><td>{a.risks.join(', ')}</td>
+                                        <td>{a.person_name ?? '—'}<span class="cs-note">{a.role_text}</span></td><td>{a.due ?? '—'}{#each a.flags ?? [] as f (f)}<span class="hb-warn">{f}</span>{/each}</td>
+                                        <td>{a.closure_evidence}</td><td><span class="cs-note">{a.success_criteria || '—'} · {a.resources || '—'}{(a.depends_on_ids ?? []).length ? ` · after ${a.depends_on_ids.join(', ')}` : ''}</span></td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
+                            {#if tp.document_needs.length}
+                                <table class="ss-files" aria-label="Document needs">
+                                    <thead><tr><th>Document need</th><th>Risks</th><th>When</th></tr></thead>
+                                    <tbody>{#each tp.document_needs as d (d.kind + d.title)}<tr><td>{d.kind}: {d.title}<span class="cs-note">{d.reason}</span></td><td>{d.risks.join(', ')}</td><td>{d.when}</td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
+                            {#each [['Current residual', tp.current_matrix, 'provisional'], ['Target', tp.target_matrix, 'final']] as [title, cells, flag] (title)}
+                                <table class="ss-files" aria-label="{title} risk matrix (step 18)">
+                                    <thead><tr><th>{title}: likelihood ↓ / impact →</th>{#each tp.matrix.impact as im (im)}<th>{im}</th>{/each}</tr></thead>
+                                    <tbody>{#each [...tp.matrix.likelihood.keys()].reverse() as p (p)}<tr><td>{tp.matrix.likelihood[p]}</td>{#each tp.matrix.grid[p] as level, k (k)}<td><span class="cs-note">{level}</span>{(cells as any)[p][k].map((x: Record<string, any>) => flag === 'final' ? `${x.key}${x.final ? '' : ' (proposal)'}` : `${x.key}${x.provisional ? ' (provisional)' : ''}`).join(', ')}</td>{/each}</tr>{/each}</tbody>
+                                </table>
+                            {/each}
+                            {#if tp.requests.length}
+                                <table class="ss-files">
+                                    <thead><tr><th>Key</th><th>Risk owner validation request (step 18)</th><th>Owner</th></tr></thead>
+                                    <tbody>{#each tp.requests as q (q.key)}<tr><td>{q.key}</td><td>{q.text}</td><td>{stakeholder(q.owner)}</td></tr>{/each}</tbody>
+                                </table>
+                            {/if}
+                            {#each tp.rows.filter((r: Record<string, any>) => r.strategy === 'accept') as r (r.key)}
+                                {@const f = acFields[r.key] ?? {}}
+                                <div class="hb-mandate" aria-label="Acceptance request for {r.key}">
+                                    <p><strong>Acceptance of {r.key}</strong> · {r.acceptance_needed}{#if r.urgent} · <span class="hb-warn">urgently addressed</span>{/if} · {ACCEPT_HINT}</p>
+                                    {#if r.provisional}<p class="hb-why">No acceptance while the current rating is provisional (Q3): {r.provisional}</p>
+                                    {:else if !r.final}<p class="hb-why">The risk owner has not validated the rating (step 17): no acceptance yet (Q7).</p>
+                                    {:else}
+                                        {#each [['justification', 'Reasons for accepting'], ['remaining_risk', 'Remaining risk'], ['conditions', 'Conditions'], ['monitoring', 'Monitoring']] as [name, label] (name)}
+                                            <label class="hb-field">{label}<input type="text" maxlength="500" value={f[name] ?? ''} disabled={hbBusy} oninput={(e) => { acFields = { ...acFields, [r.key]: { ...(acFields[r.key] ?? {}), [name]: (e.currentTarget as HTMLInputElement).value } }; }} /></label>
+                                        {/each}
+                                        <label class="hb-field">Review / expiry date<input type="date" value={f.review_date ?? ''} disabled={hbBusy} oninput={(e) => { acFields = { ...acFields, [r.key]: { ...(acFields[r.key] ?? {}), review_date: (e.currentTarget as HTMLInputElement).value } }; }} /><span class="hb-iso" aria-hidden="true">{isoDay(f.review_date) || 'YYYY-MM-DD'}</span></label>
+                                        <div class="hb-actions">
+                                            <button type="button" class="hb-btn" disabled={Boolean(whyRequestAcceptance(r.key))} title={whyRequestAcceptance(r.key)} onclick={() => requestAcceptance(r.key)}>Send the acceptance request</button>
+                                            {#if whyRequestAcceptance(r.key)}<span class="hb-why">{whyRequestAcceptance(r.key)}</span>{/if}
+                                        </div>
+                                    {/if}
+                                </div>
+                            {/each}
+                        {/if}
+                        {#if (hbCase.acceptances ?? []).length}
+                            <table class="ss-files" aria-label="Risk acceptance requests">
+                                <thead><tr><th>Request</th><th>Risk</th><th>Approver</th><th>Status</th><th>In force</th></tr></thead>
+                                <tbody>{#each hbCase.acceptances as a (a.flow_id)}<tr><td>{a.ref_id}</td><td>{a.risk} · {a.rating.level}{#if a.urgent} <span class="hb-warn">urgently addressed</span>{/if}</td><td>{a.approver}</td><td><span class="status-pill">{a.status}</span></td><td>{a.state.in_force ? 'yes' : 'no'}<span class="cs-note">{a.state.reason}</span></td></tr>{/each}</tbody>
+                            </table>
                         {/if}
                     {/if}
                 </div>

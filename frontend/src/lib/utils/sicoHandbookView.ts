@@ -9,9 +9,11 @@ export function isoDay(value: unknown): string {
     return at.getUTCFullYear() === y && at.getUTCMonth() === m - 1 && at.getUTCDate() === d ? value : '';
 }
 
-// The native approval flows of a case (mandate step 2, scope step 5, risk methodology step 12).
+// The native approval flows of a case (mandate step 2, scope step 5, risk methodology step 12, risk acceptance
+// step 18).
 export function flowLabel(kind: unknown): string {
     if (kind === 'methodology_next') return 'Risk methodology (new version)';
+    if (kind === 'acceptance') return 'Risk acceptance';
     return kind === 'scope' ? 'Scope' : kind === 'methodology' ? 'Risk methodology' : 'Mandate';
 }
 
