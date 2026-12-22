@@ -4,6 +4,8 @@ the model is a fake."""
 from django.test import override_settings
 from django.utils import timezone
 
+from unittest.mock import patch
+
 from ai_onboarding import handbook_treatment as htr
 from ai_onboarding import llm_provider as lp
 from ai_onboarding.tests import test_handbook_controls as thc
@@ -302,6 +304,51 @@ class HandbookTreatmentPlanTests(HandbookTreatmentBase):
         case.refresh_from_db()
         self.assertEqual(thr.hr.hc._hb(case)["ratings"], ratings)  # current never changed (HB p.20)
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+
+class HandbookTreatmentPendingTests(HandbookTreatmentBase):
+    def test_a_risk_that_still_needs_review_is_treatment_pending_and_does_not_block_the_plan(self):
+        """Decision of 2026-12-22 (not in the handbook): same pattern as step 11 "not rated"."""
+        from datetime import timedelta
+
+        case, m = self.rated_case(owner_confirmed=("R-06",))
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        base = treat_answer(L, I)
+
+        def answer(p):
+            out = base(p)
+            if p["risk"]["key"] == "R-03":
+                out["actions"][0]["action"] = "Fix it"  # refused twice: needs review
+            return out
+
+        team = htr.roles(thr.hr.hc._hb(case))[-1]["key"]
+        soon = (timezone.localdate() + timedelta(days=30)).isoformat()
+        basis = {"feasibility": "Feasible with the IT team", "cost": "unknown", "business_need": "Customer trust",
+                 "expected_effectiveness": "High once monitored"}
+        data = {"basis": {"R-06": basis}, "assign": {"R-06": {"0": {"person": team, "due": soon}}}}
+        with patch("ai_onboarding.pre_assessment_views.provider_selection", return_value=thr.scripted(answer)):
+            self.ok(action="treatment_draft", case_id=str(case.pk), data={})  # one risk only
+        res = self.call(action="confirm_treatment", case_id=str(case.pk), data=data)
+        self.assertEqual((res.status_code, res.data["code"]), (409, "treatment_pending"))  # not processed yet: blocks
+        draft = thr.run_all(self, "treatment_draft", case, sel=thr.scripted(answer))
+        self.assertEqual(draft["needs_review_keys"], ["R-03"])
+        v1 = self.ok(action="confirm_treatment", case_id=str(case.pk), data=data)["result"]
+        self.assertEqual([(p["key"], p["status"]) for p in v1["pending"]], [("R-03", htr.TREATMENT_PENDING)])
+        self.assertNotIn("R-03", [r["key"] for r in v1["rows"]])
+        cells = lambda mx: sorted(x["key"] for line in mx for cell in line for x in cell)  # noqa: E731
+        self.assertEqual(cells(v1["current_matrix"]), sorted([r["key"] for r in v1["rows"]] + ["R-03"]))
+        self.assertNotIn("R-03", cells(v1["target_matrix"]))
+        self.assertEqual(len(v1["rows"]), 8)
+        # The lead's own treatment includes it on the next confirmation.
+        rows = {r["key"]: r for r in self.ok(action="get", case_id=str(case.pk))["case"]["treatment_overview"]["rows"]}
+        cur = rows["R-03"]["current"]
+        mine = {"strategy": "mitigate", "reason": "The team agreed this approach in the workshop.",
+                "target": {"likelihood": cur["likelihood"], "impact": cur["impact"]}, "actions": [
+            {"action": "Disable the leaver accounts on the last working day with a signed checklist",
+             "addresses": rows["R-03"]["addresses"][0]["key"], "role": team,
+             "closure_evidence": "Signed leaver checklists", "depends_on": [], "effect": "likelihood"}]}
+        v2 = self.ok(action="confirm_treatment", case_id=str(case.pk), data={"decisions": {"R-03": mine}})["result"]
+        self.assertEqual((v2["pending"], len(v2["rows"])), ([], 9))
 
 
 def acceptance_rows():

@@ -2028,19 +2028,26 @@
         else next[key] = { owner: '', method: '', on: '', ...(next[key] ?? {}), ...change };
         trOwner = next;
     }
+    // Decision of 2026-12-22 (not in the handbook): a risk still "needs review" does not block the confirmation; it
+    // stays "treatment pending" (same pattern as step 11 "not rated").
+    function trPending(): string[] {
+        const td = hbCase?.treatment_draft;
+        return (td?.needs_review_keys ?? []).filter((k: string) => !td.proposals?.[k] && !trDecisions[k] && !trConfirmed(k)?.lead_changed);
+    }
     function whyConfirmTreatment(): string {
         if (hbBusy) return 'Working…';
         const td = hbCase?.treatment_draft;
         if (!td) return 'Propose the treatments first.';
         const rows = hbCase?.treatment_overview?.rows ?? [];
-        const missing = rows.map((r: Record<string, any>) => r.key).filter((k: string) => !td.proposals?.[k] && !trDecisions[k] && !trConfirmed(k)?.lead_changed);
+        const pending = trPending();
+        const missing = rows.map((r: Record<string, any>) => r.key).filter((k: string) => !td.proposals?.[k] && !trDecisions[k] && !trConfirmed(k)?.lead_changed && !pending.includes(k));
         if (missing.length) return `Treat ${missing.join(', ')} first (continue, or set the treatment yourself).`;
         for (const [k, e] of Object.entries(trDecisions)) {
             if ((e.reason ?? '').trim().length < 20) return `${k}: give the reason for the treatment you set (20 characters or more).`;
             if (!e.strategy) return `${k}: choose the strategy.`;
         }
         for (const r of rows) {
-            if (!r.rating_validated) continue;
+            if (!r.rating_validated || pending.includes(r.key)) continue; // "treatment pending": nothing to confirm
             const b = { ...(trConfirmed(r.key)?.basis ?? {}), ...(trBasis[r.key] ?? {}) };
             for (const [f, label] of TR_BASIS) if ((b[f] ?? '').trim().length < 3) return `${r.key}: record the ${label.toLowerCase()} considered (HB p.19; write "unknown" if not known yet).`;
             const acts = trActions(r.key);
@@ -4300,6 +4307,7 @@
                                             {#each plan.code_repairs ?? [] as n (n)}<span class="cs-note">code repair: {n}</span>{/each}
                                             {#if plan.avoid}<span class="cs-note">alternative's risk: {plan.avoid.alternative_risk} · enforcement: {plan.avoid.enforcement}</span>{/if}
                                             {#each plan.document_needs ?? [] as d (d.kind + d.title)}<span class="cs-note">document need: {d.kind} “{d.title}” (drafted at steps 34–36)</span>{/each}
+                                        {:else if trPending().includes(r.key)}<span class="hb-warn">treatment pending</span> <span class="cs-note">no valid AI proposal after two attempts (needs review): set the treatment yourself, or start the proposals again</span>
                                         {:else}<span class="cs-note">no proposal yet</span>{/if}
                                         <ol class="un-list">{#each trActions(r.key) as a, i (i)}
                                             {@const asg = trActionAssigned(r.key, i)}
@@ -4342,17 +4350,20 @@
                         <div class="hb-actions">
                             <button type="button" class="hb-btn" disabled={Boolean(whyConfirmTreatment())} title={whyConfirmTreatment()} onclick={confirmTreatment}>Confirm the treatment plan (step 18)</button>
                             {#if whyConfirmTreatment()}<span class="hb-why">{whyConfirmTreatment()}</span>{/if}
+                            {#if trPending().length}<span class="hb-warn" role="note">treatment pending</span> <span class="cs-note">{trPending().join(', ')}: no valid AI proposal (needs review). Confirming keeps them listed as "treatment pending" with no plan, no RTP and no target; set the treatment yourself to include them.</span>{/if}
                         </div>
                         {#if hbCase.treatment}
                             {@const tp = hbCase.treatment}
-                            <p class="cs-note">Confirmed by {tp.confirmed_by_email} on {personDate(tp.confirmed_at)} · methodology {tp.methodology.ref_id} v{tp.methodology.version} · ratings v{tp.ratings_version} · findings: 0 · nothing written to the platform · {tp.note}</p>
+                            <p class="cs-note">Confirmed by {tp.confirmed_by_email} on {personDate(tp.confirmed_at)} · methodology {tp.methodology.ref_id} v{tp.methodology.version} · ratings v{tp.ratings_version} · {tp.rows.length} treatment plans{(tp.pending ?? []).length ? ` · ${tp.pending.length} treatment pending` : ''} · findings: 0 · nothing written to the platform · {tp.note}</p>
+                            {#if (tp.pending ?? []).length}<p role="note"><span class="hb-warn">treatment pending</span> <span class="cs-note">{tp.pending.map((r: Record<string, any>) => r.key).join(', ')}: {tp.pending[0].status}. No plan, no RTP and no target for them; their current rating is in the current matrix.</span></p>{/if}
                             <table class="ss-files" aria-label="Risk treatment plans">
                                 <thead><tr><th>RTP</th><th>Related risk</th><th>Current / target</th><th>Strategy</th><th>Risk owner</th><th>Coordinator</th><th>Status</th><th>Actions</th></tr></thead>
                                 <tbody>{#each tp.rows as r (r.key)}<tr><td>{r.rtp}</td><td>{r.key} {r.name}</td>
                                     <td>{r.current.level} / {r.target ? r.target.level : 'not applicable (avoided activity)'}</td>
                                     <td>{r.strategy}{r.combined_with ? ` + ${r.combined_with}` : ''}{#if r.acceptance_needed}<span class="cs-note">{r.acceptance_needed}</span>{/if}</td>
                                     <td>{r.risk_owner.person ?? stakeholder(r.risk_owner.key)}<span class="cs-note">{r.owner_state}</span></td>
-                                    <td>{r.coordinator.person}</td><td>{r.status}</td><td>{r.action_ids.join(', ')}</td></tr>{/each}</tbody>
+                                    <td>{r.coordinator.person}</td><td>{r.status}</td><td>{r.action_ids.join(', ')}</td></tr>{/each}
+                                    {#each tp.pending ?? [] as r (r.key)}<tr><td>—</td><td>{r.key} {r.name}</td><td>{r.current.level} / —</td><td colspan="5"><span class="hb-warn">treatment pending</span> <span class="cs-note">{r.status}</span></td></tr>{/each}</tbody>
                             </table>
                             {#if tp.actions.length}
                                 <table class="ss-files" aria-label="Treatment actions">

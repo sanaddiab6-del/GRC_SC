@@ -241,6 +241,10 @@ DOCUMENT_KINDS = ("policy", "standard", "procedure")
 EFFECTS = ("likelihood", "impact", "both")
 MIN_REASON = 20
 DEPENDENCY_REMOVED = "invalid dependency removed"
+# Decision of 2026-12-22 (not in the handbook): a risk with no valid AI proposal after two attempts does not block the
+# plan; it stays listed as "treatment pending" (same pattern as step 11 "not rated").
+TREATMENT_PENDING = ("treatment pending: no valid AI proposal after two attempts (needs review); set the treatment "
+                     "yourself or start the proposals again")
 TREAT_SYSTEM = ("You propose how to treat one information security risk for an assessment lead. Use only the facts "
                 "given. Answer with compact JSON only, on one line: no indentation and no line breaks.")
 TREAT_TASK = (
@@ -456,6 +460,7 @@ def treatment_draft(user, case_id, *, selection=None, restart: bool = False) -> 
                     **result, "notes": strategy_notes(result["strategy"], result["combined_with"]),
                     "source": "proposed by the AI: the lead confirms, the risk owner validates", "result_key": g["key"]}
         draft["needs_review"] = run["needs_review"]
+        draft["needs_review_keys"] = sorted(hr._review_ids(run))
         draft["progress"] = run["progress"]
         hb["treatment_draft"] = draft
         hc._save_hb(case, hb)
@@ -641,18 +646,25 @@ def confirm_treatment(user, case_id, *, decisions=None, assign=None, basis=None,
         unknown = sorted((set(decisions) | set(assign) | set(basis) | set(owner_confirmations)) - set(keys))
         if unknown:
             raise hc.CaseError(f"{', '.join(unknown)}: not a risk of this stage.", code="risk")
-        missing = [k for k in keys if k not in draft["proposals"] and k not in decisions]
-        if missing:
-            raise hc.CaseError(f"Treat {', '.join(missing)} first (continue, or write the treatment yourself).",
-                               http_status=409, code="treatment_pending")
         today = timezone.localdate()
         role_list = roles(hb)
         lead = stakeholder(hb, "lead")
         prev = hb.get("treatment") or {}
         prev_rows = {r["key"]: r for r in prev.get("rows", [])}
+        kept_by_lead = {k for k, r in prev_rows.items() if r.get("lead_changed") and not r.get("result_key")}
+        missing = [k for k in keys if k not in draft["proposals"] and k not in decisions and k not in kept_by_lead]
+        review = set(needs_review_keys(hb))
+        if [k for k in missing if k not in review]:
+            raise hc.CaseError(f"Treat {', '.join(k for k in missing if k not in review)} first (continue, or write "
+                               "the treatment yourself).", http_status=409, code="treatment_pending")
+        pending = [{"key": r["key"], "name": r["name"], "priority": r["priority"], "current": r["current"],
+                    "provisional": r["provisional"], "risk_owner": r["owner"], "status": TREATMENT_PENDING}
+                   for r in rows if r["key"] in missing]
         prev_actions = {a["id"]: a for a in prev.get("actions", [])}
         out_rows = []
         for row in rows:
+            if row["key"] in missing:
+                continue  # decision of 2026-12-22: "treatment pending", listed apart; never blocks the others
             key, proposal = row["key"], draft["proposals"].get(row["key"])
             old = prev_rows.get(key)
             strategies = allowed_strategies(method, row)
@@ -719,10 +731,18 @@ def confirm_treatment(user, case_id, *, decisions=None, assign=None, basis=None,
                 "existing_acceptances": existing.get(key, []),
                 "result_key": (proposal or {}).get("result_key"), "rtp": (old or {}).get("rtp")})
         register = _number(out_rows, prev_actions)
-        body = _plan_body(hb, matrix, method, out_rows, register)
+        body = _plan_body(hb, matrix, method, out_rows, register, pending)
         return hcur._confirm(user, case, hb, "treatment", STAGE, body,
                              {"risks": len(out_rows), "final": sum(r["final"] for r in out_rows),
-                              "actions": len(body["actions"]), "requests": len(body["requests"]), "findings": 0})
+                              "pending": len(pending), "actions": len(body["actions"]),
+                              "requests": len(body["requests"]), "findings": 0})
+
+
+def needs_review_keys(hb) -> list[str]:
+    """The risks whose AI proposal failed twice (state "needs review") and that hold no stored proposal."""
+    state = (hb.get("ai_runs") or {}).get("hb18treat") or {}
+    proposals = (hb.get("treatment_draft") or {}).get("proposals") or {}
+    return [k for k, v in state.items() if v.get("state") == hr.NEEDS_REVIEW and k not in proposals]
 
 
 def _number(rows: list[dict], prev_actions: dict) -> dict[str, dict]:
@@ -760,7 +780,9 @@ def _number(rows: list[dict], prev_actions: dict) -> dict[str, dict]:
     return register
 
 
-def _plan_body(hb, matrix: dict, method: dict, rows: list[dict], register: dict[str, dict]) -> dict:
+def _plan_body(hb, matrix: dict, method: dict, rows: list[dict], register: dict[str, dict],
+               pending: list[dict] | None = None) -> dict:
+    pending = pending or []
     actions = sorted(register.values(), key=lambda a: a["id"])
     documents: dict[tuple, dict] = {}
     for r in rows:
@@ -782,8 +804,11 @@ def _plan_body(hb, matrix: dict, method: dict, rows: list[dict], register: dict[
     return {"rows": rows, "actions": actions, "document_needs": list(documents.values()),
             "target_matrix": target_matrix(matrix, [{**r, "final": r["final"]} for r in rows]),
             "current_matrix": hctl.populated_matrix(matrix, [{"key": r["key"], "current": r["current"],
-                                                              "provisional": r["provisional"]} for r in rows],
+                                                              "provisional": r["provisional"]}
+                                                             for r in sorted([*rows, *pending],
+                                                                             key=lambda x: x["priority"])],
                                                     "current"),
+            "pending": pending,
             "matrix": {"likelihood": [x["label"] for x in matrix["likelihood"]],
                        "impact": [x["label"] for x in matrix["impact"]], "grid": matrix["grid"],
                        "name": matrix["name"]},
