@@ -440,3 +440,325 @@ def hcur_key(inputs: dict) -> str:
 
     return hcur.result_key("hb18treat", inputs)
 
+
+# ------------------------------------------------------------------------------- the lead confirms the plan
+#
+# HB p.19-20: the risk treatment plan RTP (related risk, current / target, strategy, risk owner, coordinator, status
+# "Pending approval / open"), its actions (ID, action, responsible, deadline, closure evidence; with resources,
+# dependencies, success criteria and the estimated target) and the document needs. "Do not choose alone": the risk
+# owner validates (Q6); management authorizes the selected strategies at step 40 (HB p.40). Actions are one shared
+# register with stable ACT- IDs: the same action for several risks is one action linked to each (HB p.36).
+
+BASIS_FIELDS = (("feasibility", "Feasibility"), ("cost", "Cost"), ("business_need", "Business need"),
+                ("expected_effectiveness", "Expected effectiveness"))
+STATUS_OPEN = "Pending approval / open"
+PROPOSAL = "proposal: the rating awaits the risk owner's validation (step 17, decision Q7)"
+MANDATE_FLAG = "after the mandate period (ends {end}): later work needs a new mandate"
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").casefold().split())
+
+
+def _lead_actions(key: str, edit: dict, base: list[dict], row: dict, role_list: list[dict]) -> list[dict]:
+    """The actions of one risk: the proposal's, or the list the lead writes (same checks as the AI's)."""
+    if not isinstance(edit.get("actions"), list):
+        return [dict(a) for a in base]
+    by_key = {r["key"]: r["role"] for r in role_list}
+    addresses = {a["key"]: a["text"] for a in row["addresses"]}
+    out = []
+    for n, a in enumerate(edit["actions"]):
+        a = a if isinstance(a, dict) else {}
+        what = _text(a.get("action"), 240)
+        if len(what) < 20 or len(what.split()) < 4:
+            raise hc.CaseError(f"{key} action {n + 1}: write a specific action, never a vague task (HB p.20).",
+                               code="action")
+        if a.get("addresses") not in addresses:
+            raise hc.CaseError(f"{key} action {n + 1}: choose what it addresses.", code="action")
+        if a.get("role") not in by_key:
+            raise hc.CaseError(f"{key} action {n + 1}: choose the responsible role.", code="action")
+        closure = _text(a.get("closure_evidence"), 200)
+        if len(closure) < 10:
+            raise hc.CaseError(f"{key} action {n + 1}: state the closure evidence (HB p.20).", code="action")
+        days = a.get("duration_days") if isinstance(a.get("duration_days"), int) else None
+        depends = sorted({d for d in a.get("depends_on") or [] if isinstance(d, int) and 0 <= d < n})
+        out.append({"action": what, "addresses": a["addresses"], "addresses_text": addresses[a["addresses"]],
+                    "role": a["role"], "role_text": by_key[a["role"]], "duration_days": days,
+                    "closure_evidence": closure, "success_criteria": _text(a.get("success_criteria"), 200),
+                    "resources": _text(a.get("resources"), 200), "depends_on": depends,
+                    "effect": a.get("effect") if a.get("effect") in EFFECTS else "both"})
+    return out
+
+
+def _assign(key: str, actions: list[dict], assign: dict, old: dict, hb, today, final: bool) -> None:
+    """Q8: the lead names the person (a RACI stakeholder) and the date of each action; a final plan needs both."""
+    people = {s["key"]: s for s in hb["raci"]["stakeholders"]}
+    end = (hb.get("mandate") or {}).get("valid_until")
+    for n, a in enumerate(actions):
+        given = assign.get(str(n)) if isinstance(assign.get(str(n)), dict) else None
+        kept = old.get(_norm(a["action"])) or {}
+        person = (given or {}).get("person", kept.get("person"))
+        due = (given or {}).get("due", kept.get("due"))
+        if person in (None, "") and due in (None, "") and not final:
+            a.update(person=None, person_name=None, due=None, flags=[])
+            continue
+        if person not in people:
+            raise hc.CaseError(f"{key} action {n + 1}: choose the responsible person from the RACI (Q8).",
+                               code="person")
+        day = hp._date(due, f"{key} action {n + 1}: deadline")
+        if day < today:
+            raise hc.CaseError(f"{key} action {n + 1}: the deadline is in the past.", code="dates")
+        a.update(person=person, person_name=people[person].get("person"), due=day.isoformat(),
+                 flags=[MANDATE_FLAG.format(end=end)] if end and day.isoformat() > end else [])
+    for n, a in enumerate(actions):
+        for d in a["depends_on"]:
+            if a.get("due") and actions[d].get("due") and a["due"] < actions[d]["due"]:
+                raise hc.CaseError(f"{key} action {n + 1}: it ends before action {d + 1} it depends on.",
+                                   code="dates")
+
+
+def _decision(key: str, edit: dict, base: dict | None, row: dict, matrix: dict, strategies: list[str],
+              role_list: list[dict], today) -> dict:
+    """A plan the lead writes or changes for one risk: the same checks as the AI's, plus a reason."""
+    reason = _text(edit.get("reason"), 500)
+    if len(reason) < MIN_REASON:
+        raise hc.CaseError(f"{key}: give the reason for the treatment you set (at least {MIN_REASON} characters).",
+                           code="reason")
+    strategy = edit.get("strategy") or (base or {}).get("strategy")
+    if strategy not in strategies:
+        raise hc.CaseError(f"{key}: choose one of {', '.join(strategies)}"
+                           + (" (no acceptance while the current rating is provisional, Q3)." if row["provisional"]
+                              else "."), code="strategy")
+    combined = edit.get("combined_with", (base or {}).get("combined_with", "")) or ""
+    if combined and (combined not in strategies or combined == strategy):
+        raise hc.CaseError(f"{key}: combine with another allowed strategy, or none.", code="strategy")
+    actions = _lead_actions(key, edit, (base or {}).get("actions") or [], row, role_list)
+    if strategy != "accept" and not actions:
+        raise hc.CaseError(f"{key}: {strategy} needs at least one specific action (HB p.20).", code="action")
+    avoid = edit.get("avoid") if isinstance(edit.get("avoid"), dict) else ((base or {}).get("avoid") or {})
+    avoid = {"alternative_risk": _text(avoid.get("alternative_risk"), 300),
+             "enforcement": _text(avoid.get("enforcement"), 300)}
+    if "avoid" in (strategy, combined) and (len(avoid["alternative_risk"]) < 10 or len(avoid["enforcement"]) < 10):
+        raise hc.CaseError(f"{key}: state the alternative's risk and how the cessation is enforced (HB p.19).",
+                           code="avoid")
+    target_na = bool(edit.get("target_na")) and strategy == "avoid"
+    value = edit.get("target") or (base or {}).get("target") or {}
+    if target_na:
+        target = None
+    else:
+        if value.get("likelihood") not in [x["label"] for x in matrix["likelihood"]] or \
+                value.get("impact") not in [x["label"] for x in matrix["impact"]]:
+            raise hc.CaseError(f"{key}: choose the target likelihood and impact on the approved matrix.",
+                               code="target")
+        target, notes = gated_target(matrix, row["current"], value, strategy)
+        if notes and strategy != "accept":
+            raise hc.CaseError(f"{key}: the target cannot be above the current rating (HB p.17).", code="target")
+        target = {**target, "rationale": reason, "code_notes": notes}
+    documents = edit.get("document_needs") if isinstance(edit.get("document_needs"), list) \
+        else (base or {}).get("document_needs") or []
+    documents = [{"kind": d["kind"], "title": _text(d.get("title"), 120), "reason": _text(d.get("reason"), 200)}
+                 for d in documents if isinstance(d, dict) and d.get("kind") in DOCUMENT_KINDS
+                 and len(_text(d.get("title"), 120)) >= 5]
+    return {"strategy": strategy, "combined_with": combined, "reason": reason, "actions": actions,
+            "document_needs": documents, "avoid": avoid if "avoid" in (strategy, combined) else None,
+            "target": target, "target_na": target_na,
+            "source": f"set by the assessment lead on {today.isoformat()}: {reason}"}
+
+
+def _basis_of(key: str, edit: dict, old: dict | None, final: bool) -> dict:
+    """HB p.19: "Review current residual risk, risk appetite, mandatory requirements, feasibility, cost, business need
+    and expected effectiveness." The lead records the four that no record holds; a final plan needs all four."""
+    given = edit if isinstance(edit, dict) else {}
+    out = {}
+    for name, label in BASIS_FIELDS:
+        text = _text(given.get(name, (old or {}).get(name, "")), 300)
+        if final and len(text) < 3:
+            raise hc.CaseError(f"{key}: record the {label.lower()} considered (HB p.19; write \"unknown\" if it is "
+                               "not known yet).", code="basis")
+        out[name] = text
+    return out
+
+
+def _pair_of(plan: dict) -> list:
+    """What the owner validated (JSON form, so it compares with the stored version)."""
+    t = plan.get("target")
+    return [plan["strategy"], plan.get("combined_with", ""), [t["likelihood"], t["impact"]] if t else None,
+            [_norm(a["action"]) for a in plan["actions"]]]
+
+
+def confirm_treatment(user, case_id, *, decisions=None, assign=None, basis=None, owner_confirmations=None) -> dict:
+    """The lead confirms the treatment plan (a new version each time). decisions: {risk: plan the lead writes or
+    changes}; assign: {risk: {action index: {person, due}}} (Q8); basis: {risk: {feasibility, cost, business_need,
+    expected_effectiveness}}; owner_confirmations: {risk: {owner, method, on}} recorded ON BEHALF of the risk owner
+    (Q6), never shown as the owner's own validation. A risk whose rating the owner has not validated stays a proposal
+    (Q7). The current rating is copied, never changed; nothing is written to the platform; no finding."""
+    from django.db import transaction
+
+    from . import handbook_current as hcur
+
+    decisions = decisions if isinstance(decisions, dict) else {}
+    assign = assign if isinstance(assign, dict) else {}
+    basis = basis if isinstance(basis, dict) else {}
+    owner_confirmations = owner_confirmations if isinstance(owner_confirmations, dict) else {}
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        method = require_s7(case, hb)
+        matrix = hr.matrix_view()
+        draft = hb.get("treatment_draft")
+        if not draft or draft.get("basis") != treatment_basis(hb, method):
+            raise hc.CaseError("Prepare the treatment proposals again: the ratings, the controls, the RACI or the "
+                               "methodology in force changed.", http_status=409, code="treatment_stale")
+        rows = risk_rows(hb, method, matrix)
+        keys = [r["key"] for r in rows]
+        unknown = sorted((set(decisions) | set(assign) | set(basis) | set(owner_confirmations)) - set(keys))
+        if unknown:
+            raise hc.CaseError(f"{', '.join(unknown)}: not a risk of this stage.", code="risk")
+        missing = [k for k in keys if k not in draft["proposals"] and k not in decisions]
+        if missing:
+            raise hc.CaseError(f"Treat {', '.join(missing)} first (continue, or write the treatment yourself).",
+                               http_status=409, code="treatment_pending")
+        today = timezone.localdate()
+        role_list = roles(hb)
+        lead = stakeholder(hb, "lead")
+        prev = hb.get("treatment") or {}
+        prev_rows = {r["key"]: r for r in prev.get("rows", [])}
+        prev_actions = {a["id"]: a for a in prev.get("actions", [])}
+        out_rows = []
+        for row in rows:
+            key, proposal = row["key"], draft["proposals"].get(row["key"])
+            old = prev_rows.get(key)
+            strategies = allowed_strategies(method, row)
+            final = row["rating_validated"]
+            if key in decisions:
+                plan = _decision(key, decisions[key] if isinstance(decisions[key], dict) else {}, proposal, row,
+                                 matrix, strategies, role_list, today)
+                plan["lead_changed"] = True
+            elif old and old.get("lead_changed") and old.get("result_key") == (proposal or {}).get("result_key"):
+                plan = {k: old[k] for k in ("strategy", "combined_with", "reason", "document_needs", "avoid",
+                                            "target", "target_na", "source")}
+                plan["actions"] = [{k: v for k, v in prev_actions[a].items()
+                                    if k not in ("id", "risks", "person", "person_name", "due", "flags")}
+                                   for a in old["action_ids"] if a in prev_actions]
+                plan["lead_changed"] = True  # the lead's plan is never undone by a re-confirm
+            else:
+                if proposal["strategy"] not in strategies:
+                    raise hc.CaseError(f"{key}: the proposal's strategy is no longer allowed: write the treatment.",
+                                       code="strategy")
+                plan = {k: proposal[k] for k in ("strategy", "combined_with", "reason", "document_needs", "avoid",
+                                                 "target")}
+                plan.update(actions=[dict(a) for a in proposal["actions"]], target_na=False,
+                            source=proposal["source"], lead_changed=False)
+            kept = {}
+            if old:
+                for a in old["action_ids"]:
+                    if a in prev_actions:
+                        kept[_norm(prev_actions[a]["action"])] = prev_actions[a]
+            _assign(key, plan["actions"], assign.get(key) if isinstance(assign.get(key), dict) else {}, kept, hb,
+                    today, final)
+            plan_basis = _basis_of(key, basis.get(key) if isinstance(basis.get(key), dict) else {},
+                                   (old or {}).get("basis"), final)
+            if key in owner_confirmations:
+                if not final:
+                    raise hc.CaseError(f"{key}: the risk owner validates the treatment once the rating is validated "
+                                       "(step 17, decision Q7).", http_status=409, code="rating_not_validated")
+                confirmation = hcur._owner_confirmation(owner_confirmations[key], key)
+            elif old and old.get("owner_confirmation") and old.get("pair") == _pair_of(plan):
+                confirmation = old["owner_confirmation"]
+            else:
+                confirmation = None
+            pending_accept = plan["strategy"] == "accept"
+            out_rows.append({
+                "key": key, "name": row["name"], "origin": row["origin"], "priority": row["priority"],
+                "inherent": row["inherent"], "current": row["current"], "provisional": row["provisional"],
+                "rule": row["rule"], "urgent": row["urgent"], "requirements": row["requirements"],
+                "risk_owner": row["owner"], "coordinator": {"key": lead.get("key"), "person": lead.get("person"),
+                                                            "role": "coordinator (assessment lead)"},
+                "strategy_meaning": STRATEGY_MEANING[plan["strategy"]],
+                "notes": strategy_notes(plan["strategy"], plan["combined_with"]), **plan,
+                "basis": {**plan_basis, "current_residual_risk": f"{row['current']['likelihood']} × "
+                                                                 f"{row['current']['impact']} = {row['current']['level']}",
+                          "appetite": row["rule"]["appetite"],
+                          "mandatory_requirements": row["requirements"]},
+                "final": final, "status": STATUS_OPEN if final else PROPOSAL,
+                "acceptance_needed": (f"acceptance by {row['rule']['accepted_by_text']} ({row['rule']['methodology']})"
+                                      if pending_accept else None),
+                "owner_confirmation": confirmation, "pair": _pair_of(plan),
+                "owner_state": (f"confirmed on behalf of {confirmation['owner']} by "
+                                f"{lead.get('person') or 'the assessment lead'} ({confirmation['method']}, "
+                                f"{confirmation['on']})") if confirmation else
+                               ("awaiting the risk owner's validation" if final else
+                                "the risk owner validates once the rating is validated (step 17)"),
+                "result_key": (proposal or {}).get("result_key"), "rtp": (old or {}).get("rtp")})
+        register = _number(out_rows, prev_actions)
+        body = _plan_body(hb, matrix, method, out_rows, register)
+        return hcur._confirm(user, case, hb, "treatment", STAGE, body,
+                             {"risks": len(out_rows), "final": sum(r["final"] for r in out_rows),
+                              "actions": len(body["actions"]), "requests": len(body["requests"]), "findings": 0})
+
+
+def _number(rows: list[dict], prev_actions: dict) -> dict[str, dict]:
+    """Stable RTP- and ACT- IDs (not in the handbook, approved): an action with the same text keeps its ID; the
+    same action for several risks is one action linked to each."""
+    taken = {r["rtp"] for r in rows if r.get("rtp")}
+    n = max([int(x.split("-")[1]) for x in taken] or [0])
+    for r in sorted(rows, key=lambda x: x["priority"]):
+        if not r.get("rtp"):
+            n += 1
+            r["rtp"] = f"RTP-{n:03d}"
+    by_text = {_norm(a["action"]): a["id"] for a in prev_actions.values()}
+    last = max([int(i.split("-")[1]) for i in prev_actions] or [0])
+    register: dict[str, dict] = {}
+    for r in sorted(rows, key=lambda x: x["priority"]):
+        ids = []
+        for a in r["actions"]:
+            norm = _norm(a["action"])
+            existing = next((x for x in register.values() if _norm(x["action"]) == norm), None)
+            if existing:
+                existing["risks"].append(r["key"])
+                ids.append(existing["id"])
+                continue
+            aid = by_text.get(norm)
+            if not aid or aid in register:
+                last += 1
+                aid = f"ACT-{last:03d}"
+            register[aid] = {"id": aid, **a, "risks": [r["key"]]}
+            ids.append(aid)
+        for a, aid in zip(r["actions"], ids):
+            register[aid]["depends_on_ids"] = [ids[d] for d in a["depends_on"]]
+        r["action_ids"] = ids
+        r.pop("actions")
+    rows.sort(key=lambda x: x["priority"])
+    return register
+
+
+def _plan_body(hb, matrix: dict, method: dict, rows: list[dict], register: dict[str, dict]) -> dict:
+    actions = sorted(register.values(), key=lambda a: a["id"])
+    documents: dict[tuple, dict] = {}
+    for r in rows:
+        for d in r["document_needs"]:
+            entry = documents.setdefault((d["kind"], _norm(d["title"])), {**d, "risks": [],
+                                                                          "when": "drafted at steps 34-36 (HB p.20)"})
+            entry["risks"].append(r["key"])
+    requests, by_owner = [], {}
+    for r in rows:
+        if r["final"] and not r["owner_confirmation"]:
+            by_owner.setdefault(r["risk_owner"]["key"], []).append(r)
+    for owner, group in by_owner.items():
+        requests.append({"key": f"R18-{len(requests) + 1}", "step": 18, "owner": owner, "records": [],
+                         "text": ("Validate the treatment of " + ", ".join(r["key"] for r in group) + " (HB p.19: "
+                                  "do not choose alone): the strategy, the target, the actions, their owners and "
+                                  "deadlines."),
+                         "source": "step 18 risk owner validation", "state": "requested",
+                         "risks": [r["key"] for r in group]})
+    return {"rows": rows, "actions": actions, "document_needs": list(documents.values()),
+            "target_matrix": target_matrix(matrix, [{**r, "final": r["final"]} for r in rows]),
+            "current_matrix": hctl.populated_matrix(matrix, [{"key": r["key"], "current": r["current"],
+                                                              "provisional": r["provisional"]} for r in rows],
+                                                    "current"),
+            "matrix": {"likelihood": [x["label"] for x in matrix["likelihood"]],
+                       "impact": [x["label"] for x in matrix["impact"]], "grid": matrix["grid"],
+                       "name": matrix["name"]},
+            "methodology": {"ref_id": method["ref_id"], "version": method.get("version", 1)},
+            "ratings_version": hb["ratings"]["version"], "requests": requests, "findings": [],
+            "note": NO_REDUCTION}
+

@@ -182,3 +182,80 @@ class HandbookTreatmentProposalTests(HandbookTreatmentBase):
         self.assertEqual(p["R-03"]["notes"], [htr.AVOID_NOTE])
         self.assertEqual((p["R-08"]["strategy"], p["R-08"]["notes"]), ("transfer", [htr.TRANSFER_NOTE]))
 
+
+class HandbookTreatmentPlanTests(HandbookTreatmentBase):
+    def test_the_lead_confirms_the_plan_owner_validated_ratings_are_final_and_nothing_is_undone(self):
+        from datetime import timedelta
+
+        case, m = self.rated_case(owner_confirmed=("R-06",))
+        before, records = grc_state(), thr.risk_records()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        res = self.call(action="confirm_treatment", case_id=str(case.pk), data={})
+        self.assertEqual((res.status_code, res.data["code"]), (409, "treatment_stale"))
+        thr.run_all(self, "treatment_draft", case, sel=thr.scripted(treat_answer(L, I)))
+        hb = thr.hr.hc._hb(case.__class__.objects.get(pk=case.pk))
+        ratings = hb["ratings"]
+        lead = htr.stakeholder(hb, "lead")["key"]
+        team = htr.roles(hb)[-1]["key"]
+        today = timezone.localdate()
+        soon, late = (today + timedelta(days=30)).isoformat(), (today + timedelta(days=400)).isoformat()
+        basis = {"feasibility": "Feasible with the IT team", "cost": "unknown", "business_need": "Customer trust",
+                 "expected_effectiveness": "High once monitored"}
+        why = "The team agreed this approach in the workshop."
+        shared = {"action": "Review every privileged account each month with a signed record",
+                  "addresses": "C-03", "role": team, "closure_evidence": "Signed monthly review records",
+                  "depends_on": [], "effect": "likelihood"}
+        bad = [({"basis": {}, "assign": {"R-06": {"0": {"person": team, "due": soon}}}}, 400, "basis"),
+               ({"basis": {"R-06": basis}}, 400, "person"),
+               ({"basis": {"R-06": basis}, "assign": {"R-06": {"0": {"person": team, "due": soon}}},
+                 "owner_confirmations": {"R-01": {"owner": "Risk Owner (DUMMY)", "method": "email",
+                                                  "on": today.isoformat()}}}, 409, "rating_not_validated"),
+               ({"decisions": {"R-01": {"strategy": "accept", "reason": why}}}, 400, "strategy"),
+               ({"decisions": {"R-01": {"reason": why, "target": {"likelihood": L[4], "impact": I[3]}}}}, 400,
+                "target"),
+               ({"decisions": {"R-01": {"reason": why, "actions": [{**shared, "action": "Fix it"}]}}}, 400, "action")]
+        for data, code, name in bad:
+            res = self.call(action="confirm_treatment", case_id=str(case.pk), data=data)
+            self.assertEqual((res.status_code, res.data["code"]), (code, name), data)
+        v1 = self.ok(action="confirm_treatment", case_id=str(case.pk), data={
+            "decisions": {"R-01": {"reason": why, "actions": [shared]},
+                          "R-07": {"reason": why, "actions": [{**shared, "addresses": "C-05"}]}},
+            "assign": {"R-06": {"0": {"person": team, "due": late}}, "R-01": {"0": {"person": team, "due": soon}}},
+            "basis": {"R-06": basis},
+            "owner_confirmations": {"R-06": {"owner": "Risk Owner (DUMMY)", "method": "meeting",
+                                             "on": today.isoformat()}}})["result"]
+        rows = {r["key"]: r for r in v1["rows"]}
+        acts = {a["id"]: a for a in v1["actions"]}
+        # Q7: only the owner-validated rating gives a final plan; the others stay proposals.
+        self.assertEqual((rows["R-06"]["final"], rows["R-06"]["status"]), (True, htr.STATUS_OPEN))
+        self.assertEqual((rows["R-01"]["final"], rows["R-01"]["status"]), (False, htr.PROPOSAL))
+        self.assertEqual((rows["R-09"]["rtp"], rows["R-09"]["priority"]), ("RTP-001", 1))
+        self.assertEqual(rows["R-06"]["coordinator"]["key"], lead)
+        self.assertTrue(rows["R-06"]["owner_state"].startswith("confirmed on behalf of Risk Owner (DUMMY) by "))
+        self.assertEqual(rows["R-06"]["basis"]["cost"], "unknown")
+        self.assertEqual(rows["R-06"]["basis"]["current_residual_risk"],
+                         f"{L[0]} × {I[3]} = {m['grid'][0][3]}")
+        # One shared action for R-01 and R-07 (HB p.36: no duplicates), with the lead's person and date (Q8).
+        self.assertEqual(rows["R-01"]["action_ids"], rows["R-07"]["action_ids"])
+        shared_act = acts[rows["R-01"]["action_ids"][0]]
+        self.assertEqual((sorted(shared_act["risks"]), shared_act["person"], shared_act["due"]),
+                         (["R-01", "R-07"], team, soon))
+        flagged = acts[rows["R-06"]["action_ids"][0]]
+        end = hb["mandate"]["valid_until"]
+        self.assertEqual(flagged["flags"], [htr.MANDATE_FLAG.format(end=end)])  # flagged, not refused
+        self.assertEqual([d["when"] for d in v1["document_needs"]][:1], ["drafted at steps 34-36 (HB p.20)"])
+        self.assertIn({"key": "R-01", "final": False},
+                      v1["target_matrix"][L.index(rows["R-01"]["target"]["likelihood"])][3])
+        self.assertEqual(v1["requests"], [])  # the only final plan is validated on behalf of its owner
+        self.assertEqual(v1["findings"], [])
+        # A re-confirm with nothing sent keeps the lead's plans, people, dates and the owner's validation.
+        v2 = self.ok(action="confirm_treatment", case_id=str(case.pk), data={})["result"]
+        rows2 = {r["key"]: r for r in v2["rows"]}
+        self.assertEqual((v2["version"], rows2["R-01"]["reason"], rows2["R-06"]["owner_state"]),
+                         (2, why, rows["R-06"]["owner_state"]))
+        self.assertEqual({a["id"]: (a["person"], a["due"]) for a in v2["actions"]},
+                         {a["id"]: (a["person"], a["due"]) for a in v1["actions"]})
+        case.refresh_from_db()
+        self.assertEqual(thr.hr.hc._hb(case)["ratings"], ratings)  # current never changed (HB p.20)
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+

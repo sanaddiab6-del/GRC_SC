@@ -20,5 +20,5 @@ export const HANDBOOK_ACTIONS: readonly string[] = [
     'controls_draft', 'set_check_plan', 'run_checks', 'control_links', 'confirm_controls', 'ratings_draft',
     'confirm_ratings',
     // S7: step 18
-    'treatment_draft'
+    'treatment_draft', 'confirm_treatment'
 ];
