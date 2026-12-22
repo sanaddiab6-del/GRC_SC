@@ -4276,6 +4276,7 @@
                         <p class="cs-note">Methodology in force: {ov.methodology.ref_id} v{ov.methodology.version} (appetite and who may accept each level) · reference date {ov.reference_date} · {ov.note}</p>
                         <div class="hb-actions">
                             <button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftTreatment(false)}>{hbCase.treatment_draft ? 'Continue / refresh the treatment proposals' : 'Propose the treatments (AI, one risk at a time; code checks)'}</button>
+                            {#if hbCase.treatment_draft && hbCase.treatment_draft.progress.done >= hbCase.treatment_draft.progress.total}<button type="button" class="hb-btn hb-btn-secondary" disabled={hbBusy} onclick={() => draftTreatment(true)}>Start again (stored results are reused)</button>{/if}
                             {#if trProgress}<span class="cs-note" role="status">{trProgress}</span>{/if}
                         </div>
                         {#if (hbCase.treatment_draft?.needs_review ?? []).length}<p><span class="hb-warn">needs review</span> <span class="cs-note">no valid answer after two attempts: {hbCase.treatment_draft.needs_review.join(', ')} · set the treatment yourself</span></p>{/if}
@@ -4296,6 +4297,7 @@
                                             <span class="cs-note">{plan.reason}</span>
                                             {#if plan.target}<span class="cs-note">target: {plan.target.likelihood} × {plan.target.impact} = {plan.target.level}{(plan.target.code_notes ?? []).length ? ` · ${plan.target.code_notes.join('; ')}` : ''}</span>{:else if plan.target_na}<span class="cs-note">target: not applicable to the avoided activity after verified cessation (HB p.20)</span>{/if}
                                             {#each plan.notes ?? [] as n (n)}<span class="cs-note">{n}</span>{/each}
+                                            {#each plan.code_repairs ?? [] as n (n)}<span class="cs-note">code repair: {n}</span>{/each}
                                             {#if plan.avoid}<span class="cs-note">alternative's risk: {plan.avoid.alternative_risk} · enforcement: {plan.avoid.enforcement}</span>{/if}
                                             {#each plan.document_needs ?? [] as d (d.kind + d.title)}<span class="cs-note">document need: {d.kind} “{d.title}” (drafted at steps 34–36)</span>{/each}
                                         {:else}<span class="cs-note">no proposal yet</span>{/if}

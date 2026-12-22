@@ -160,6 +160,40 @@ class HandbookTreatmentProposalTests(HandbookTreatmentBase):
         self.assertEqual(thr.hr.hc._hb(case)["ratings"], ratings)  # step 17 unchanged
         self.assertEqual((grc_state(), thr.risk_records()), (before, records))
 
+    def test_an_invalid_dependency_is_removed_not_refused_and_start_again_re_proposes_only_needs_review(self):
+        case, m = self.rated_case()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        base = treat_answer(L, I)
+        fail_r03 = {"on": True}
+
+        def answer(p):
+            out = base(p)
+            key = p["risk"]["key"]
+            if key == "R-01":  # action 0 on itself; action 1 on itself and on a later position
+                second = {**out["actions"][0], "action": "Review the access list every month with a signed record",
+                          "depends_on": [1, 0, 2]}
+                out["actions"] = [{**out["actions"][0], "depends_on": [0]}, second]
+            if key == "R-03" and fail_r03["on"]:
+                out["actions"][0]["action"] = "Fix it"
+            return out
+
+        sel = thr.scripted(answer)
+        draft = thr.run_all(self, "treatment_draft", case, sel=sel)
+        self.assertIn("the first action (position 0) depends on nothing",
+                      sel.provider.calls[0]["user_payload"]["task"])
+        r01 = draft["proposals"]["R-01"]
+        self.assertEqual([a["depends_on"] for a in r01["actions"]], [[], [0]])  # kept the valid one, invented none
+        self.assertEqual(r01["code_repairs"], [f"action 1: {htr.DEPENDENCY_REMOVED} (on itself)",
+                                               f"action 2: {htr.DEPENDENCY_REMOVED} (on itself, position 2)"])
+        self.assertEqual(sum(c["user_payload"]["risk"]["key"] == "R-01" for c in sel.provider.calls), 1)  # no retry
+        self.assertEqual(len(draft["needs_review"]), 1)  # R-03 refused twice
+        fail_r03["on"] = False
+        sel2 = thr.scripted(answer)
+        again = thr.run_all(self, "treatment_draft", case, sel=sel2, data={"restart": True})
+        self.assertEqual([c["user_payload"]["risk"]["key"] for c in sel2.provider.calls], ["R-03"])  # others reused
+        self.assertEqual((again["needs_review"], again["progress"]["done"]), ([], 9))
+        self.assertEqual(again["proposals"]["R-01"], r01)
+
     def test_avoid_needs_the_alternative_risk_and_its_enforcement_and_transfer_keeps_the_responsibility(self):
         case, m = self.rated_case()
         L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]

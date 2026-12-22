@@ -240,6 +240,7 @@ MAX_DOCUMENTS = 3
 DOCUMENT_KINDS = ("policy", "standard", "procedure")
 EFFECTS = ("likelihood", "impact", "both")
 MIN_REASON = 20
+DEPENDENCY_REMOVED = "invalid dependency removed"
 TREAT_SYSTEM = ("You propose how to treat one information security risk for an assessment lead. Use only the facts "
                 "given. Answer with JSON only.")
 TREAT_TASK = (
@@ -248,7 +249,9 @@ TREAT_TASK = (
     "and the weakness or control evidence. Propose specific actions: each addresses one listed item (match each "
     "weakness to a control; do not buy tools at random), names a responsible role from the listed roles and a "
     "duration in days (never a person or a date), the closure evidence, the success criteria, the resources and the "
-    "earlier actions it depends on (their positions, from 0). Never write a vague action such as 'fix the risk'. "
+    "earlier actions it depends on (their positions, from 0): the first action (position 0) depends on nothing "
+    "(an empty list), and an action may depend only on actions listed before it, never on itself or a later one. "
+    "Never write a vague action such as 'fix the risk'. "
     "List a document need (policy, standard or procedure) only when an action needs one. Propose the target "
     "likelihood and impact expected after the actions succeed, never above the current rating, with a rationale "
     "naming the actions: the target is an estimate, not an actual reduction. For avoid, state the alternative's "
@@ -317,7 +320,7 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
         raise ValueError("reason: name the current rating, the appetite and the evidence.")
     addresses = {a["key"]: a["text"] for a in row["addresses"]}
     by_role = {r["role"]: r["key"] for r in role_list}
-    actions = []
+    actions, repairs = [], []
     raw_actions = raw.get("actions") or []
     if strategy != "accept" and not raw_actions:
         raise ValueError(f"actions: {strategy} needs at least one specific action (HB p.20).")
@@ -335,9 +338,12 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
         closure = _text(a.get("closure_evidence"), 200)
         if len(closure) < 10:
             raise ValueError(f"action {n}: state the closure evidence (HB p.20).")
-        depends = sorted({d for d in a.get("depends_on") or [] if isinstance(d, int)})
-        if any(d >= n for d in depends):
-            raise ValueError(f"action {n}: it may depend only on earlier actions.")
+        given = sorted({d for d in a.get("depends_on") or [] if isinstance(d, int)})
+        depends = [d for d in given if 0 <= d < n]
+        if len(depends) < len(given):  # repair by deletion only: never invent a dependency
+            repairs.append(f"action {n + 1}: {DEPENDENCY_REMOVED} (on "
+                           + ", ".join("itself" if d == n else f"position {d}" for d in given if d not in depends)
+                           + ")")
         if a.get("effect") not in EFFECTS:
             raise ValueError(f"action {n}: its effect (likelihood, impact or both).")
         actions.append({"action": what, "addresses": a["addresses"], "addresses_text": addresses[a["addresses"]],
@@ -359,7 +365,7 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
     gated, notes = gated_target(matrix, row["current"], target, strategy)
     return {"strategy": strategy, "combined_with": combined, "reason": reason, "actions": actions,
             "document_needs": documents, "avoid": avoid if "avoid" in (strategy, combined) else None,
-            "target": {**gated, "rationale": target["rationale"], "code_notes": notes}}
+            "target": {**gated, "rationale": target["rationale"], "code_notes": notes}, "code_repairs": repairs}
 
 
 def strategy_notes(strategy: str, combined: str) -> list[str]:
