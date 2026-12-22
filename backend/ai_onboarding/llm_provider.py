@@ -430,6 +430,10 @@ def _build_ollama_prompt(
         instruction["output_contract"]["response_shape"] = (
             "One results item containing one drafts item; follow the constrained JSON format."
         )
+    elif schema_name == "sico_hb18_treatment_v1":
+        # Handbook step 18 (S7 fix, 2026-12-22): the strict schema is already in `format`; repeating it in the
+        # prompt doubled the input the CPU-only local model reads for every risk.
+        instruction["output_contract"]["response_shape"] = "One treatment object; follow the constrained JSON format."
     else:
         instruction["output_contract"]["json_schema"] = json_schema
 

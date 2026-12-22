@@ -5,6 +5,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from ai_onboarding import handbook_treatment as htr
+from ai_onboarding import llm_provider as lp
 from ai_onboarding.tests import test_handbook_controls as thc
 from ai_onboarding.tests import test_handbook_risk as thr
 from ai_onboarding.tests.test_native_capability_check import grc_state
@@ -112,7 +113,7 @@ def treat_answer(L, I, tries=None, strategy=None):
                   f"Put in place a tracked procedure for {p['addresses'][0]['key']} with a monthly check")
         return {"strategy": chosen, "combined_with": "", "reason": f"{key}: current {cur['level']} is above the appetite.",
                 "actions": [] if chosen == "accept" else [
-                    {"action": action, "addresses": p["addresses"][0]["key"], "role": p["roles"][-1],
+                    {"action": action, "addresses": p["addresses"][0]["key"], "role": p["roles"][-1]["key"],
                      "duration_days": 45, "closure_evidence": "Signed procedure and the first monthly report",
                      "success_criteria": "No exception for three months", "resources": "Two days of the team",
                      "depends_on": [], "effect": "likelihood"}],
@@ -179,8 +180,17 @@ class HandbookTreatmentProposalTests(HandbookTreatmentBase):
 
         sel = thr.scripted(answer)
         draft = thr.run_all(self, "treatment_draft", case, sel=sel)
-        self.assertIn("the first action (position 0) depends on nothing",
-                      sel.provider.calls[0]["user_payload"]["task"])
+        call0 = sel.provider.calls[0]
+        self.assertIn("the first action (position 0) depends on nothing", call0["user_payload"]["task"])
+        # S7 fix (2026-12-22): a shorter request: scales by label, roles by key, short limits, schema only in format.
+        self.assertEqual((call0["schema_name"], call0["json_schema"]["properties"]["actions"]["maxItems"],
+                          call0["json_schema"]["properties"]["reason"]["maxLength"]), (htr.SCHEMA_NAME, 3, 160))
+        self.assertTrue(all(isinstance(x, str) for x in call0["user_payload"]["likelihood_scale"]))
+        self.assertEqual(set(call0["user_payload"]["roles"][0]), {"key", "role"})
+        prompt = lp._build_ollama_prompt(capability="c", system_prompt=call0["system_prompt"],
+                                         user_payload=call0["user_payload"], json_schema=call0["json_schema"],
+                                         schema_name=htr.SCHEMA_NAME)
+        self.assertNotIn("maxLength", prompt)
         r01 = draft["proposals"]["R-01"]
         self.assertEqual([a["depends_on"] for a in r01["actions"]], [[], [0]])  # kept the valid one, invented none
         self.assertEqual(r01["code_repairs"], [f"action 1: {htr.DEPENDENCY_REMOVED} (on itself)",

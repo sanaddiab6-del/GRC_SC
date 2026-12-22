@@ -235,27 +235,27 @@ def treatment_view(user, case, hb) -> dict:
 # One risk per server request (R5); each answer is stored under its R2 key and reused.
 
 PROPOSE_RULE = "hb18-treatment-v1"
-MAX_ACTIONS = 5
-MAX_DOCUMENTS = 3
+MAX_ACTIONS = 3  # 2026-12-22 (S7 fix): fewer, shorter answers on the CPU-only local model
+MAX_DOCUMENTS = 2
 DOCUMENT_KINDS = ("policy", "standard", "procedure")
 EFFECTS = ("likelihood", "impact", "both")
 MIN_REASON = 20
 DEPENDENCY_REMOVED = "invalid dependency removed"
 TREAT_SYSTEM = ("You propose how to treat one information security risk for an assessment lead. Use only the facts "
-                "given. Answer with JSON only.")
+                "given. Answer with compact JSON only, on one line: no indentation and no line breaks.")
 TREAT_TASK = (
-    "Propose how to treat this risk (HB p.19-20). Choose one strategy from allowed_strategies and, if useful, one "
-    "other strategy to combine with it (else an empty string); the reason names the current rating, the appetite "
-    "and the weakness or control evidence. Propose specific actions: each addresses one listed item (match each "
-    "weakness to a control; do not buy tools at random), names a responsible role from the listed roles and a "
-    "duration in days (never a person or a date), the closure evidence, the success criteria, the resources and the "
-    "earlier actions it depends on (their positions, from 0): the first action (position 0) depends on nothing "
-    "(an empty list), and an action may depend only on actions listed before it, never on itself or a later one. "
-    "Never write a vague action such as 'fix the risk'. "
-    "List a document need (policy, standard or procedure) only when an action needs one. Propose the target "
-    "likelihood and impact expected after the actions succeed, never above the current rating, with a rationale "
-    "naming the actions: the target is an estimate, not an actual reduction. For avoid, state the alternative's "
-    "risk and how the stopped activity is enforced; otherwise leave both empty. Do not claim any action is done."
+    "Propose how to treat this risk (HB p.19-20). Pick one strategy from allowed_strategies and, only if useful, one "
+    "other to combine (else \"\"). reason: at most 20 words naming the current rating, the appetite and the evidence. "
+    "Actions: the fewest specific actions that address the listed items (match a weakness to a control; never a vague"
+    " task such as 'fix the risk'), written like a register line: the action in 5 to 12 words naming what is done and"
+    " on which system or record; one listed role key; a duration in days (never a person or a date); the closure "
+    "evidence, the success criteria and the resources in at most 6 words each. depends_on lists earlier positions "
+    "only: the first action (position 0) depends on nothing (an empty list), and an action never depends on itself or"
+    " a later one. A document need (policy, standard or procedure) only when an action needs one; its reason in at "
+    "most 8 words. target: the likelihood and impact expected after the actions succeed, never above the current "
+    "rating; its rationale in at most 15 words naming the actions (an estimate, not an actual reduction). For avoid, "
+    "state the alternative's risk and how the stopped activity is enforced; otherwise leave both empty. Do not claim "
+    "any action is done."
 )
 
 
@@ -273,34 +273,64 @@ def allowed_strategies(method: dict, row: dict) -> list[str]:
     return out
 
 
-def _treat_schema(matrix: dict, strategies: list[str], addresses: list[str], role_names: list[str]) -> dict:
+def _treat_schema(matrix: dict, strategies: list[str], addresses: list[str], role_keys: list[str]) -> dict:
+    """Enforced while the model writes. Text limits are short (S7 fix, 2026-12-22): the output is most of the time
+    of a call on the CPU-only local model; every limit is still above the code minimum."""
     text = lambda n: {"type": "string", "maxLength": n}  # noqa: E731
     action = {"type": "object", "additionalProperties": False,
               "required": ["action", "addresses", "role", "duration_days", "closure_evidence", "success_criteria",
                            "resources", "depends_on", "effect"],
-              "properties": {"action": text(240), "addresses": {"type": "string", "enum": addresses},
-                             "role": {"type": "string", "enum": role_names},
+              "properties": {"action": text(100), "addresses": {"type": "string", "enum": addresses},
+                             "role": {"type": "string", "enum": role_keys},
                              "duration_days": {"type": "integer", "minimum": 1, "maximum": 365},
-                             "closure_evidence": text(200), "success_criteria": text(200), "resources": text(200),
+                             "closure_evidence": text(60), "success_criteria": text(60), "resources": text(60),
                              "depends_on": {"type": "array", "maxItems": MAX_ACTIONS,
                                             "items": {"type": "integer", "minimum": 0, "maximum": MAX_ACTIONS - 1}},
                              "effect": {"type": "string", "enum": list(EFFECTS)}}}
     document = {"type": "object", "additionalProperties": False, "required": ["kind", "title", "reason"],
-                "properties": {"kind": {"type": "string", "enum": list(DOCUMENT_KINDS)}, "title": text(120),
-                               "reason": text(200)}}
+                "properties": {"kind": {"type": "string", "enum": list(DOCUMENT_KINDS)}, "title": text(80),
+                               "reason": text(80)}}
+    target = hctl._axis_schema([x["label"] for x in matrix["likelihood"]], [x["label"] for x in matrix["impact"]])
+    target = {**target, "properties": {**target["properties"], "rationale": text(120)}}
     return {"type": "object", "additionalProperties": False,
             "required": ["strategy", "combined_with", "reason", "actions", "document_needs", "avoid", "target"],
             "properties": {
                 "strategy": {"type": "string", "enum": strategies},
                 "combined_with": {"type": "string", "enum": ["", *strategies]},
-                "reason": text(500),
+                "reason": text(160),
                 "actions": {"type": "array", "maxItems": MAX_ACTIONS, "items": action},
                 "document_needs": {"type": "array", "maxItems": MAX_DOCUMENTS, "items": document},
                 "avoid": {"type": "object", "additionalProperties": False,
                           "required": ["alternative_risk", "enforcement"],
-                          "properties": {"alternative_risk": text(300), "enforcement": text(300)}},
-                "target": hctl._axis_schema([x["label"] for x in matrix["likelihood"]],
-                                            [x["label"] for x in matrix["impact"]])}}
+                          "properties": {"alternative_risk": text(160), "enforcement": text(160)}},
+                "target": target}}
+
+
+SCHEMA_NAME = "sico_hb18_treatment_v1"
+MAX_TOKENS = 1600
+
+
+def treat_request(row: dict, strategies: list[str], role_list: list[dict], matrix: dict,
+                  reason: str | None) -> tuple[str, dict, dict, int]:
+    """One model request for one risk: only that risk's data; the scales by label (the schema enforces them) and
+    the roles by key (S7 fix, 2026-12-22: shorter input and output). The R2 key inputs are not built here."""
+    payload = {"task": TREAT_TASK, "risk": {**row["facts"], "key": row["key"]},
+               "current_rating": row["current"], "inherent_rating": row["inherent"],
+               "provisional": row["provisional"] or "no: the linked controls are verified or none is linked",
+               "existing_controls": row["controls"],
+               "appetite": {"text": row["rule"]["appetite"], "accepted_by": row["rule"]["accepted_by_text"],
+                            "urgently_addressed": row["urgent"]},
+               "allowed_strategies": [{"key": k, "meaning": STRATEGY_MEANING[k]} for k in strategies],
+               "addresses": row["addresses"], "roles": [{"key": r["key"], "role": r["role"]} for r in role_list],
+               "related_requirements": row["requirements"],
+               "likelihood_scale": [x["label"] for x in matrix["likelihood"]],
+               "impact_scale": [x["label"] for x in matrix["impact"]]}
+    if row["recorded_treatment"]:
+        payload["treatment_recorded_in_the_register"] = row["recorded_treatment"]
+    if reason:
+        payload["previous_answer_refused"] = reason
+    schema = _treat_schema(matrix, strategies, [a["key"] for a in row["addresses"]], [r["key"] for r in role_list])
+    return TREAT_SYSTEM, payload, schema, MAX_TOKENS
 
 
 def _text(value, limit: int) -> str:
@@ -319,7 +349,7 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
     if len(reason) < MIN_REASON:
         raise ValueError("reason: name the current rating, the appetite and the evidence.")
     addresses = {a["key"]: a["text"] for a in row["addresses"]}
-    by_role = {r["role"]: r["key"] for r in role_list}
+    by_key = {r["key"]: r["role"] for r in role_list}
     actions, repairs = [], []
     raw_actions = raw.get("actions") or []
     if strategy != "accept" and not raw_actions:
@@ -330,8 +360,8 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
             raise ValueError(f"action {n}: write a specific action, never a vague task (HB p.20).")
         if a.get("addresses") not in addresses:
             raise ValueError(f"action {n}: address one listed item.")
-        if a.get("role") not in by_role:
-            raise ValueError(f"action {n}: name one listed role.")
+        if a.get("role") not in by_key:
+            raise ValueError(f"action {n}: name one listed role key.")
         days = a.get("duration_days")
         if not isinstance(days, int) or not 1 <= days <= 365:
             raise ValueError(f"action {n}: a duration in days (1-365).")
@@ -347,7 +377,7 @@ def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], 
         if a.get("effect") not in EFFECTS:
             raise ValueError(f"action {n}: its effect (likelihood, impact or both).")
         actions.append({"action": what, "addresses": a["addresses"], "addresses_text": addresses[a["addresses"]],
-                        "role": by_role[a["role"]], "role_text": a["role"], "duration_days": days,
+                        "role": a["role"], "role_text": by_key[a["role"]], "duration_days": days,
                         "closure_evidence": closure, "success_criteria": _text(a.get("success_criteria"), 200),
                         "resources": _text(a.get("resources"), 200), "depends_on": depends, "effect": a["effect"]})
     documents, seen = [], set()
@@ -410,24 +440,9 @@ def treatment_draft(user, case_id, *, selection=None, restart: bool = False) -> 
 
     def call(group, reason):
         row = group["row"]
-        payload = {"task": TREAT_TASK, "risk": {**row["facts"], "key": row["key"]},
-                   "current_rating": row["current"], "inherent_rating": row["inherent"],
-                   "provisional": row["provisional"] or "no: the linked controls are verified or none is linked",
-                   "existing_controls": row["controls"],
-                   "appetite": {"text": row["rule"]["appetite"], "accepted_by": row["rule"]["accepted_by_text"],
-                                "urgently_addressed": row["urgent"]},
-                   "allowed_strategies": [{"key": k, "meaning": STRATEGY_MEANING[k]} for k in group["strategies"]],
-                   "addresses": row["addresses"], "roles": [r["role"] for r in role_list],
-                   "related_requirements": row["requirements"],
-                   "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"]}
-        if row["recorded_treatment"]:
-            payload["treatment_recorded_in_the_register"] = row["recorded_treatment"]
-        if reason:
-            payload["previous_answer_refused"] = reason
-        raw = hr._model_call(model.get(), system_prompt=TREAT_SYSTEM, payload=payload,
-                             schema=_treat_schema(matrix, group["strategies"], [a["key"] for a in row["addresses"]],
-                                                  [r["role"] for r in role_list]),
-                             schema_name="sico_hb18_treatment_v1", max_tokens=1600)
+        system, payload, schema, max_tokens = treat_request(row, group["strategies"], role_list, matrix, reason)
+        raw = hr._model_call(model.get(), system_prompt=system, payload=payload, schema=schema,
+                             schema_name=SCHEMA_NAME, max_tokens=max_tokens)
         return checked_proposal(raw, row, matrix, group["strategies"], role_list)
 
     run = hr._run_next(hb, "hb18treat", groups, restart=restart, call=call)
