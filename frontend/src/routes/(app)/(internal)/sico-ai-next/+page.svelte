@@ -1789,6 +1789,8 @@
         for (const l of mtFields.levels ?? []) {
             if ((l.appetite ?? '').trim().length < 3) return `Write the appetite of level ${l.level}.`;
             if ((l.authority ?? '').trim().length < 3) return `Write who may accept a risk of level ${l.level}.`;
+            if (!['risk_owner', 'sponsor', 'not_acceptable'].includes(l.accepted_by)) return `Choose who may accept a risk of level ${l.level} (risk owner, sponsor or not acceptable).`;
+            if (l.urgent && l.accepted_by === 'risk_owner') return `Level ${l.level} is to be urgently addressed: only the sponsor may accept it, or mark it not acceptable (HB p.12).`;
         }
         return '';
     }
@@ -3700,10 +3702,12 @@
                             <label class="hb-field">Impact criteria (optional: measurable thresholds where possible, HB p.11)<textarea rows="2" maxlength="600" bind:value={mtFields.impact_criteria} disabled={hbBusy}></textarea></label>
                             <label class="hb-field">Reuse of an existing methodology (optional)<textarea rows="2" maxlength="600" bind:value={mtFields.reuse} disabled={hbBusy}></textarea></label>
                             <table class="ss-files">
-                                <thead><tr><th>Risk level</th><th>Appetite (written by you)</th><th>Who may accept it (written by you)</th></tr></thead>
+                                <thead><tr><th>Risk level</th><th>Appetite (written by you)</th><th>Who may accept it (written by you)</th><th>Accepted by (enforced at step 18)</th></tr></thead>
                                 <tbody>{#each mtFields.levels as l, i (l.level)}<tr><td>{l.level}<span class="cs-note">{md.matrix.levels[i]?.description}</span></td>
                                     <td><input type="text" maxlength="600" bind:value={mtFields.levels[i].appetite} disabled={hbBusy} aria-label="Appetite of {l.level}" /></td>
-                                    <td><input type="text" maxlength="600" bind:value={mtFields.levels[i].authority} disabled={hbBusy} aria-label="Acceptance authority of {l.level}" /></td></tr>{/each}</tbody>
+                                    <td><input type="text" maxlength="600" bind:value={mtFields.levels[i].authority} disabled={hbBusy} aria-label="Acceptance authority of {l.level}" /></td>
+                                    <td><select bind:value={mtFields.levels[i].accepted_by} disabled={hbBusy} aria-label="Accepted by, level {l.level}"><option value="">— choose —</option>{#each md.accepted_by_choices ?? [] as c (c.key)}<option value={c.key}>{c.label}</option>{/each}</select>
+                                        <label class="cs-note"><input type="checkbox" bind:checked={mtFields.levels[i].urgent} disabled={hbBusy} aria-label="Urgently addressed, level {l.level}" /> to be urgently addressed (HB p.12)</label></td></tr>{/each}</tbody>
                             </table>
                             <label class="hb-field">Note to the sponsor (optional)<input type="text" maxlength="1000" bind:value={mtNotes} disabled={hbBusy} /></label>
                             <div class="hb-actions">

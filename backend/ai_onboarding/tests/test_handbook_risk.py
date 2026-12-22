@@ -151,7 +151,8 @@ class HandbookRiskBase(TestCase):
         fields = dict(draft["fields"])
         fields["review_frequency"] = "Every year and after a major change"
         fields["levels"] = [{"level": row["level"], "appetite": f"Appetite written by the lead for {row['level']}",
-                             "authority": "Executive sponsor"} for row in fields["levels"]]
+                             "authority": "Executive sponsor", "accepted_by": "sponsor", "urgent": False}
+                            for row in fields["levels"]]
         return draft, fields
 
 
@@ -239,6 +240,45 @@ class HandbookMethodologyTests(HandbookRiskBase):
         self.assertEqual((view["methodology"]["status"], view["previous_methodologies"]), ("submitted", 1))
 
 
+    def test_who_may_accept_each_level_is_a_structured_choice_with_no_default(self):
+        """S7 Q1/Q2 (HB p.12): per level the lead chooses the risk owner, the sponsor or not acceptable; nothing is
+        preset; a level to be urgently addressed may be accepted only by the sponsor; the text states both."""
+        case = self.with_raci()
+        draft, fields = self.methodology_fields(case)
+        self.assertEqual({(r["accepted_by"], r["urgent"]) for r in draft["fields"]["levels"]}, {("", False)})
+        self.assertEqual([c["key"] for c in draft["accepted_by_choices"]], ["risk_owner", "sponsor", "not_acceptable"])
+        missing = {**fields, "levels": [{**x, "accepted_by": ""} if i == 2 else x for i, x in enumerate(fields["levels"])]}
+        res = self.call(action="submit_methodology", case_id=str(case.pk), data={"fields": missing})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "accepted_by"))
+        bad = {**fields, "levels": [{**x, "accepted_by": "risk_owner", "urgent": True} if i == 4 else x
+                                    for i, x in enumerate(fields["levels"])]}
+        res = self.call(action="submit_methodology", case_id=str(case.pk), data={"fields": bad})
+        self.assertEqual((res.status_code, res.data["code"]), (400, "urgent_authority"))
+        levels = [{**x, "accepted_by": who, "urgent": i == 4} for i, (x, who) in
+                  enumerate(zip(fields["levels"], ["risk_owner", "risk_owner", "risk_owner", "sponsor", "sponsor"]))]
+        view = self.ok(action="submit_methodology", case_id=str(case.pk),
+                       data={"fields": {**fields, "levels": levels}})["case"]
+        notes = view["methodology"]["request_notes"]
+        top, high = fields["levels"][4]["level"], fields["levels"][3]["level"]
+        self.assertIn(f"- {top}: appetite: Appetite written by the lead for {top}; acceptance authority: Executive "
+                      "sponsor; accepted by: the sponsor named in the RACI; to be urgently addressed", notes)
+        self.assertIn(f"- {fields['levels'][0]['level']}: appetite: Appetite written by the lead for "
+                      f"{fields['levels'][0]['level']}; acceptance authority: Executive sponsor; accepted by: the risk "
+                      "owner", notes)
+        self.ok(self.sponsor, action="decide", flow_id=view["methodology"]["flow_id"], decision="accept")
+        case.refresh_from_db()
+        method = hr.methodology_in_force(case)
+        self.assertTrue(hr.has_acceptance_rules(method))
+        self.assertEqual({k: hr.acceptance_rule(method, top)[k] for k in ("accepted_by", "urgent")},
+                         {"accepted_by": "sponsor", "urgent": True})
+        self.assertEqual(hr.acceptance_rule(method, high)["accepted_by"], "sponsor")
+        # A version approved before S7 holds only the free text: no rule, so step 18 asks for a new version.
+        old = {**method, "fields": {**method["fields"], "levels": [{k: v for k, v in x.items()
+                                                                   if k not in ("accepted_by", "urgent")}
+                                                                  for x in method["fields"]["levels"]]}}
+        self.assertFalse(hr.has_acceptance_rules(old))
+        self.assertIsNone(hr.acceptance_rule(old, top))
+
     def test_a_new_methodology_version_is_written_again_and_replaces_the_approved_one_only_once_accepted(self):
         """S6 Q5: the lead writes the real appetite and authority in a new version (no default text); the sponsor
         approves it through ValidationFlow; ratings use the latest approved version only."""
@@ -259,8 +299,9 @@ class HandbookMethodologyTests(HandbookRiskBase):
                 "3 - medium": "Acceptable with risk-owner approval", "4 - high": "Requires treatment",
                 "5 - very high": "Not acceptable"}
         who = {"4 - high": "Executive management only", "5 - very high": "Nobody: never accepted"}
-        fields2 = {**fields, "levels": [{"level": lv, "appetite": a, "authority": who.get(lv, "The risk owner")}
-                                        for lv, a in real.items()]}
+        fields2 = {**fields, "levels": [{"level": lv, "appetite": a, "authority": who.get(lv, "The risk owner"),
+                                         "accepted_by": "sponsor" if lv in who else "risk_owner",
+                                         "urgent": lv == "5 - very high"} for lv, a in real.items()]}
         view = self.ok(action="submit_methodology", case_id=str(case.pk),
                        data={"fields": fields2, "new_version": True})["case"]
         nxt = view["methodology_next"]

@@ -54,6 +54,12 @@ METHOD_STAGE = hc.FLOW_KINDS["methodology"]
 # HB p.19 (step 18): the four treatment strategies, the options a methodology defines (HB p.11).
 TREATMENT_OPTIONS = (("mitigate", "Mitigate (reduce)"), ("transfer", "Transfer / share"), ("avoid", "Avoid"),
                      ("accept", "Accept (by an authorized owner only)"))
+# HB p.12 (step 12 "Risk appetite and authorization") and the S7 decisions Q1/Q2 (2026-12-22): who may accept a risk
+# of each level, as a structured choice the lead makes and the sponsor approves with the methodology (no default).
+# Code enforces it at step 18. A level marked "urgently addressed" (HB p.12: "Critical urgently addressed") may be
+# accepted only by the sponsor; "not acceptable" is an organization's choice, never assumed by code.
+ACCEPTED_BY = (("risk_owner", "the risk owner"), ("sponsor", "the sponsor named in the RACI"),
+               ("not_acceptable", "not acceptable: treatment required"))
 # HB p.17-18 and B5 (p.53): the handbook's own rule for controls of unknown effectiveness (an editable default).
 UNCERTAINTY_DEFAULT = ("Controls are credited only when their effectiveness is verified (step 16). A control with "
                        "unknown effectiveness is not credited as though verified, and the current rating stays "
@@ -132,9 +138,10 @@ def methodology_draft(user, case_id) -> dict:
              "fields": {"period_from": scope.get("evidence_from"), "period_to": scope.get("evidence_to"),
                         "review_frequency": "", "treatment_options": [k for k, _l in TREATMENT_OPTIONS],
                         "uncertainty_rule": UNCERTAINTY_DEFAULT, "impact_criteria": "", "reuse": "",
-                        "levels": [{"level": lv["label"], "appetite": "", "authority": ""}
-                                   for lv in matrix["levels"]]},
+                        "levels": [{"level": lv["label"], "appetite": "", "authority": "", "accepted_by": "",
+                                    "urgent": False} for lv in matrix["levels"]]},
              "treatment_choices": [{"key": k, "label": label} for k, label in TREATMENT_OPTIONS],
+             "accepted_by_choices": [{"key": k, "label": label} for k, label in ACCEPTED_BY],
              "sponsor": next((s for s in hb["raci"]["stakeholders"] if s["kind"] == "sponsor"), None),
              "note": "Appetite and acceptance authority have no default: write them for this organization; the "
                      "sponsor approves them with the methodology (HB p.11-12).",
@@ -170,10 +177,19 @@ def clean_methodology(fields: dict, matrix: dict, scope: dict) -> dict:
     clean_levels = []
     for label in labels:
         row = by_level.get(label) or {}
+        accepted_by = row.get("accepted_by")
+        if accepted_by not in dict(ACCEPTED_BY):
+            raise hc.CaseError(f"Choose who may accept a risk of level {label}: the risk owner, the sponsor, or not "
+                               "acceptable (HB p.12).", code="accepted_by")
+        urgent = row.get("urgent") is True
+        if urgent and accepted_by == "risk_owner":
+            raise hc.CaseError(f"Level {label} is to be urgently addressed: only the sponsor may accept it, or mark it "
+                               "not acceptable (HB p.12).", code="urgent_authority")
         clean_levels.append({"level": label,
                              "appetite": hp._short(row.get("appetite"), f"Appetite of {label}", 3, MAX_TEXT),
                              "authority": hp._short(row.get("authority"), f"Acceptance authority of {label}", 3,
-                                                    MAX_TEXT)})
+                                                    MAX_TEXT),
+                             "accepted_by": accepted_by, "urgent": urgent})
     optional = {}
     for name, label in (("impact_criteria", "Impact criteria"), ("reuse", "Reuse of the existing methodology")):
         text = _words(fields.get(name))[:MAX_TEXT]
@@ -208,7 +224,10 @@ def methodology_text(hb, fields: dict, matrix: dict, *, approver, case_id, versi
     if fields.get("reuse"):
         lines.append(f"Reuse of the existing methodology: {fields['reuse']}")
     lines.append("Risk appetite and acceptance authority by level:")
+    who = dict(ACCEPTED_BY)
     lines += [f"- {row['level']}: appetite: {row['appetite']}; acceptance authority: {row['authority']}"
+              + (f"; accepted by: {who[row['accepted_by']]}" if row.get("accepted_by") else "")
+              + ("; to be urgently addressed" if row.get("urgent") else "")
               for row in fields["levels"]]
     lines.append(OBLIGATIONS_LINE)
     return "\n".join(lines)
@@ -372,6 +391,22 @@ def methodology_in_force(case) -> dict | None:
     if not methodology_state(case)["in_force"]:
         return None
     return hb[_in_force_slot(hb)]
+
+
+def acceptance_rule(method: dict | None, level: str) -> dict | None:
+    """Who may accept a risk of this level under the methodology in force (Q1), or None when that version has no
+    structured authority (versions approved before S7 hold only the free text: a new version is needed)."""
+    row = next((x for x in ((method or {}).get("fields") or {}).get("levels", []) if x.get("level") == level), None)
+    if not row or row.get("accepted_by") not in dict(ACCEPTED_BY):
+        return None
+    return {"level": level, "accepted_by": row["accepted_by"], "accepted_by_text": dict(ACCEPTED_BY)[row["accepted_by"]],
+            "urgent": bool(row.get("urgent")), "authority": row.get("authority", ""), "appetite": row.get("appetite", ""),
+            "methodology": f"{method['ref_id']} v{method.get('version', 1)}"}
+
+
+def has_acceptance_rules(method: dict | None) -> bool:
+    levels = ((method or {}).get("fields") or {}).get("levels") or []
+    return bool(levels) and all(x.get("accepted_by") in dict(ACCEPTED_BY) for x in levels)
 
 
 # ------------------------------------------------------------------------------- AI calls of steps 13-15
