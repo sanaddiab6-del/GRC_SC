@@ -96,3 +96,89 @@ class HandbookTreatmentOverviewTests(HandbookTreatmentBase):
         t, notes = htr.gated_target(m, current, {"likelihood": L[1], "impact": I[2]}, "transfer")
         self.assertEqual(((t["likelihood"], t["impact"], t["level"]), notes), ((L[1], I[2], m["grid"][1][2]), []))
 
+
+def treat_answer(L, I, tries=None, strategy=None):
+    """A fake model answer built from the payload: one specific action on the first listed item, a target one step
+    lower in likelihood, or above the current rating for R-02 (lowered by code)."""
+    def answer(p):
+        key = p["risk"]["key"]
+        if tries is not None:
+            tries[key] = tries.get(key, 0) + 1
+        cur = p["current_rating"]
+        li = L.index(cur["likelihood"])
+        target = (L[min(li + 1, 4)], cur["impact"]) if key == "R-02" else (L[max(li - 1, 0)], cur["impact"])
+        chosen = (strategy or {}).get(key, "mitigate")
+        action = ("Fix it" if tries is not None and key == "R-01" and tries[key] == 1 else
+                  f"Put in place a tracked procedure for {p['addresses'][0]['key']} with a monthly check")
+        return {"strategy": chosen, "combined_with": "", "reason": f"{key}: current {cur['level']} is above the appetite.",
+                "actions": [] if chosen == "accept" else [
+                    {"action": action, "addresses": p["addresses"][0]["key"], "role": p["roles"][-1],
+                     "duration_days": 45, "closure_evidence": "Signed procedure and the first monthly report",
+                     "success_criteria": "No exception for three months", "resources": "Two days of the team",
+                     "depends_on": [], "effect": "likelihood"}],
+                "document_needs": [{"kind": "procedure", "title": "Offboarding procedure", "reason": "Action 0."}],
+                "avoid": {"alternative_risk": "", "enforcement": ""},
+                "target": {"likelihood": target[0], "impact": target[1],
+                           "rationale": f"{key}: after the procedure works for three months."}}
+    return answer
+
+
+class HandbookTreatmentProposalTests(HandbookTreatmentBase):
+    def test_the_ai_proposes_one_risk_at_a_time_code_checks_it_and_the_answers_are_reused(self):
+        case, m = self.rated_case()
+        before, records = grc_state(), thr.risk_records()
+        ratings = thr.hr.hc._hb(case)["ratings"]
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        tries = {}
+        sel = thr.scripted(treat_answer(L, I, tries))
+        draft = thr.run_all(self, "treatment_draft", case, sel=sel)
+        self.assertEqual((draft["progress"]["done"], len(sel.provider.calls)), (9, 10))  # R-01's vague action retried
+        payloads = {c["user_payload"]["risk"]["key"]: c for c in sel.provider.calls}
+        self.assertIn("never a vague task", payloads["R-01"]["user_payload"]["previous_answer_refused"])
+        # Q3: "accept" is not offered while the current rating is provisional; offered for a verified one.
+        allowed = lambda k: [s["key"] for s in payloads[k]["user_payload"]["allowed_strategies"]]  # noqa: E731
+        self.assertEqual((allowed("R-01"), allowed("R-06")),
+                         (["mitigate", "transfer", "avoid"], ["mitigate", "transfer", "avoid", "accept"]))
+        self.assertEqual(payloads["R-01"]["json_schema"]["properties"]["strategy"]["enum"],
+                         ["mitigate", "transfer", "avoid"])
+        p = draft["proposals"]
+        a = p["R-01"]["actions"][0]
+        last = htr.roles(thr.hr.hc._hb(case))[-1]
+        self.assertEqual((a["addresses"], a["role"], a["role_text"], a["duration_days"]),
+                         ("C-03", last["key"], last["role"], 45))
+        self.assertNotIn("due", a)  # Q8: no person, no date from the AI
+        # The target is never above the current rating (R-02: code sets it back).
+        self.assertEqual((p["R-02"]["target"]["likelihood"], p["R-02"]["target"]["code_notes"]),
+                         (L[3], [htr.TARGET_ABOVE.format(axis="likelihood")]))
+        self.assertEqual((p["R-01"]["target"]["likelihood"], p["R-01"]["target"]["level"]), (L[2], m["grid"][2][3]))
+        self.assertEqual(p["R-01"]["document_needs"], [{"kind": "procedure", "title": "Offboarding procedure",
+                                                        "reason": "Action 0."}])
+        sel2 = thr.scripted(treat_answer(L, I))
+        again = thr.run_all(self, "treatment_draft", case, sel=sel2)
+        self.assertEqual((sel2.provider.calls, again["proposals"]), ([], p))  # stored results reused (R2)
+        case.refresh_from_db()
+        self.assertEqual(thr.hr.hc._hb(case)["ratings"], ratings)  # step 17 unchanged
+        self.assertEqual((grc_state(), thr.risk_records()), (before, records))
+
+    def test_avoid_needs_the_alternative_risk_and_its_enforcement_and_transfer_keeps_the_responsibility(self):
+        case, m = self.rated_case()
+        L, I = [x["label"] for x in m["likelihood"]], [x["label"] for x in m["impact"]]
+        base = treat_answer(L, I, strategy={"R-03": "avoid", "R-08": "transfer"})
+        seen = {}
+
+        def answer(p):
+            out = base(p)
+            key = p["risk"]["key"]
+            seen[key] = seen.get(key, 0) + 1
+            if key == "R-03" and seen[key] > 1:
+                out["avoid"] = {"alternative_risk": "The manual alternative may delay payments.",
+                                "enforcement": "Firewall rule blocks the old interface; checked monthly."}
+            return out
+
+        draft = thr.run_all(self, "treatment_draft", case, sel=thr.scripted(answer))
+        p = draft["proposals"]
+        self.assertEqual(seen["R-03"], 2)  # the first answer had no alternative risk: refused, retried
+        self.assertEqual(p["R-03"]["avoid"]["enforcement"], "Firewall rule blocks the old interface; checked monthly.")
+        self.assertEqual(p["R-03"]["notes"], [htr.AVOID_NOTE])
+        self.assertEqual((p["R-08"]["strategy"], p["R-08"]["notes"]), ("transfer", [htr.TRANSFER_NOTE]))
+

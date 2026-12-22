@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from . import handbook_case as hc
 from . import handbook_controls as hctl
+from . import handbook_plan as hp
 from . import handbook_risk as hr
 from . import handbook_scope as hs
 
@@ -215,6 +216,227 @@ def reference_date(case) -> str:
 
 def treatment_view(user, case, hb) -> dict:
     if not hb.get("ratings"):
-        return {"treatment_overview": None}
-    return {"treatment_overview": overview(case, hb)}
+        return {"treatment_overview": None, "treatment_draft": None, "treatment": None}
+    return {"treatment_overview": overview(case, hb), "treatment_draft": hb.get("treatment_draft"),
+            "treatment": hb.get("treatment"), "previous_treatments": len(hb.get("previous_treatment", []))}
+
+
+# ------------------------------------------------------------------------------- AI proposal, one risk per call
+#
+# HB B3 (p.52): step 18 "Recommend treatment strategy, controls and actions". The AI proposes the strategy, the
+# actions (each tied to a weakness or an unverified control of this risk), the document needs and the target; it
+# names a role and a duration only (Q8). Code checks the answer and keeps the target at or below the current rating.
+# One risk per server request (R5); each answer is stored under its R2 key and reused.
+
+PROPOSE_RULE = "hb18-treatment-v1"
+MAX_ACTIONS = 5
+MAX_DOCUMENTS = 3
+DOCUMENT_KINDS = ("policy", "standard", "procedure")
+EFFECTS = ("likelihood", "impact", "both")
+MIN_REASON = 20
+TREAT_SYSTEM = ("You propose how to treat one information security risk for an assessment lead. Use only the facts "
+                "given. Answer with JSON only.")
+TREAT_TASK = (
+    "Propose how to treat this risk (HB p.19-20). Choose one strategy from allowed_strategies and, if useful, one "
+    "other strategy to combine with it (else an empty string); the reason names the current rating, the appetite "
+    "and the weakness or control evidence. Propose specific actions: each addresses one listed item (match each "
+    "weakness to a control; do not buy tools at random), names a responsible role from the listed roles and a "
+    "duration in days (never a person or a date), the closure evidence, the success criteria, the resources and the "
+    "earlier actions it depends on (their positions, from 0). Never write a vague action such as 'fix the risk'. "
+    "List a document need (policy, standard or procedure) only when an action needs one. Propose the target "
+    "likelihood and impact expected after the actions succeed, never above the current rating, with a rationale "
+    "naming the actions: the target is an estimate, not an actual reduction. For avoid, state the alternative's "
+    "risk and how the stopped activity is enforced; otherwise leave both empty. Do not claim any action is done."
+)
+
+
+def roles(hb) -> list[dict]:
+    """The roles an action may name (Q8): the stakeholders of the confirmed RACI."""
+    return [{"key": s["key"], "role": s["role"]} for s in (hb.get("raci") or {}).get("stakeholders", [])]
+
+
+def allowed_strategies(method: dict, row: dict) -> list[str]:
+    """The methodology's treatment options; "accept" is not offered while the current rating is provisional (Q3) or
+    when the level is not acceptable (Q1)."""
+    out = [k for k in method["fields"]["treatment_options"] if k in STRATEGIES]
+    if row["provisional"] or row["rule"]["accepted_by"] == "not_acceptable":
+        out = [k for k in out if k != "accept"]
+    return out
+
+
+def _treat_schema(matrix: dict, strategies: list[str], addresses: list[str], role_names: list[str]) -> dict:
+    text = lambda n: {"type": "string", "maxLength": n}  # noqa: E731
+    action = {"type": "object", "additionalProperties": False,
+              "required": ["action", "addresses", "role", "duration_days", "closure_evidence", "success_criteria",
+                           "resources", "depends_on", "effect"],
+              "properties": {"action": text(240), "addresses": {"type": "string", "enum": addresses},
+                             "role": {"type": "string", "enum": role_names},
+                             "duration_days": {"type": "integer", "minimum": 1, "maximum": 365},
+                             "closure_evidence": text(200), "success_criteria": text(200), "resources": text(200),
+                             "depends_on": {"type": "array", "maxItems": MAX_ACTIONS,
+                                            "items": {"type": "integer", "minimum": 0, "maximum": MAX_ACTIONS - 1}},
+                             "effect": {"type": "string", "enum": list(EFFECTS)}}}
+    document = {"type": "object", "additionalProperties": False, "required": ["kind", "title", "reason"],
+                "properties": {"kind": {"type": "string", "enum": list(DOCUMENT_KINDS)}, "title": text(120),
+                               "reason": text(200)}}
+    return {"type": "object", "additionalProperties": False,
+            "required": ["strategy", "combined_with", "reason", "actions", "document_needs", "avoid", "target"],
+            "properties": {
+                "strategy": {"type": "string", "enum": strategies},
+                "combined_with": {"type": "string", "enum": ["", *strategies]},
+                "reason": text(500),
+                "actions": {"type": "array", "maxItems": MAX_ACTIONS, "items": action},
+                "document_needs": {"type": "array", "maxItems": MAX_DOCUMENTS, "items": document},
+                "avoid": {"type": "object", "additionalProperties": False,
+                          "required": ["alternative_risk", "enforcement"],
+                          "properties": {"alternative_risk": text(300), "enforcement": text(300)}},
+                "target": hctl._axis_schema([x["label"] for x in matrix["likelihood"]],
+                                            [x["label"] for x in matrix["impact"]])}}
+
+
+def _text(value, limit: int) -> str:
+    return hr._words(value)[:limit]
+
+
+def checked_proposal(raw: dict, row: dict, matrix: dict, strategies: list[str], role_list: list[dict]) -> dict:
+    """Code checks of one AI answer (a failure is retried with its reason, then "needs review")."""
+    strategy = raw.get("strategy")
+    if strategy not in strategies:
+        raise ValueError(f"strategy: choose one of {', '.join(strategies)}.")
+    combined = raw.get("combined_with") or ""
+    if combined and (combined not in strategies or combined == strategy):
+        raise ValueError("combined_with: another allowed strategy, or an empty string.")
+    reason = _text(raw.get("reason"), 500)
+    if len(reason) < MIN_REASON:
+        raise ValueError("reason: name the current rating, the appetite and the evidence.")
+    addresses = {a["key"]: a["text"] for a in row["addresses"]}
+    by_role = {r["role"]: r["key"] for r in role_list}
+    actions = []
+    raw_actions = raw.get("actions") or []
+    if strategy != "accept" and not raw_actions:
+        raise ValueError(f"actions: {strategy} needs at least one specific action (HB p.20).")
+    for n, a in enumerate(raw_actions):
+        what = _text(a.get("action"), 240)
+        if len(what) < 20 or len(what.split()) < 4:
+            raise ValueError(f"action {n}: write a specific action, never a vague task (HB p.20).")
+        if a.get("addresses") not in addresses:
+            raise ValueError(f"action {n}: address one listed item.")
+        if a.get("role") not in by_role:
+            raise ValueError(f"action {n}: name one listed role.")
+        days = a.get("duration_days")
+        if not isinstance(days, int) or not 1 <= days <= 365:
+            raise ValueError(f"action {n}: a duration in days (1-365).")
+        closure = _text(a.get("closure_evidence"), 200)
+        if len(closure) < 10:
+            raise ValueError(f"action {n}: state the closure evidence (HB p.20).")
+        depends = sorted({d for d in a.get("depends_on") or [] if isinstance(d, int)})
+        if any(d >= n for d in depends):
+            raise ValueError(f"action {n}: it may depend only on earlier actions.")
+        if a.get("effect") not in EFFECTS:
+            raise ValueError(f"action {n}: its effect (likelihood, impact or both).")
+        actions.append({"action": what, "addresses": a["addresses"], "addresses_text": addresses[a["addresses"]],
+                        "role": by_role[a["role"]], "role_text": a["role"], "duration_days": days,
+                        "closure_evidence": closure, "success_criteria": _text(a.get("success_criteria"), 200),
+                        "resources": _text(a.get("resources"), 200), "depends_on": depends, "effect": a["effect"]})
+    documents, seen = [], set()
+    for d in raw.get("document_needs") or []:
+        title = _text(d.get("title"), 120)
+        if d.get("kind") in DOCUMENT_KINDS and len(title) >= 5 and (d["kind"], title.casefold()) not in seen:
+            seen.add((d["kind"], title.casefold()))
+            documents.append({"kind": d["kind"], "title": title, "reason": _text(d.get("reason"), 200)})
+    avoid = raw.get("avoid") or {}
+    avoid = {"alternative_risk": _text(avoid.get("alternative_risk"), 300),
+             "enforcement": _text(avoid.get("enforcement"), 300)}
+    if "avoid" in (strategy, combined) and (len(avoid["alternative_risk"]) < 10 or len(avoid["enforcement"]) < 10):
+        raise ValueError("avoid: state the alternative's risk and how the cessation is enforced (HB p.19).")
+    target = hctl._checked_axis(raw.get("target") or {}, matrix, "target")
+    gated, notes = gated_target(matrix, row["current"], target, strategy)
+    return {"strategy": strategy, "combined_with": combined, "reason": reason, "actions": actions,
+            "document_needs": documents, "avoid": avoid if "avoid" in (strategy, combined) else None,
+            "target": {**gated, "rationale": target["rationale"], "code_notes": notes}}
+
+
+def strategy_notes(strategy: str, combined: str) -> list[str]:
+    chosen = {strategy, combined}
+    return [n for k, n in (("transfer", TRANSFER_NOTE), ("avoid", AVOID_NOTE), ("accept", ACCEPT_NOTE)) if k in chosen]
+
+
+def treatment_basis(hb, method: dict) -> dict:
+    return {"ratings_version": hb["ratings"]["version"], "controls_version": hb["controls"]["version"],
+            "methodology": method["ref_id"], "methodology_version": method.get("version", 1),
+            "raci_version": hb["raci"]["version"]}
+
+
+def treatment_draft(user, case_id, *, selection=None, restart: bool = False) -> dict:
+    """Step 18: one risk per request (R5); the AI proposes, code checks; stored under R2 keys, so a second run calls
+    no model for an unchanged risk. Nothing is written to the platform; the current ratings are not changed."""
+    from django.db import transaction
+
+    case = hc._owned_case(user, case_id)
+    hb = hc._hb(case)
+    method = require_s7(case, hb)
+    matrix = hr.matrix_view()
+    rows = risk_rows(hb, method, matrix)
+    role_list = roles(hb)
+    basis = treatment_basis(hb, method)
+    draft = hb.get("treatment_draft")
+    if restart or not draft or draft.get("basis") != basis:
+        draft = {"basis": basis, "proposals": {}, "needs_review": [], "drafted_at": hr._now(),
+                 "progress": {"done": 0, "total": len(rows), "current": []}}
+    groups = []
+    for row in rows:
+        strategies = allowed_strategies(method, row)
+        inputs = {"rule": PROPOSE_RULE, "risk": row["facts"], "key": row["key"], "current": row["current"],
+                  "inherent": row["inherent"], "provisional": row["provisional"], "controls": row["controls"],
+                  "rule_of_level": {k: row["rule"][k] for k in ("accepted_by", "urgent", "appetite")},
+                  "strategies": strategies, "addresses": row["addresses"], "roles": role_list,
+                  "requirements": row["requirements"], "recorded_treatment": row["recorded_treatment"],
+                  "matrix": matrix["sha256"]}
+        groups.append({"id": row["key"], "label": row["name"], "key": hcur_key(inputs), "inputs": inputs,
+                       "row": row, "strategies": strategies})
+    model = hr._Selection(selection, "propose the risk treatment")
+
+    def call(group, reason):
+        row = group["row"]
+        payload = {"task": TREAT_TASK, "risk": {**row["facts"], "key": row["key"]},
+                   "current_rating": row["current"], "inherent_rating": row["inherent"],
+                   "provisional": row["provisional"] or "no: the linked controls are verified or none is linked",
+                   "existing_controls": row["controls"],
+                   "appetite": {"text": row["rule"]["appetite"], "accepted_by": row["rule"]["accepted_by_text"],
+                                "urgently_addressed": row["urgent"]},
+                   "allowed_strategies": [{"key": k, "meaning": STRATEGY_MEANING[k]} for k in group["strategies"]],
+                   "addresses": row["addresses"], "roles": [r["role"] for r in role_list],
+                   "related_requirements": row["requirements"],
+                   "likelihood_scale": matrix["likelihood"], "impact_scale": matrix["impact"]}
+        if row["recorded_treatment"]:
+            payload["treatment_recorded_in_the_register"] = row["recorded_treatment"]
+        if reason:
+            payload["previous_answer_refused"] = reason
+        raw = hr._model_call(model.get(), system_prompt=TREAT_SYSTEM, payload=payload,
+                             schema=_treat_schema(matrix, group["strategies"], [a["key"] for a in row["addresses"]],
+                                                  [r["role"] for r in role_list]),
+                             schema_name="sico_hb18_treatment_v1", max_tokens=1600)
+        return checked_proposal(raw, row, matrix, group["strategies"], role_list)
+
+    run = hr._run_next(hb, "hb18treat", groups, restart=restart, call=call)
+    with transaction.atomic():
+        case, hb = hs._locked(user, case_id)
+        hr._save_run(hb, "hb18treat", run)
+        for g in groups:
+            result = run["results"].get(g["id"])
+            if result is not None:
+                draft["proposals"][g["id"]] = {
+                    **result, "notes": strategy_notes(result["strategy"], result["combined_with"]),
+                    "source": "proposed by the AI: the lead confirms, the risk owner validates", "result_key": g["key"]}
+        draft["needs_review"] = run["needs_review"]
+        draft["progress"] = run["progress"]
+        hb["treatment_draft"] = draft
+        hc._save_hb(case, hb)
+    return draft
+
+
+def hcur_key(inputs: dict) -> str:
+    from . import handbook_current as hcur
+
+    return hcur.result_key("hb18treat", inputs)
 
