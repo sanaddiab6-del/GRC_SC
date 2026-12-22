@@ -22,7 +22,9 @@ MODULES = ("discovery_checks.py", "discovery.py", "discovery_views.py",
            # S5: steps 12-15 (reads the supplied files from C3 on)
            "handbook_risk.py",
            # S6: steps 16-17 (reads the supplied files for the control checks)
-           "handbook_controls.py")
+           "handbook_controls.py",
+           # S7: step 18 (reads no file)
+           "handbook_treatment.py")
 # Modules that read file contents: no fixture column name may appear as a literal. The S1 modules read no
 # file; their literals are platform field names (status, title, notes ...), checked for company names only.
 FILE_READING = ("discovery_checks.py", "discovery.py", "discovery_views.py", "handbook_current.py",

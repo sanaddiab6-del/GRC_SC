@@ -816,6 +816,7 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
     from . import handbook_plan as hp
     from . import handbook_risk as hr
     from . import handbook_scope as hs
+    from . import handbook_treatment as htr
 
     hb = _hb(case)
     state = mandate_state(case)
@@ -829,7 +830,7 @@ def case_view(user, case: Engagement, *, full: bool = True) -> dict:
             "previous_mandates": len(hb.get("previous_mandates", [])),
             **hs.steps_view(user, case, mandate_in_force=state["in_force"], full=full), **hp.plan_view(hb),
             **hcur.current_view(user, case, hb, read_records=state["in_force"]), **hr.risk_view(user, case, hb),
-            **hctl.controls_view(user, case, hb)}
+            **hctl.controls_view(user, case, hb), **htr.treatment_view(user, case, hb)}
 
 
 def approvals_for(user) -> list[dict]:
