@@ -1095,3 +1095,27 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 | Backup | `C:\Users\Eqra\sico-backups\before-s5-draft-sync.dump` |
 | Live case | On 2026-12-21 the lead dropped 8 implausible AI scenarios (open item (f)). Scenarios are now v7 (a re-confirm, identical to v6): 8 active, 9 dropped |
 | Browser test | `docs/s5_browser_test_6/` (untracked): reload, re-confirm and reload all PASS; platform records unchanged |
+
+### 7k. S6 status (2026-12-21)
+
+**S6 DONE:** handbook steps 16–17 (existing controls, inherent and current risk). Browser-tested on 2026-12-21 and accepted by the project owner.
+
+| Item | Value |
+|---|---|
+| Commits | `2b87a54..abc5b3a` |
+| Images | backend `f13a194fc129`, frontend `58276a2ba7d3`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s6` and `:before-s6-inherent` |
+| Backups | `C:\Users\Eqra\sico-backups\before-s6-build.dump` and `before-s6-inherent.dump` |
+| Live case | Methodology v2 `VAL.000006` in force, controls v3, ratings v4 |
+| Browser tests | `docs/s6_browser_test/`, `_2/` and `_3/` (untracked). There were 0 findings, and the platform records were unchanged apart from the methodology v2 approval |
+
+**Open items:**
+
+| Item | Note |
+|---|---|
+| (a) Check plan | The AI picked no check for C-03 ("not directly testable"), so the lead set F5/O4 (3 of 12). C-04 needed review, and the lead set its plan |
+| (b) Stored leavers result | The S5 leavers comparison (`hb14leavers`) is not offered as a step 16 option. The alternative fix, reusing it as a stored R2 option, was not done |
+| (c) Control effects | Five effects (R-01←C-03, R-03←C-07, R-06←C-01, R-06←C-13, R-09←C-08) were first set to "likelihood" by the test script. The lead then reviewed and accepted them |
+| (d) AI duration | Each AI step takes about 8 minutes (13–16 calls of about 30 s each). Prepare the results before any live demo |
+| (e) Owner validation | 4 R17 owner-validation requests are still open. The methodology v2 approval and Rami Haddad's confirmations were simulated on dummy accounts |
+| (f) Inherent ratings | Most of the 16 risks cluster at "very likely × critical", so there is little differentiation. The owners and the lead must review them before any report. A calibration approach is only a proposal: it is not in the handbook, and the project owner's decision is pending |
