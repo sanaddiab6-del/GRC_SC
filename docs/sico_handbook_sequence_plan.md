@@ -1145,3 +1145,18 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 | (f) AI duration | Treatment AI calls take about 46 s on average (target 45 s). During S7 the model ran CPU-only (`size_vram` 0) |
 | (g) Target quality | Several "mitigate" plans have target = current (e.g. R-02, RS-003..RS-008 stay 4×4), and about 10 of 16 targets are still High, above the appetite. The owners and the lead must review them. A warning such as "mitigation with no expected reduction" or "target still above appetite → needs acceptance by the authority" is a proposal only; the project owner's decision is pending |
 | (h) R-06 acceptance request | The pending request `VAL.000008` carries the wrong test text: its "Remaining risk" describes customer data exposure through service desk tools, which is unrelated to R-06 (AWS console account takeover). It must be withdrawn or replaced before any demo. Decision pending (project owner); not changed now |
+
+**Ollama fix (2026-12-26):** the Ollama auto-update 0.40.24 → 0.40.25 on 2026-12-20 18:28 stopped part-way. `lib\ollama\cuda_v13` was missing and `cuda_v12` had no `ggml-cuda.dll`, so GPU discovery found only the CPU (`total_vram 0`). This is why the model ran CPU-only during S7 (open item (f)). Ollama 0.40.26 (the setup already downloaded by the app, signed by Ollama Inc.) was installed on 2026-12-26. Results:
+
+| Check | Result |
+|---|---|
+| GPU discovery | `server.log`: `inference compute … library=CUDA … NVIDIA GeForce RTX 3050 Laptop GPU`, total 4.0 GiB, available 3.2 GiB |
+| Offload | 22 of 37 layers on the GPU (the same as on 19–20 Dec). `ollama ps`: 34%/66% CPU/GPU at context 4096, 42%/58% at context 7168 |
+| Speed (small prompts) | prompt about 960 tokens/s (737-token prompt); output 13–14.5 tokens/s. A full-size step 18 call is not re-measured yet |
+| Model | `qwen3:4b-instruct` `0edcdef34593`, unchanged. The server reads `C:\Users\Eqra\.ollama\models` (the app's setting), as on 19 Dec, not the user variable `OLLAMA_MODELS` |
+| Constrained output | One call from the backend container through `LocalAiProvider` with the step 13 `_threat_schema` and `constrain_output=True`: valid JSON within the schema |
+| Platform | `/login` 200, API health 200, backend → Ollama 200; images unchanged |
+
+Ollama auto-update (`auto_update_enabled` = 1) is to be turned off before any demo.
+
+Auto-update was turned off on 2026-12-26 (`auto_update_enabled` = 0). The models are read from `C:\Users\Eqra\.ollama\models` (the app's setting), not from the OneDrive `OLLAMA_MODELS` path.
