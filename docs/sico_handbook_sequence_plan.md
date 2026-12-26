@@ -1119,3 +1119,29 @@ Stored results (R2): the step 8 summary, the step 9 inventory and mapping and th
 | (d) AI duration | Each AI step takes about 8 minutes (13–16 calls of about 30 s each). Prepare the results before any live demo |
 | (e) Owner validation | 4 R17 owner-validation requests are still open. The methodology v2 approval and Rami Haddad's confirmations were simulated on dummy accounts |
 | (f) Inherent ratings | Most of the 16 risks cluster at "very likely × critical", so there is little differentiation. The owners and the lead must review them before any report. A calibration approach is only a proposal: it is not in the handbook, and the project owner's decision is pending |
+
+### 7l. S7 status (2026-12-26)
+
+**S7 DONE:** handbook step 18 (risk treatment and acceptance). Browser-tested on 2026-12-22 and accepted by the project owner after the screenshot review.
+
+| Item | Value |
+|---|---|
+| Commits | `32a2baa..0cea7e0` |
+| Images | backend `a1d3ceba036a`, frontend `8f33f52a87dc`; huey unchanged |
+| Rollback | image tags `sanadcom-{backend,frontend}:before-s7` and `:before-s7-fix` |
+| Backups | `C:\Users\Eqra\sico-backups\before-s7-build.dump` and `before-s7-fix.dump` |
+| Live case | Methodology v3 `VAL.000007` in force; treatment plan v1 with 16 RTP and 25 actions |
+| Browser tests | `docs/s7_browser_test/` and `_2/` (untracked) |
+
+**Open items:**
+
+| Item | Note |
+|---|---|
+| (a) Target vs inherent | `risk_rating.py` still compares the target with the inherent rating. Not changed |
+| (b) Expiry message | The acceptance expiry message reuses the mandate wording |
+| (c) Action lists | The lead can edit action lists on the page only in a minimal way |
+| (d) Test inputs | The test script's inputs on live are NOT management decisions: R-06 "accept", the basis texts, and the action persons and dates |
+| (e) Due dates | 12 actions are due after the mandate end (2027-01-08). They are flagged |
+| (f) AI duration | Treatment AI calls take about 46 s on average (target 45 s). During S7 the model ran CPU-only (`size_vram` 0) |
+| (g) Target quality | Several "mitigate" plans have target = current (e.g. R-02, RS-003..RS-008 stay 4×4), and about 10 of 16 targets are still High, above the appetite. The owners and the lead must review them. A warning such as "mitigation with no expected reduction" or "target still above appetite → needs acceptance by the authority" is a proposal only; the project owner's decision is pending |
+| (h) R-06 acceptance request | The pending request `VAL.000008` carries the wrong test text: its "Remaining risk" describes customer data exposure through service desk tools, which is unrelated to R-06 (AWS console account takeover). It must be withdrawn or replaced before any demo. Decision pending (project owner); not changed now |
